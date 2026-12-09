@@ -569,8 +569,7 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
         data_json=json.dumps(snapshot),
     ))
-    if gateway is None or not event_type.startswith("customer.subscription."):
-        apply_legacy_billing(db, event, customer)  # subscription state is synced from Stripe by handle_event
+    apply_legacy_billing(db, event, customer)
     try:
         db.commit()
     except IntegrityError:

@@ -48,6 +48,14 @@ def test_out_of_order_subscription_event_does_not_regress_period(db, tenant, fak
     assert ec.period_start == ts("2027-01-10") and ec.period_end == ts("2027-02-10")
 
 
+def test_end_customer_subscription_event_does_not_touch_tenant_billing(db, tenant, fake_stripe):
+    from app.models import TenantBilling
+    fake_stripe.add_subscription("sub_bluefin", "cus_bluefin", ["price_std"], ts("2027-01-10"), ts("2027-02-10"))
+    event = {"type": "customer.subscription.updated", "data": {"object": {"id": "sub_bluefin", "customer": "cus_bluefin", "status": "active"}}}
+    handle_event(db, fake_stripe, event, now=0)
+    assert db.query(TenantBilling).count() == 0
+
+
 # --- beyond the brief -------------------------------------------------------------------------------------
 
 def _held(db, tenant, fake_stripe, invoice_id="in_b", name="bluefin"):
@@ -179,3 +187,16 @@ def test_webhook_basil_period_end_updates_legacy_billing(api, db, tenant, webhoo
     db.expire_all()
     assert db.get(TenantBilling, "aurva").current_period_end.replace(tzinfo=timezone.utc) == datetime.fromtimestamp(ts("2027-02-10"), timezone.utc)
     assert db.query(EndCustomer).filter_by(external_ref="cc_bluefin").one().period_end == ts("2027-02-10")
+
+
+def test_legacy_subscription_created_still_updates_tenant_billing(api, db, tenant, webhook_env):
+    from datetime import datetime, timezone
+    from app.models import TenantBilling
+    webhook_env["event"] = {"id": "evt_c", "type": "customer.subscription.created", "data": {"object": {
+        "id": "sub_self", "customer": "cus_self", "status": "active", "current_period_end": 2_000_000_000,
+        "metadata": {"customer_id": "aurva"}}}}
+    assert api.post("/api/v1/billing/webhook", headers={"Stripe-Signature": "t"}, content=b"{}").status_code == 200
+    db.expire_all()
+    state = db.get(TenantBilling, "aurva")
+    assert state.stripe_subscription_id == "sub_self" and state.subscription_status == "active"
+    assert state.current_period_end.replace(tzinfo=timezone.utc) == datetime.fromtimestamp(2_000_000_000, timezone.utc)

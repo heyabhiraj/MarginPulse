@@ -26,16 +26,6 @@ def subscription_period(sub: dict) -> tuple[int | None, int | None]:
     return start, end
 
 
-def _set_subscription_state(db: Session, tenant: str, sub_id: str | None, status: str, period_end: int | None) -> None:
-    state = db.get(TenantBilling, tenant)
-    if state is None:
-        state = TenantBilling(customer_id=tenant)
-        db.add(state)
-    state.stripe_subscription_id = sub_id
-    state.subscription_status = status
-    state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
-
-
 def apply_legacy_billing(db: Session, event: dict, tenant: str | None) -> None:
     """Legacy per-tenant TenantBilling state (subscription/payment status). Adds to the session; does not commit."""
     if not tenant:
@@ -44,10 +34,10 @@ def apply_legacy_billing(db: Session, event: dict, tenant: str | None) -> None:
     event_type = event["type"]
     state = db.get(TenantBilling, tenant) or TenantBilling(customer_id=tenant)
     if event_type.startswith("customer.subscription."):
+        state.stripe_subscription_id = data.get("id")
+        state.subscription_status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
         _, period_end = subscription_period(data)
-        status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
-        _set_subscription_state(db, tenant, data.get("id"), status, period_end)
-        return
+        state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
     elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
         state.payment_status = "paid"
     elif event_type == "invoice.payment_failed":
@@ -91,7 +81,10 @@ def _onboard(db: Session, gateway: StripeGateway, session: dict) -> str:
 
 
 def _subscription_changed(db: Session, gateway: StripeGateway, sub: dict) -> str:
-    """Re-fetch the subscription from Stripe: a delayed older event must never regress the stored period."""
+    """Re-fetch the subscription from Stripe: a delayed older event must never regress the stored period.
+
+    Updates the vendor's EndCustomer only; TenantBilling (MarginPulse self-billing) is a separate domain.
+    """
     if not sub.get("id"):
         return "ignored"
     live = gateway.get_subscription(sub["id"])
@@ -102,7 +95,6 @@ def _subscription_changed(db: Session, gateway: StripeGateway, sub: dict) -> str
         return "ignored"
     ec.period_start = live.period_start
     ec.period_end = live.period_end
-    _set_subscription_state(db, ec.tenant_id, live.id, live.status, live.period_end)
     db.commit()
     return "subscription"
 
