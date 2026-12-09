@@ -80,6 +80,7 @@ class ChainReport:
     ok: bool
     length: int
     broken_at_id: int | None
+    reason: str | None = None
 
 
 def verify_chain(db: Session, *, tenant_id: str, chain: str) -> ChainReport:
@@ -91,6 +92,15 @@ def verify_chain(db: Session, *, tenant_id: str, chain: str) -> ChainReport:
     expected = GENESIS
     for row in rows:
         if row.prev_hash != expected or _hash(row.prev_hash, payload_fn(row)) != row.row_hash:
-            return ChainReport(ok=False, length=len(rows), broken_at_id=row.id)
+            return ChainReport(ok=False, length=len(rows), broken_at_id=row.id,
+                               reason=f"record {row.id} does not match the chain")
         expected = row.row_hash
+    head = db.get(ChainHead, (tenant_id, chain))
+    if head is None:
+        if rows:
+            return ChainReport(ok=False, length=len(rows), broken_at_id=None,
+                               reason=f"chain has {len(rows)} records but no recorded head")
+    elif head.length != len(rows) or head.last_hash != expected:
+        return ChainReport(ok=False, length=len(rows), broken_at_id=None,
+                           reason=f"chain has {len(rows)} of {head.length} recorded records")
     return ChainReport(ok=True, length=len(rows), broken_at_id=None)
