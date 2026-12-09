@@ -139,7 +139,7 @@ async def request_context(request: Request, call_next):
                 db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
                 last_rate_cleanup = now
             db.commit()
-        limit = 10 if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
+        limit = settings.login_rate_limit_per_minute if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
         if request_count > limit:
             return JSONResponse(
                 status_code=429,

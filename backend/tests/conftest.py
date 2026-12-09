@@ -10,6 +10,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.billing import hash_api_key
 from app.clock import get_now
+from app.config import settings
 from app.database import Base, get_db
 from app.main import app
 from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan
@@ -77,7 +78,9 @@ def tenant(db):
 
 
 @pytest.fixture()
-def api(db_engine, fake_stripe):
+def api(db_engine, fake_stripe, monkeypatch):
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 100_000)
+    monkeypatch.setattr(settings, "login_rate_limit_per_minute", 100_000)
     session_factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
 
     def override_db():

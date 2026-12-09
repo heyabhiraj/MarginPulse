@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     voice_meter_event_name: str = "voice_minutes"
     demo_console: bool = False
     rate_limit_per_minute: int = Field(default=600, gt=0)
+    login_rate_limit_per_minute: int = Field(default=10, gt=0)
     worker_interval_seconds: float = Field(default=2.0, gt=0)
     verification_recheck_seconds: int = Field(default=30, gt=0)
     verification_max_wait_seconds: int = Field(default=3000, gt=0)
