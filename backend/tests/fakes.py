@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from app.stripe_gateway import InvoiceInfo, InvoiceLine, SubscriptionInfo
+from app.stripe_gateway import DuplicateMeterEvent, InvoiceInfo, InvoiceLine, SubscriptionInfo
 from tests.factories import ts
 
 
@@ -59,7 +59,7 @@ class FakeStripeGateway:
         self._record("send_meter_event", event_name=event_name, stripe_customer_id=stripe_customer_id,
                      value=value, identifier=identifier, timestamp=timestamp)
         if any(e["identifier"] == identifier for e in self.meter_events):
-            return
+            raise DuplicateMeterEvent(identifier)  # Stripe rejects a repeated identifier (spike, ruling R-26)
         self.meter_events.append({"event_name": event_name, "stripe_customer_id": stripe_customer_id,
                                   "value": value, "identifier": identifier, "timestamp": timestamp})
 
@@ -84,9 +84,9 @@ class FakeStripeGateway:
         self._record("create_test_clock", name=name, frozen_time=frozen_time)
         return self._next("clock")
 
-    def create_customer(self, *, name, email, metadata, test_clock, payment_method) -> str:
+    def create_customer(self, *, name, email, metadata, test_clock, payment_method, address=None) -> str:
         self._record("create_customer", name=name, email=email, metadata=metadata,
-                     test_clock=test_clock, payment_method=payment_method)
+                     test_clock=test_clock, payment_method=payment_method, address=address)
         return self._next("cus")
 
     def create_subscription(self, *, customer, price_ids, metered_price_ids, metadata) -> SubscriptionInfo:

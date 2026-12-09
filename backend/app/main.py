@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 import logging
@@ -7,7 +6,7 @@ import secrets
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.analytics import analyze_customers, detect_margin_leakage, parse_customer_csv, simulate_pricing
-from app.billing import PRICES, configured_api_key, flush_meter_outbox, hash_api_key, record_usage, request_fingerprint
+from app.billing import PRICES, configured_api_key, hash_api_key, record_usage, request_fingerprint
 from app.config import settings
 from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
@@ -89,24 +88,11 @@ def initialize_database() -> None:
         db.commit()
 
 
-async def meter_worker() -> None:
-    while True:
-        await asyncio.sleep(30)
-        try:
-            with SessionLocal() as db:
-                flush_meter_outbox(db)
-        except Exception:
-            logger.exception("Meter outbox processing failed")
-
-
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Meter delivery, invoice rechecks and the legacy outbox run in the separate worker process (app/worker.py).
     initialize_database()
-    worker = asyncio.create_task(meter_worker())
     yield
-    worker.cancel()
-    with suppress(asyncio.CancelledError):
-        await worker
 
 
 app = FastAPI(title="MarginPulse API", version="1.0.0", lifespan=lifespan)

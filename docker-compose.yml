@@ -17,7 +17,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    environment:
+    environment: &backend-env
       APP_ENV: ${APP_ENV:-development}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
@@ -31,6 +31,7 @@ services:
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_API_VERSION: ${STRIPE_API_VERSION:-}
       STRIPE_METER_EVENT_NAME: ${STRIPE_METER_EVENT_NAME:-marginpulse_usage}
       CUSTOMER_ANALYSIS_UNIT_PRICE: ${CUSTOMER_ANALYSIS_UNIT_PRICE:-0.05}
       PRICING_SIMULATION_PRICE: ${PRICING_SIMULATION_PRICE:-0.25}
@@ -48,6 +49,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build:
