@@ -12,6 +12,7 @@ from app.billing import hash_api_key
 from app.clock import get_now
 from app.config import settings
 from app.database import Base, get_db
+from app.deps import Principal
 from app.main import app
 from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan
 from app.money import Tier, tiers_to_json
@@ -43,6 +44,11 @@ def db(db_engine):
 @pytest.fixture()
 def fake_stripe():
     return FakeStripeGateway()
+
+
+@pytest.fixture()
+def finance_principal():
+    return Principal("aurva", "user", "finance@aurva.example", "finance_admin")
 
 
 @pytest.fixture()

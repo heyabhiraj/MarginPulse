@@ -1,0 +1,467 @@
+"""R4 — Never charge an unverified amount.
+
+Every draft renewal (`subscription_cycle`) invoice of a managed customer is held at Stripe (`auto_advance=false`)
+and charged only once its metered usage line matches the call ledger to the minute and the cent. Anything
+uncertain leaves the invoice held. Every public function commits its own work: they are called from the Stripe
+webhook dispatcher, the invoice API routes and the background worker.
+
+Statuses: verifying · waiting · verified · held · released · paid · payment_failed · not_checked ·
+shadow_match · shadow_mismatch.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.audit import record_audit
+from app.config import settings
+from app.deps import Principal
+from app.models import Call, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan
+from app.money import graduated_charge_cents, margin_bps, tiers_from_json
+from app.stripe_gateway import InvoiceInfo, InvoiceLine, StripeGateway
+
+log = logging.getLogger(__name__)
+
+CORRECTION_KEY = "marginpulse_verification"
+SYSTEM = ("system", "system")
+SHADOW_STATUSES = frozenset({"shadow_match", "shadow_mismatch"})
+VERDICT_ONLY = SHADOW_STATUSES | {"not_checked"}  # payment events are recorded but never overwrite these verdicts
+CHARGE_DECIDED = frozenset({"verified", "released"})  # MarginPulse has decided to charge; only payment is left
+SHADOW_MAY_EVALUATE = frozenset({"verifying", "waiting"}) | SHADOW_STATUSES
+TRANSIENT_KEYS = ("last_error", "stripe_status")
+
+
+@dataclass(frozen=True)
+class _Comparison:
+    outcome: str  # "match" | "mismatch" | "waiting" | "blocked"
+    diff: dict | None
+    stripe_quantity: int | None = None
+    stripe_amount_cents: int | None = None
+    correction_cents: int | None = None
+    ledger_quantity: int | None = None
+    expected_amount_cents: int | None = None
+    ledger_cost_micros: int | None = None
+
+
+# --- helpers ----------------------------------------------------------------------------------------------
+
+def _dt(ts: int) -> datetime:
+    return datetime.fromtimestamp(ts, timezone.utc)
+
+
+def _ts(value: datetime) -> int:
+    if value.tzinfo is None:  # SQLite drops tzinfo; stored values are UTC
+        value = value.replace(tzinfo=timezone.utc)
+    return int(value.timestamp())
+
+
+def _wall_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _clean(diff: dict | None) -> dict | None:
+    """Drop transient notes (last error, Stripe status) and keep the durable diff."""
+    kept = {k: v for k, v in (diff or {}).items() if k not in TRANSIENT_KEYS}
+    return kept or None
+
+
+def _is_shadow(db: Session, tenant_id: str) -> bool:
+    """A tenant without a policy row is treated as enforce: holding is the fail-closed choice."""
+    policy = db.get(MarginPolicy, tenant_id)
+    return policy is not None and policy.enforcement_mode == "shadow"
+
+
+def _metered_plans(db: Session, tenant_id: str) -> dict[str, PricingPlan]:
+    plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tenant_id)).all()
+    return {p.stripe_metered_price_id: p for p in plans if p.stripe_metered_price_id}
+
+
+def _audit(db: Session, row: InvoiceVerification, action: str, *, actor: tuple[str, str] = SYSTEM,
+           details: dict | None = None) -> None:
+    record_audit(db, tenant_id=row.tenant_id, actor=actor[0], actor_kind=actor[1], action=action,
+                 subject_type="invoice", subject_id=row.stripe_invoice_id,
+                 details={"status": row.status, **(details or {})})
+
+
+def _set_status(db: Session, row: InvoiceVerification, status: str, *, diff: dict | None, at: datetime,
+                actor: tuple[str, str] = SYSTEM, details: dict | None = None) -> None:
+    """Set status + diff; audit `invoice.<status>` only when the status actually changes."""
+    changed = row.status != status
+    row.status = status
+    row.diff_json = diff
+    row.updated_at = at
+    if changed:
+        _audit(db, row, f"invoice.{status}", actor=actor, details={
+            "diff": diff, "stripe_quantity": row.stripe_quantity, "ledger_quantity": row.ledger_quantity,
+            "stripe_amount_cents": row.stripe_amount_cents, "expected_amount_cents": row.expected_amount_cents,
+            "correction_cents": row.correction_cents, **(details or {})})
+
+
+# --- comparison (spec §5 R4 steps 2–4) --------------------------------------------------------------------
+
+def _compare(db: Session, row: InvoiceVerification, inv: InvoiceInfo) -> _Comparison:
+    plans = _metered_plans(db, row.tenant_id)
+    usage = [line for line in inv.lines if line.price_id in plans]
+    if len(usage) != 1:
+        reason = "no usage line on invoice" if not usage else "more than one usage line on invoice"
+        return _Comparison("blocked", {"reason": reason})
+    line: InvoiceLine = usage[0]
+    row.period_start, row.period_end = line.period_start, line.period_end
+    corrections = [ln.amount_cents for ln in inv.lines
+                   if (ln.metadata or {}).get(CORRECTION_KEY) == row.stripe_invoice_id]
+    stripe = {"stripe_quantity": line.quantity, "stripe_amount_cents": line.amount_cents,
+              "correction_cents": sum(corrections)}
+
+    batches = db.scalars(select(MeterBatch).where(
+        MeterBatch.tenant_id == row.tenant_id, MeterBatch.end_customer_id == row.end_customer_id,
+        MeterBatch.meter_timestamp >= line.period_start, MeterBatch.meter_timestamp < line.period_end)).all()
+    if any(b.status == "dead" for b in batches):
+        return _Comparison("blocked", {"reason": "usage delivery failed"}, **stripe)
+    pending = sum(1 for b in batches if b.status != "sent")
+    if pending:
+        return _Comparison("waiting", {"pending_batches": pending}, **stripe)
+
+    ledger_qty = sum(int(b.value) for b in batches)
+    try:
+        expected = graduated_charge_cents(ledger_qty, tiers_from_json(plans[line.price_id].tiers_json))
+    except (ValueError, KeyError, TypeError):
+        return _Comparison("blocked", {"reason": "plan tiers cannot price the ledger quantity"}, **stripe,
+                           ledger_quantity=ledger_qty)
+    cost = 0
+    if batches:
+        cost = db.scalar(select(func.coalesce(func.sum(Call.cost_total_micros), 0)).where(
+            Call.tenant_id == row.tenant_id, Call.meter_batch_id.in_([b.id for b in batches])))
+
+    charged = line.amount_cents + sum(corrections)
+    # Spec rule 4, tightened: the amount Stripe will charge must always equal the ledger's price.
+    verified = charged == expected and (line.quantity == ledger_qty or bool(corrections))
+    diff = None if verified else {
+        "stripe_quantity": line.quantity, "ledger_quantity": ledger_qty,
+        "delta_minutes": line.quantity - ledger_qty, "delta_cents": charged - expected}
+    return _Comparison("match" if verified else "mismatch", diff, **stripe, ledger_quantity=ledger_qty,
+                       expected_amount_cents=expected, ledger_cost_micros=int(cost))
+
+
+def _record(row: InvoiceVerification, cmp: _Comparison, inv: InvoiceInfo) -> None:
+    row.stripe_quantity = cmp.stripe_quantity
+    row.stripe_amount_cents = cmp.stripe_amount_cents
+    row.correction_cents = cmp.correction_cents
+    row.ledger_quantity = cmp.ledger_quantity
+    row.expected_amount_cents = cmp.expected_amount_cents
+    row.ledger_cost_micros = cmp.ledger_cost_micros
+    row.invoice_total_cents = inv.total_cents
+    row.realized_margin_bps = (margin_bps(inv.total_cents, cmp.ledger_cost_micros)
+                               if cmp.ledger_cost_micros is not None else None)
+
+
+def _waited_too_long(row: InvoiceVerification, now: int) -> bool:
+    return now - _ts(row.first_seen_at) > settings.verification_max_wait_seconds
+
+
+# --- state transitions ------------------------------------------------------------------------------------
+
+def _apply_paid(db: Session, row: InvoiceVerification, card_last4: str | None, *, at: datetime) -> None:
+    if row.status == "paid":
+        if card_last4 and row.card_last4 != card_last4:
+            row.card_last4 = card_last4
+            row.updated_at = at
+        return
+    row.card_last4 = card_last4 or row.card_last4
+    if row.status in VERDICT_ONLY:
+        row.updated_at = at
+        _audit(db, row, "invoice.paid", details={"card_last4": row.card_last4})
+        return
+    _set_status(db, row, "paid", diff=_clean(row.diff_json), at=at, details={"card_last4": row.card_last4})
+
+
+def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at: datetime) -> InvoiceVerification:
+    """Finalize + pay a row already committed as `verified`/`released` (write-ahead, ruling R-17).
+
+    A raising call leaves the row `verified`/`released` with `last_error` and re-raises: the invoice is still held
+    at Stripe, so nothing is charged, and a later `verify_invoice` retries.
+    """
+    invoice_id = row.stripe_invoice_id
+    try:
+        result = gateway.finalize_and_pay(invoice_id)
+    except Exception as exc:
+        db.rollback()  # row reloads from its committed write-ahead state
+        if row.status == "paid":  # a concurrent attempt already charged it
+            return row
+        error = str(exc)[:500]
+        row.diff_json = {**(row.diff_json or {}), "last_error": error}
+        row.updated_at = at
+        _audit(db, row, "invoice.finalize_failed", details={"error": error})
+        db.commit()
+        raise
+    if result.status == "paid":
+        _apply_paid(db, row, result.card_last4, at=at)
+    else:  # e.g. payment still processing: the invoice.paid / invoice.payment_failed webhooks settle it
+        row.diff_json = {**(_clean(row.diff_json) or {}), "stripe_status": result.status}
+        row.updated_at = at
+    db.commit()
+    return row
+
+
+def _evaluate_draft(db: Session, gateway: StripeGateway, row: InvoiceVerification, inv: InvoiceInfo, *,
+                    now: int) -> InvoiceVerification:
+    """Enforce mode, draft invoice, hold already in place."""
+    at = _dt(now)
+    if row.status == "released":  # a finance admin already decided to charge as-is: never re-verify
+        return _charge(db, gateway, row, at=at)
+    cmp = _compare(db, row, inv)
+    _record(row, cmp, inv)
+    if cmp.outcome == "match":
+        _set_status(db, row, "verified", diff=None, at=at)
+        db.commit()  # write-ahead before any charge
+        return _charge(db, gateway, row, at=at)
+    if cmp.outcome == "waiting" and not _waited_too_long(row, now):
+        _set_status(db, row, "waiting", diff=cmp.diff, at=at)
+    elif cmp.outcome == "waiting":
+        _set_status(db, row, "held", diff={"reason": "usage still not delivered"}, at=at)
+    else:
+        _set_status(db, row, "held", diff=cmp.diff, at=at)
+    db.commit()
+    return row
+
+
+def _evaluate_non_draft(db: Session, gateway: StripeGateway, row: InvoiceVerification, inv: InvoiceInfo, *,
+                        now: int) -> InvoiceVerification:
+    """Enforce mode, invoice no longer a draft: follow Stripe's truth, retry a decided charge, never re-verify."""
+    at = _dt(now)
+    if inv.status == "paid" and row.status not in VERDICT_ONLY:
+        _apply_paid(db, row, inv.card_last4, at=at)
+    elif inv.status == "open" and row.status in CHARGE_DECIDED:
+        return _charge(db, gateway, row, at=at)
+    elif row.status in ("verifying", "waiting"):  # finalized outside MarginPulse before we could verify it
+        _set_status(db, row, "held", diff={"reason": "invoice left draft before it was verified",
+                                           "stripe_status": inv.status}, at=at)
+    else:
+        row.diff_json = {**(row.diff_json or {}), "stripe_status": inv.status}
+        if inv.card_last4 and not row.card_last4:
+            row.card_last4 = inv.card_last4
+        row.updated_at = at
+    db.commit()
+    return row
+
+
+def _evaluate_shadow(db: Session, row: InvoiceVerification, inv: InvoiceInfo, *, now: int) -> InvoiceVerification:
+    """Shadow mode: record what enforce mode would have done; never write to Stripe."""
+    at = _dt(now)
+    cmp = _compare(db, row, inv)
+    _record(row, cmp, inv)
+    if cmp.outcome == "match":
+        _set_status(db, row, "shadow_match", diff=None, at=at)
+    elif cmp.outcome == "waiting" and not _waited_too_long(row, now):
+        _set_status(db, row, "waiting", diff=cmp.diff, at=at)
+    elif cmp.outcome == "waiting":
+        _set_status(db, row, "shadow_mismatch", diff={"reason": "usage still not delivered"}, at=at)
+    else:
+        _set_status(db, row, "shadow_mismatch", diff=cmp.diff, at=at)
+    db.commit()
+    return row
+
+
+def _evaluate(db: Session, gateway: StripeGateway, row: InvoiceVerification, inv: InvoiceInfo, *, now: int,
+              shadow: bool, rehold: bool) -> InvoiceVerification:
+    if shadow:
+        return _evaluate_shadow(db, row, inv, now=now)
+    if inv.status != "draft":
+        return _evaluate_non_draft(db, gateway, row, inv, now=now)
+    if rehold:
+        # Idempotent; covers a row first seen in shadow mode whose tenant has since switched to enforce.
+        gateway.hold_invoice(row.stripe_invoice_id)
+    return _evaluate_draft(db, gateway, row, inv, now=now)
+
+
+def _guarded_row(db: Session, principal: Principal, invoice_id: str) -> InvoiceVerification:
+    """Lock the row and check a finance-admin action on a held enforce-mode invoice; rolls back on refusal."""
+    stmt = (select(InvoiceVerification).where(InvoiceVerification.stripe_invoice_id == invoice_id)
+            .with_for_update().execution_options(populate_existing=True))
+    row = db.scalars(stmt).first()
+    try:
+        if row is None or row.tenant_id != principal.tenant_id:
+            raise LookupError("Invoice not found")
+        if principal.role != "finance_admin":
+            raise PermissionError("Only finance admins can do this")
+        if row.status in SHADOW_STATUSES or _is_shadow(db, row.tenant_id):
+            raise ValueError("Shadow mode never changes invoices")
+        if row.status != "held":
+            raise ValueError("Only held invoices can be corrected or released")
+    except Exception:
+        db.rollback()
+        raise
+    return row
+
+
+# --- public API -------------------------------------------------------------------------------------------
+
+def on_invoice_created(db: Session, gateway: StripeGateway, *, invoice_id: str, now: int) -> InvoiceVerification | None:
+    """`invoice.created` webhook. Unmanaged customer → None. An existing row is returned unchanged (Stripe retry).
+
+    Enforce mode holds the draft BEFORE recording anything; a failing hold propagates so the webhook returns 500
+    and Stripe retries while the invoice stays a draft.
+    """
+    existing = db.get(InvoiceVerification, invoice_id)
+    if existing is not None:
+        return existing
+    inv = gateway.get_invoice(invoice_id)
+    ec = db.scalars(select(EndCustomer).where(EndCustomer.stripe_customer_id == inv.customer)).first()
+    if ec is None:
+        return None
+
+    plans = _metered_plans(db, ec.tenant_id)
+    usage = [line for line in inv.lines if line.price_id in plans] or list(inv.lines)
+    period = (usage[0].period_start, usage[0].period_end) if usage else (0, 0)
+    at = _dt(now)
+    row = InvoiceVerification(
+        stripe_invoice_id=invoice_id, tenant_id=ec.tenant_id, end_customer_id=ec.id,
+        period_start=period[0], period_end=period[1], status="verifying", invoice_total_cents=inv.total_cents,
+        first_seen_at=at, updated_at=at)
+
+    if inv.billing_reason != "subscription_cycle":
+        row.status = "not_checked"
+        db.add(row)
+        _audit(db, row, "invoice.not_checked", details={"billing_reason": inv.billing_reason})
+        return _insert(db, row)
+
+    shadow = _is_shadow(db, ec.tenant_id)
+    if not shadow and inv.status == "draft":
+        gateway.hold_invoice(invoice_id)  # R4 step 1: hold first
+    db.add(row)
+    inserted = _insert(db, row)
+    if inserted is not row:  # lost a race with a concurrent delivery of the same event
+        return inserted
+    return _evaluate(db, gateway, row, inv, now=now, shadow=shadow, rehold=False)
+
+
+def _insert(db: Session, row: InvoiceVerification) -> InvoiceVerification:
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.get(InvoiceVerification, row.stripe_invoice_id)
+        if existing is None:
+            raise
+        return existing
+    return row
+
+
+def verify_invoice(db: Session, gateway: StripeGateway, *, invoice_id: str, now: int) -> InvoiceVerification:
+    """(Re)run R4 for one invoice: the Recheck action and the worker's waiting-row poll.
+
+    Callers exposing this to users must check the row's tenant first.
+    """
+    row = db.get(InvoiceVerification, invoice_id)
+    if row is None:
+        raise LookupError("Invoice not found")
+    if row.status in ("paid", "not_checked"):
+        return row
+    shadow = _is_shadow(db, row.tenant_id)
+    if shadow and row.status not in SHADOW_MAY_EVALUATE:
+        # Held at Stripe while the tenant enforced; only enforce mode may change it (fail closed).
+        return row
+    inv = gateway.get_invoice(invoice_id)
+    return _evaluate(db, gateway, row, inv, now=now, shadow=shadow, rehold=True)
+
+
+def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principal, invoice_id: str,
+                     now: int) -> InvoiceVerification:
+    """Finance admin: add the one invoice item that makes Stripe's amount equal the ledger's, then re-verify.
+
+    Idempotent by recomputation (R-17): the needed amount accounts for MarginPulse corrections already on the
+    invoice, so a repeated or concurrent call adds nothing.
+    """
+    row = _guarded_row(db, principal, invoice_id)
+    try:
+        inv = gateway.get_invoice(invoice_id)
+        if inv.status != "draft":
+            raise ValueError("The invoice is no longer a draft at Stripe; recheck it")
+        cmp = _compare(db, row, inv)
+        if cmp.outcome not in ("match", "mismatch"):
+            reason = (cmp.diff or {}).get("reason", "usage is still being delivered")
+            raise ValueError(f"This invoice cannot be corrected: {reason}")
+        needed = cmp.expected_amount_cents - (cmp.stripe_amount_cents + cmp.correction_cents)
+        if needed != 0:
+            minutes = abs(cmp.stripe_quantity - cmp.ledger_quantity)
+            if cmp.stripe_quantity > cmp.ledger_quantity:
+                description = f"Correction: {minutes} unverified minutes removed (MarginPulse)"
+            else:
+                description = f"Correction: {minutes} unbilled minutes added (MarginPulse)"
+            item_id = gateway.add_invoice_item(
+                customer=inv.customer, invoice_id=invoice_id, amount_cents=needed, description=description,
+                metadata={CORRECTION_KEY: invoice_id})
+            row.updated_at = _dt(now)
+            _audit(db, row, "invoice.corrected", actor=(principal.actor, principal.kind), details={
+                "amount_cents": needed, "description": description, "invoice_item_id": item_id,
+                "stripe_quantity": cmp.stripe_quantity, "ledger_quantity": cmp.ledger_quantity})
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    inv = gateway.get_invoice(invoice_id)
+    return _evaluate(db, gateway, row, inv, now=now, shadow=False, rehold=False)
+
+
+def release_invoice(db: Session, gateway: StripeGateway, *, principal: Principal, invoice_id: str,
+                    reason: str) -> InvoiceVerification:
+    """Finance admin: charge a held invoice as Stripe has it. `released` is committed before finalize_and_pay."""
+    row = _guarded_row(db, principal, invoice_id)
+    reason = (reason or "").strip()
+    if len(reason) < 10:
+        db.rollback()
+        raise ValueError("Reason must be at least 10 characters")
+    at = _wall_now()
+    _set_status(db, row, "released", diff={**(_clean(row.diff_json) or {}), "release_reason": reason}, at=at,
+                actor=(principal.actor, principal.kind), details={"reason": reason})
+    db.commit()  # write-ahead
+    return _charge(db, gateway, row, at=at)
+
+
+def recheck_waiting(db: Session, gateway: StripeGateway, *, now: int) -> int:
+    """Worker poll: re-run R4 for `waiting` rows and for `verifying` rows stuck longer than one recheck interval.
+
+    Returns how many were rechecked; one failing invoice never stops the others.
+    """
+    rows = db.scalars(select(InvoiceVerification).where(
+        InvoiceVerification.status.in_(("waiting", "verifying")))).all()
+    due = [r.stripe_invoice_id for r in rows
+           if r.status == "waiting" or now - _ts(r.updated_at) >= settings.verification_recheck_seconds]
+    done = 0
+    for invoice_id in due:
+        try:
+            verify_invoice(db, gateway, invoice_id=invoice_id, now=now)
+        except Exception:
+            db.rollback()
+            log.exception("Invoice verification recheck failed for %s", invoice_id)
+            continue
+        done += 1
+    return done
+
+
+def mark_paid(db: Session, *, invoice_id: str, card_last4: str | None) -> None:
+    """`invoice.paid` webhook. Unknown invoices are ignored; shadow / not-checked verdicts are kept."""
+    row = db.get(InvoiceVerification, invoice_id)
+    if row is None:
+        return
+    _apply_paid(db, row, card_last4, at=_wall_now())
+    db.commit()
+
+
+def mark_payment_failed(db: Session, *, invoice_id: str) -> None:
+    """`invoice.payment_failed` webhook. Never downgrades `paid` (webhooks can arrive out of order)."""
+    row = db.get(InvoiceVerification, invoice_id)
+    if row is None or row.status == "paid":
+        return
+    at = _wall_now()
+    if row.status in VERDICT_ONLY:
+        row.updated_at = at
+        _audit(db, row, "invoice.payment_failed")
+    else:
+        _set_status(db, row, "payment_failed", diff=_clean(row.diff_json), at=at)
+    db.commit()
