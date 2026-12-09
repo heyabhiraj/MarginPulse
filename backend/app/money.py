@@ -115,3 +115,10 @@ def margin_bps(revenue_cents: int, cost_micros: int) -> int | None:
     revenue_micros = Decimal(revenue_cents * MICROS_PER_CENT)
     margin = (revenue_micros - Decimal(cost_micros)) * 10_000 / revenue_micros
     return int(margin.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+
+def min_price_micros(cost_micros_per_min: int, floor_bps: int) -> int:
+    """Lowest per-minute price (micros) that still earns `floor_bps` margin, rounded up."""
+    if not 0 <= floor_bps < 10_000:
+        raise ValueError("floor_bps must be in [0, 10000)")
+    return -(-(cost_micros_per_min * 10_000) // (10_000 - floor_bps))

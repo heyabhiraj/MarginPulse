@@ -1,5 +1,5 @@
 from app.money import (Tier, apply_percent_off_cents, billable_minutes, graduated_charge_cents,
-                       margin_bps, parse_usd_to_micros, tiers_from_json)
+                       margin_bps, min_price_micros, parse_usd_to_micros, tiers_from_json)
 import pytest
 
 STANDARD = (Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9))
@@ -36,3 +36,8 @@ def test_margin_bps():
     assert margin_bps(471_200, 40_120 * 125_000) == -643
     assert margin_bps(660_450, 60_050 * 45_000) == 5908
     assert margin_bps(0, 10) is None
+
+
+@pytest.mark.parametrize("cost,floor,expected", [(125_000, 2500, 166_667), (45_000, 2500, 60_000), (60_001, 2500, 80_002)])
+def test_min_price_micros(cost, floor, expected):
+    assert min_price_micros(cost, floor) == expected
