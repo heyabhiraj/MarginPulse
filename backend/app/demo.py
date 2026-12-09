@@ -78,7 +78,9 @@ def _usd(micros: int) -> str:
     return format(Decimal(micros).scaleb(-6), "f")
 
 
-def generate_calls(profile: Profile, *, seed: int, start: datetime) -> list[dict]:
+def generate_calls(profile: Profile, *, seed: int, start: datetime, now: datetime | None = None) -> list[dict]:
+    """Deterministic calls in [start, start + 600 s); with `now`, offsets are clamped so none is later than now."""
+    cap = WINDOW_SECONDS if now is None else max(0, int((now - start).total_seconds()) - 1)
     rng = random.Random(seed)
     avg = profile.avg_call_minutes
     n = max(1, round(profile.target_minutes / avg))
@@ -95,7 +97,7 @@ def generate_calls(profile: Profile, *, seed: int, start: datetime) -> list[dict
     for i, m in enumerate(minutes):
         seconds = rng.randint(max(10, (m - 1) * 60 + 1), m * 60)
         assert billable_minutes(seconds) == m
-        offset = rng.randrange(WINDOW_SECONDS)
+        offset = min(rng.randrange(WINDOW_SECONDS), cap)
         calls.append({
             "call_id": f"{profile.external_ref}-{seed}-{i:06d}",
             "customer": profile.external_ref,
@@ -130,9 +132,11 @@ def simulate_month(db_factory: Callable[[], Session], *, tenant_id: str, seed: i
                 profile = profiles.get(ec.external_ref)
                 if profile is None:
                     continue
-                period_start = datetime.fromtimestamp(ec.period_start)  # wall clock, naive local
-                start = max(now - timedelta(seconds=WINDOW_SECONDS), period_start.astimezone(timezone.utc))
-                calls = generate_calls(profile, seed=seed, start=start)
+                start = datetime.fromtimestamp(ec.period_start, timezone.utc)
+                if now <= start:
+                    progress.update(error=f"Billing period for {ec.external_ref} hasn't started yet")
+                    continue
+                calls = generate_calls(profile, seed=seed, start=start, now=now)
                 streams.append([calls[i:i + CHUNK] for i in range(0, len(calls), CHUNK)])
             chunks = [c for group in zip_longest_chunks(streams) for c in group]
             progress.update(calls_total=sum(len(c) for c in chunks))
@@ -175,13 +179,13 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
 
 
 def inject_duplicate(db: Session, gateway: StripeGateway, *, tenant_id: str, end_customer_id: str,
-                     minutes: int = 20, actor: str = "demo-console") -> str:
+                     minutes: int = 20, actor: str = "demo-console", now: int | None = None) -> str:
     ec = db.get(EndCustomer, end_customer_id)
     if ec is None or ec.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="End customer not found")
     identifier = f"mp-inject-{uuid.uuid4().hex}"
     gateway.send_meter_event(event_name=settings.voice_meter_event_name, stripe_customer_id=ec.stripe_customer_id,
-                             value=minutes, identifier=identifier, timestamp=int(time.time()))
+                             value=minutes, identifier=identifier, timestamp=int(time.time()) if now is None else now)
     record_audit(db, tenant_id=tenant_id, actor=actor, actor_kind="user", action="demo.injected_duplicate",
                  subject_type="end_customer", subject_id=ec.id, details={"minutes": minutes, "identifier": identifier})
     db.commit()

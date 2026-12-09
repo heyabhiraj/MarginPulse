@@ -161,3 +161,69 @@ def test_simulate_month_end_to_end_and_idempotent(db_engine, db, tenant):
                    now_fn=lambda: now)
     db.expire_all()
     assert progress2.error is None and db.query(Call).count() == expected
+
+
+def _setup_sim(db, db_engine, period_start):
+    for ec in db.query(EndCustomer):
+        ec.period_start = period_start
+    db.commit()
+    return sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+
+
+TINY = {
+    "cc_bluefin": Profile("cc_bluefin", 120, 11, {"stt": 10_000, "llm": 55_000, "tts": 45_000, "telephony": 15_000}),
+    "cc_lantern": Profile("cc_lantern", 90, 3, {"stt": 7_000, "llm": 12_000, "tts": 15_000, "telephony": 11_000}),
+    "cc_northwind": Profile("cc_northwind", 50, 5, {"stt": 8_000, "llm": 20_000, "tts": 15_000, "telephony": 12_000}),
+}
+
+
+def _run(factory, now, progress=None):
+    progress = progress or DemoProgress()
+    progress.try_start()
+    simulate_month(factory, tenant_id="aurva", duration_seconds=0, progress=progress, profiles=TINY,
+                   now_fn=lambda: now)
+    return progress
+
+
+def test_calls_never_future_dated_when_period_just_started(db_engine, db, tenant):
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    ps = int(now.timestamp()) - 60
+    factory = _setup_sim(db, db_engine, ps)
+    p = _run(factory, now)
+    assert p.error is None
+    db.expire_all()
+    calls = db.query(Call).all()
+    assert calls
+    for c in calls:
+        started = c.started_at if c.started_at.tzinfo else c.started_at.replace(tzinfo=timezone.utc)
+        assert ps <= started.timestamp() <= now.timestamp()
+
+
+def test_customer_skipped_when_period_not_started(db_engine, db, tenant):
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    factory = _setup_sim(db, db_engine, int(now.timestamp()) + 3600)
+    p = _run(factory, now)
+    assert "hasn't started yet" in p.error and p.running is False
+    db.expire_all()
+    assert db.query(Call).count() == 0
+
+
+def test_thread_failure_sets_error_and_resets_running():
+    def boom():
+        raise RuntimeError("db down")
+    progress = DemoProgress()
+    progress.try_start()
+    simulate_month(boom, tenant_id="aurva", duration_seconds=0, progress=progress)
+    assert progress.running is False and "db down" in progress.error
+
+
+def test_rerun_after_ten_minutes_is_all_duplicates(db_engine, db, tenant):
+    ps = int(datetime(2026, 12, 1, tzinfo=timezone.utc).timestamp())
+    factory = _setup_sim(db, db_engine, ps)
+    first = _run(factory, datetime.fromtimestamp(ps + 700, timezone.utc))
+    db.expire_all()
+    n = db.query(Call).count()
+    assert first.error is None and n > 0
+    second = _run(factory, datetime.fromtimestamp(ps + 5000, timezone.utc))
+    db.expire_all()
+    assert second.error is None and db.query(Call).count() == n

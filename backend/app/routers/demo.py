@@ -51,10 +51,11 @@ def stripe_sync(principal: Principal = Depends(require_finance_admin), db: Sessi
 
 @router.post("/inject-duplicate")
 def inject_duplicate(body: InjectBody, principal: Principal = Depends(require_finance_admin),
-                     db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway)):
+                     db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway),
+                     now: datetime = Depends(get_now)):
     identifier = demo.inject_duplicate(db, gateway, tenant_id=principal.tenant_id,
                                        end_customer_id=body.end_customer_id, minutes=body.minutes,
-                                       actor=principal.actor)
+                                       actor=principal.actor, now=int(now.timestamp()))
     return {"identifier": identifier, "minutes": body.minutes}
 
 
