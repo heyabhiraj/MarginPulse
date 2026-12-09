@@ -41,7 +41,7 @@ DEMO_CUSTOMERS = (
 
 
 def ensure_catalog(db: Session, gateway: StripeGateway, *, tenant_id: str,
-                   mode: Literal["shadow", "enforce"] = "shadow") -> None:
+                   mode: Literal["shadow", "enforce"] | None = None) -> None:
     event_name = settings.voice_meter_event_name
     meter_id = gateway.ensure_meter(event_name=event_name, display_name="Voice minutes")
     platform_price = gateway.ensure_price(
@@ -51,9 +51,11 @@ def ensure_catalog(db: Session, gateway: StripeGateway, *, tenant_id: str,
     policy = db.get(MarginPolicy, tenant_id)
     if policy is None:
         policy = MarginPolicy(tenant_id=tenant_id, floor_bps=2500, at_risk_band_bps=500, notice_days=14,
-                              default_cost_micros_per_min=60_000, min_basis_minutes=500)
+                              default_cost_micros_per_min=60_000, min_basis_minutes=500,
+                              enforcement_mode=mode or "shadow")
         db.add(policy)
-    policy.enforcement_mode = mode
+    elif mode is not None:  # an existing policy keeps its mode unless one is requested explicitly
+        policy.enforcement_mode = mode
     policy.stripe_meter_id = meter_id
 
     for spec in PLAN_SPECS.values():

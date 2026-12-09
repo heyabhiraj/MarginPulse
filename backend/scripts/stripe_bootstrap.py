@@ -17,7 +17,7 @@ from app.stripe_gateway import LiveStripeGateway
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed-demo", action="store_true")
-    parser.add_argument("--mode", choices=["shadow", "enforce"], default="shadow")
+    parser.add_argument("--mode", choices=["shadow", "enforce"], default=None)
     parser.add_argument("--tenant", default="aurva")
     args = parser.parse_args(argv)
 
