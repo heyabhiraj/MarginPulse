@@ -27,8 +27,10 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.analytics import analyze_customers, detect_margin_leakage, parse_customer_csv, simulate_pricing
 from app.billing import PRICES, configured_api_key, flush_meter_outbox, hash_api_key, record_usage, request_fingerprint
 from app.config import settings
+from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
+from app.routers import calls as calls_router
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
@@ -167,32 +169,6 @@ async def structured_validation_error(request: Request, exc: RequestValidationEr
     )
 
 
-def authenticate(
-    request: Request,
-    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
-    db: Session = Depends(get_db),
-) -> str:
-    if x_api_key:
-        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(x_api_key), APIKey.revoked_at.is_(None)))
-        if key:
-            return key.customer_id
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if user and verify_dashboard_session(token, user.session_version):
-        return user.customer_id
-    raise HTTPException(status_code=401, detail="A valid API key or dashboard session is required")
-
-
-def require_dashboard_user(request: Request, db: Session) -> DashboardUser:
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if not user or not verify_dashboard_session(token, user.session_version):
-        raise HTTPException(status_code=401, detail="A valid dashboard session is required")
-    return user
-
-
 def require_idempotency(value: str | None) -> str:
     if not value or not value.strip() or len(value) > 255:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required (maximum 255 characters)")
@@ -212,6 +188,9 @@ def decode_result(event: UsageEvent) -> dict:
     return json.loads(event.result_json)
 
 
+app.include_router(calls_router.router)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -222,7 +201,7 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
     user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    session_token = create_dashboard_session(user.customer_id, user.session_version)
+    session_token = create_dashboard_session(user.customer_id, user.session_version, user.id)
     result = JSONResponse({"user": {"email": user.email, "customer_id": user.customer_id}})
     result.set_cookie(
         "marginpulse_session", session_token, max_age=SESSION_MAX_AGE, httponly=True,
@@ -233,12 +212,10 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
 
 @app.get("/api/v1/auth/me")
 def dashboard_identity(request: Request, db: Session = Depends(get_db)):
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if not user or not verify_dashboard_session(token, user.session_version):
+    user = session_user(request, db)
+    if not user:
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
-    return {"email": user.email, "customer_id": customer_id}
+    return {"email": user.email, "customer_id": user.customer_id}
 
 
 @app.post("/api/v1/auth/logout")
