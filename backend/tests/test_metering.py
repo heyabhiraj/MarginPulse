@@ -1,7 +1,8 @@
 import pytest
+from sqlalchemy.exc import OperationalError
 
-from app.metering import SendReport, claim_batches, run_metering_tick, send_due_batches
-from app.models import AuditEvent, Call, MeterBatch
+from app.metering import MAX_ATTEMPTS, SendReport, claim_batches, run_metering_tick, send_due_batches
+from app.models import AuditEvent, Call, EndCustomer, MeterBatch
 from app.stripe_gateway import DuplicateMeterEvent
 from tests.factories import add_calls
 
@@ -96,3 +97,78 @@ def test_dead_letter_is_audited(db, tenant, fake_stripe):
     assert report == SendReport(sent=0, failed=0, dead=1)
     audit = db.query(AuditEvent).filter_by(action="meter.batch_dead").one()
     assert audit.tenant_id == "aurva" and audit.subject_id == db.query(MeterBatch).one().id
+
+
+# --- fix round 1: per-batch isolation -------------------------------------------------------------------
+
+def test_one_failing_batch_does_not_stall_others(db, tenant, fake_stripe, monkeypatch):
+    """Bookkeeping that raises for batch A (its dead-letter audit) must not stop batch B in the same call."""
+    add_calls(db, tenant.customers["lantern"], minutes=5, cost_micros_per_min=45_000, calls=1)
+    add_calls(db, tenant.customers["bluefin"], minutes=7, cost_micros_per_min=125_000, calls=1)
+    batches = {b.stripe_customer_id: b for b in claim_batches(db, now=0)}
+    a, b = batches["cus_lantern"], batches["cus_bluefin"]
+    a.attempts, b.next_attempt_at = MAX_ATTEMPTS - 1, 1  # A goes first; its next failure dead-letters it
+    db.commit()
+
+    def audit_down(*args, **kwargs):
+        raise RuntimeError("audit store unavailable")
+
+    monkeypatch.setattr("app.metering.record_audit", audit_down)
+    fake_stripe.fail_next["send_meter_event"] = RuntimeError("boom")
+    assert send_due_batches(db, fake_stripe, event_name="voice_minutes", now=10) == SendReport(sent=1, failed=1, dead=0)
+    db.expire_all()
+    assert db.get(MeterBatch, b.id).status == "sent"
+    row = db.get(MeterBatch, a.id)
+    assert row.status == "pending" and row.attempts == MAX_ATTEMPTS - 1  # its bookkeeping was rolled back
+    assert row.next_attempt_at == 40 and "audit store unavailable" in row.last_error  # deferred, not hogging ticks
+
+    monkeypatch.undo()
+    fake_stripe.fail_next["send_meter_event"] = RuntimeError("boom")
+    assert send_due_batches(db, fake_stripe, event_name="voice_minutes", now=10_000) == SendReport(sent=0, failed=0, dead=1)
+    db.expire_all()
+    assert db.get(MeterBatch, a.id).status == "dead"
+    assert [k["identifier"] for n, k in fake_stripe.calls if n == "send_meter_event"] == [
+        a.identifier, b.identifier, a.identifier]
+
+
+def test_lost_commit_after_a_send_resolves_as_a_duplicate(db, tenant, fake_stripe, monkeypatch):
+    """Stripe accepted the event but our commit failed: the retry is a duplicate and the minutes count once."""
+    add_calls(db, tenant.customers["bluefin"], minutes=7, cost_micros_per_min=125_000, calls=1)
+    [batch] = claim_batches(db, now=0)
+    real_commit = db.commit
+
+    def commit_fails_once():
+        monkeypatch.setattr(db, "commit", real_commit)
+        raise OperationalError("COMMIT", {}, Exception("connection reset"))
+
+    monkeypatch.setattr(db, "commit", commit_fails_once)
+    assert send_due_batches(db, fake_stripe, event_name="voice_minutes", now=10) == SendReport(sent=0, failed=1, dead=0)
+    db.expire_all()
+    assert db.get(MeterBatch, batch.id).status == "pending"
+    assert send_due_batches(db, fake_stripe, event_name="voice_minutes", now=100) == SendReport(sent=1, failed=0, dead=0)
+    db.expire_all()
+    assert db.get(MeterBatch, batch.id).status == "sent"
+    assert fake_stripe.meter_event_total(meter_id="mtr_test", stripe_customer_id="cus_bluefin", start=0, end=200) == 7
+
+
+def test_unlinked_customer_calls_not_claimed(db, tenant):
+    unlinked = EndCustomer(tenant_id=tenant.tenant_id, external_ref="cc_pending", name="Pending Co", country="US",
+                           plan_key="standard", stripe_customer_id="", stripe_subscription_id="",
+                           period_start=0, period_end=0)
+    db.add(unlinked)
+    db.commit()
+    add_calls(db, unlinked, minutes=9, cost_micros_per_min=60_000, calls=3)
+    add_calls(db, tenant.customers["bluefin"], minutes=4, cost_micros_per_min=60_000, calls=1)
+    assert [b.stripe_customer_id for b in claim_batches(db, now=1000)] == ["cus_bluefin"]
+    assert db.query(Call).filter(Call.end_customer_id == unlinked.id, Call.meter_batch_id.is_(None)).count() == 3
+
+
+def test_dead_batch_calls_never_reclaimed(db, tenant, fake_stripe):
+    rows = add_calls(db, tenant.customers["lantern"], minutes=6, cost_micros_per_min=45_000, calls=2,
+                     batch_status="dead")
+    dead_id = rows[0].meter_batch_id
+    assert claim_batches(db, now=1000) == []
+    assert run_metering_tick(db, fake_stripe, now=2000) == SendReport(0, 0, 0)
+    assert "send_meter_event" not in [n for n, _ in fake_stripe.calls]
+    assert {c.meter_batch_id for c in db.query(Call)} == {dead_id}
+    assert db.query(MeterBatch).one().status == "dead"

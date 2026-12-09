@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 8
 MAX_BACKOFF_SECONDS = 300
 MAX_ERROR_CHARS = 1_000
+BOOKKEEPING_RETRY_SECONDS = 30  # delay after our own DB/audit failure (not a Stripe failure)
 CLAIM_LIMIT = 50_000  # calls per claim; any remainder is claimed on the next tick
 _ID_CHUNK = 500  # call ids per UPDATE … WHERE id IN (…)
 
@@ -77,22 +78,55 @@ def claim_batches(db: Session, *, now: int, limit: int = CLAIM_LIMIT) -> list[Me
 
 
 def send_due_batches(db: Session, gateway: StripeGateway, *, event_name: str, now: int) -> SendReport:
-    """Send every `pending` batch whose `next_attempt_at <= now`, one locked row and one commit per batch."""
+    """Send every `pending` batch whose `next_attempt_at <= now`, one locked row and one commit per batch.
+
+    A batch whose own bookkeeping raises (audit insert, commit) is rolled back, logged and deferred; the remaining
+    batches are still sent in the same call.
+    """
     due = db.scalars(select(MeterBatch.id).where(MeterBatch.status == "pending", MeterBatch.next_attempt_at <= now)
                      .order_by(MeterBatch.next_attempt_at, MeterBatch.id)).all()
     report = SendReport()
     for batch_id in due:
-        batch = db.scalars(
-            select(MeterBatch).where(MeterBatch.id == batch_id, MeterBatch.status == "pending",
-                                     MeterBatch.next_attempt_at <= now)
-            .with_for_update(skip_locked=True).execution_options(populate_existing=True)).first()
-        if batch is None:  # another worker holds or already finished it
+        try:
+            outcome = _send_one(db, gateway, batch_id, event_name=event_name, now=now)
+        except Exception as exc:  # bookkeeping (lock, audit, commit) failed: isolate it so later batches still go
             db.rollback()
-            continue
-        outcome = _send(db, gateway, batch, event_name=event_name, now=now)
-        setattr(report, outcome, getattr(report, outcome) + 1)
-        db.commit()
+            log.exception("Meter batch %s: bookkeeping failed; it stays pending and is retried", batch_id)
+            _defer(db, batch_id, exc, now=now)
+            outcome = "failed"
+        if outcome is not None:
+            setattr(report, outcome, getattr(report, outcome) + 1)
     return report
+
+
+def _send_one(db: Session, gateway: StripeGateway, batch_id: str, *, event_name: str, now: int) -> str | None:
+    """Lock one due batch, send it, record the outcome and commit. None when another worker has it."""
+    batch = db.scalars(
+        select(MeterBatch).where(MeterBatch.id == batch_id, MeterBatch.status == "pending",
+                                 MeterBatch.next_attempt_at <= now)
+        .with_for_update(skip_locked=True).execution_options(populate_existing=True)).first()
+    if batch is None:  # another worker holds or already finished it
+        db.rollback()
+        return None
+    outcome = _send(db, gateway, batch, event_name=event_name, now=now)
+    db.commit()
+    return outcome
+
+
+def _defer(db: Session, batch_id: str, exc: Exception, *, now: int) -> None:
+    """Best effort after a rolled-back bookkeeping failure: retry this batch in 30 s instead of every tick.
+
+    Attempts are left untouched; if the event did reach Stripe, the retry resolves as a duplicate (sent).
+    """
+    try:
+        db.execute(update(MeterBatch).where(MeterBatch.id == batch_id, MeterBatch.status == "pending")
+                   .values(next_attempt_at=now + BOOKKEEPING_RETRY_SECONDS,
+                           last_error=f"bookkeeping: {type(exc).__name__}: {exc}"[:MAX_ERROR_CHARS])
+                   .execution_options(synchronize_session=False))
+        db.commit()
+    except Exception:
+        db.rollback()
+        log.exception("Meter batch %s: could not defer after a bookkeeping failure", batch_id)
 
 
 def _send(db: Session, gateway: StripeGateway, batch: MeterBatch, *, event_name: str, now: int) -> str:
