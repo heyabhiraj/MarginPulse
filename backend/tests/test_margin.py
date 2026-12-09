@@ -1,6 +1,15 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from tests.factories import add_calls
+from app import money
+from app.models import DealRequest, EndCustomer
+from tests.factories import add_calls, ts
+
+
+def add_discount(db, ec, *, status="applied", duration="forever", percent_off=30):
+    db.add(DealRequest(tenant_id=ec.tenant_id, end_customer_id=ec.id, kind="discount",
+                       params_json={"percent_off": percent_off, "duration": duration},
+                       requested_by="sales@aurva.example", requester_kind="user", status=status))
+    db.commit()
 
 
 def seed_period(db, tenant):
@@ -29,9 +38,16 @@ def test_cost_basis_falls_back_to_default(db, tenant):
     assert (basis.micros_per_min, basis.minutes, basis.source) == (60_000, 120, "default")
 
 
-def test_detail_is_tenant_scoped(api, tenant):
+def test_detail_is_tenant_scoped(api, tenant, db):
     api.login("finance@aurva.example")
     assert api.get("/api/v1/margin/customers/not-mine").status_code == 404
+    other = EndCustomer(tenant_id="other", external_ref="cc_other", name="Other Co", country="US",
+                        plan_key="standard", stripe_customer_id="cus_other", stripe_subscription_id="sub_other",
+                        period_start=ts("2026-12-10"), period_end=ts("2027-01-10"))
+    db.add(other)
+    db.commit()
+    assert api.get(f"/api/v1/margin/customers/{other.id}").status_code == 404
+    assert api.get(f"/api/v1/margin/customers/{tenant.customers['bluefin'].id}").status_code == 200
 
 
 def test_no_usage_and_detail_shape(api, tenant, db):
@@ -47,3 +63,118 @@ def test_no_usage_and_detail_shape(api, tenant, db):
     assert d["basis"] == {"micros_per_min": 125_000, "minutes": 1_000, "source": "trailing_30d"}
     assert d["min_price_micros_per_min"] == 166_667
     assert len(d["recent_calls"]) == 5 and d["deals"] == []
+
+
+def _revenue(api, ec):
+    rows = {r["end_customer_id"]: r for r in api.get("/api/v1/margin/customers").json()["customers"]}
+    return rows[ec.id]["revenue_cents"]
+
+
+def test_applied_forever_discount_reduces_revenue(api, tenant, db):
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    assert _revenue(api, bluefin) == 62_000  # 50_000 fee + 1_000 min * 12c
+    add_discount(db, bluefin)
+    assert _revenue(api, bluefin) == money.apply_percent_off_cents(62_000, 30) == 43_400
+    detail = api.get(f"/api/v1/margin/customers/{bluefin.id}").json()
+    assert detail["revenue_cents"] == 43_400
+
+
+def test_non_forever_or_unapplied_discounts_do_not_change_revenue(api, tenant, db):
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    add_discount(db, bluefin, duration="once")
+    add_discount(db, bluefin, status="blocked")
+    add_discount(db, bluefin, status="pending")
+    assert _revenue(api, bluefin) == 62_000
+
+
+def test_list_totals_policy_period_and_no_usage_revenue(api, tenant, db):
+    seed_period(db, tenant); api.login("finance@aurva.example")
+    body = api.get("/api/v1/margin/customers").json()
+    from app.models import MarginPolicy
+    policy = db.get(MarginPolicy, "aurva")
+    revenue = 471_200 + sum(r["revenue_cents"] for r in body["customers"] if r["external_ref"] != "cc_bluefin")
+    cost = 40_120 * 125_000 + 60_050 * 45_000 + 18_010 * 55_000
+    assert body["totals"]["revenue_cents"] == revenue
+    assert body["totals"]["cost_micros"] == cost
+    assert body["totals"]["margin_bps"] == money.margin_bps(revenue, cost)
+    assert body["policy"] == {"floor_bps": policy.floor_bps, "enforcement_mode": "enforce"}
+    assert body["period"] == {"start": ts("2026-12-10"), "end": ts("2027-01-10")}
+
+
+def test_period_spans_earliest_start_and_latest_end(api, tenant, db):
+    tenant.customers["bluefin"].period_start = ts("2026-12-01")
+    tenant.customers["northwind"].period_end = ts("2027-01-20")
+    db.commit()
+    api.login("finance@aurva.example")
+    body = api.get("/api/v1/margin/customers").json()
+    assert body["period"] == {"start": ts("2026-12-01"), "end": ts("2027-01-20")}
+
+
+def test_no_usage_row_revenue_is_platform_fee_only(api, tenant, db):
+    add_calls(db, tenant.customers["bluefin"], minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    rows = {r["external_ref"]: r for r in api.get("/api/v1/margin/customers").json()["customers"]}
+    lantern = rows["cc_lantern"]
+    assert lantern["status"] == "no_usage" and lantern["revenue_cents"] == 50_000
+    assert lantern["margin_bps"] is None and lantern["cost_micros_per_min"] is None
+
+
+def test_per_minute_fields_and_cost_mix(api, tenant, db):
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)  # 200 min per call
+    api.login("finance@aurva.example")
+    rows = {r["external_ref"]: r for r in api.get("/api/v1/margin/customers").json()["customers"]}
+    r = rows["cc_bluefin"]
+    total = 1_000 * 125_000
+    assert r["revenue_cents"] == 62_000 and r["cost_micros"] == total
+    assert r["price_micros_per_min"] == 62_000 * 10_000 // 1_000 == 620_000
+    assert r["cost_micros_per_min"] == total // 1_000 == 125_000
+    stt, llm, tts = total * 25 // 100, total * 25 // 100, total * 20 // 100
+    assert r["cost_mix_micros_per_min"] == {
+        "stt": stt // 1_000, "llm": llm // 1_000, "tts": tts // 1_000, "telephony": (total - stt - llm - tts) // 1_000}
+
+
+def test_latest_calls_ordering_name_and_timestamp(api, tenant, db):
+    base = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    for day in range(12):
+        ec = tenant.customers["bluefin" if day % 2 else "lantern"]
+        add_calls(db, ec, minutes=10, cost_micros_per_min=100_000, calls=1,
+                  started_at=base + timedelta(days=day))
+    api.login("finance@aurva.example")
+    latest = api.get("/api/v1/margin/customers").json()["latest_calls"]
+    assert len(latest) == 10
+    stamps = [c["started_at"] for c in latest]
+    assert stamps == sorted(stamps, reverse=True)
+    assert [datetime.fromisoformat(x).replace(tzinfo=None) for x in stamps] == [
+        (base + timedelta(days=d)).replace(tzinfo=None) for d in range(11, 1, -1)]
+    assert all("T" in x for x in stamps)
+    assert latest[0]["customer"] == "Bluefin Health" and latest[1]["customer"] == "Lantern Retail"
+    assert set(latest[0]) == {"call_id", "customer", "started_at", "billable_minutes", "cost_total_micros"}
+    assert latest[0]["billable_minutes"] == 10 and latest[0]["cost_total_micros"] == 1_000_000
+
+
+def test_cost_basis_trailing_30d_boundary(db, tenant):
+    from app.margin import cost_basis
+    from app.models import MarginPolicy
+    bluefin = tenant.customers["bluefin"]
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    cutoff = now - timedelta(days=30)
+    add_calls(db, bluefin, minutes=500, cost_micros_per_min=999_000, calls=1, started_at=cutoff - timedelta(seconds=1))
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=1, started_at=cutoff + timedelta(seconds=1))
+    basis = cost_basis(db, tenant_id="aurva", end_customer_id=bluefin.id, now=now, policy=db.get(MarginPolicy, "aurva"))
+    assert (basis.micros_per_min, basis.minutes, basis.source) == (125_000, 1_000, "trailing_30d")
+
+
+def test_period_filter_excludes_calls_before_period_start(api, tenant, db):
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=700, cost_micros_per_min=500_000, calls=1,
+              started_at=datetime(2026, 12, 9, 23, 59, tzinfo=timezone.utc))
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5,
+              started_at=datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc))
+    api.login("finance@aurva.example")
+    rows = {r["external_ref"]: r for r in api.get("/api/v1/margin/customers").json()["customers"]}
+    assert rows["cc_bluefin"]["minutes"] == 1_000 and rows["cc_bluefin"]["cost_micros"] == 125_000_000
