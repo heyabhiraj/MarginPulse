@@ -82,7 +82,8 @@ def test_session_identifies_the_user_not_just_the_tenant(api, tenant, db):
     req = Request({"type": "http", "headers": [(b"cookie", f"marginpulse_session={token}".encode())]})
     p = current_principal(req, None, db)
     assert p.role == "deal_desk" and p.actor == "sales@aurva.example" and p.kind == "user"
-    api.login("finance@aurva.example")
+    api.cookies.clear()  # a cookie would key the (global-DB) login rate limit on the shared tenant bucket
+    assert api.login("finance@aurva.example").status_code == 200
     assert api.get("/api/v1/auth/me").json()["email"] == "finance@aurva.example"
 
 
