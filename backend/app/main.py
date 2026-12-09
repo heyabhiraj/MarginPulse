@@ -32,6 +32,7 @@ from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, Dashb
 from app.routers import calls as calls_router
 from app.routers import audit as audit_router
 from app.routers import deals as deals_router
+from app.routers import demo as demo_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
 from app.routers import setup as setup_router
@@ -187,6 +188,7 @@ app.include_router(deals_router.router)
 app.include_router(invoices_router.router)
 app.include_router(audit_router.router)
 app.include_router(setup_router.router)
+app.include_router(demo_router.router)
 
 
 @app.get("/health")
