@@ -34,6 +34,7 @@ from app.routers import audit as audit_router
 from app.routers import deals as deals_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
+from app.routers import setup as setup_router
 from app.stripe_gateway import get_gateway
 from app.webhooks import apply_legacy_billing, handle_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
@@ -185,6 +186,7 @@ app.include_router(margin_router.router)
 app.include_router(deals_router.router)
 app.include_router(invoices_router.router)
 app.include_router(audit_router.router)
+app.include_router(setup_router.router)
 
 
 @app.get("/health")
