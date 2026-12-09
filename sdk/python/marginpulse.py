@@ -8,6 +8,7 @@ Ingestion is idempotent by ``call_id``, so retries are always safe.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -74,7 +75,7 @@ class MarginPulse:
                     error = MarginPulseError(status, message)
                 else:
                     raise MarginPulseError(status, message) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            except (OSError, http.client.HTTPException, ValueError) as exc:
                 error = MarginPulseError(None, f"network error: {exc}")
             if attempt >= self.max_retries:
                 raise error

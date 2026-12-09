@@ -33,7 +33,7 @@ def make_server(script):
         def log_message(self, *a):
             pass
 
-    srv = HTTPServer(("127.0.0.1", 0), H)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, state
 
@@ -118,4 +118,45 @@ def test_gives_up_after_max_retries():
     srv.shutdown()
     assert ei.value.status == 503
     assert len(state["requests"]) == 4
+    assert sleeps == [0.5, 1, 2]
+
+
+def test_read_timeout_retried():
+    import time
+
+    def script(n, body):
+        if n == 0:
+            time.sleep(0.6)
+        return 200, ok(body), {}
+
+    srv, state = make_server(script)
+    sleeps = []
+    mp = MarginPulse("k", base_url=f"http://127.0.0.1:{srv.server_port}", timeout=0.2, sleep=sleeps.append)
+    assert len(mp.record_calls([rec(1)])) == 1
+    srv.shutdown()
+    assert sleeps == [0.5]
+    assert len(state["requests"]) == 2
+
+
+def test_garbled_200_body_raises_after_retries():
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "8")
+            self.end_headers()
+            self.wfile.write(b"not json")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    sleeps = []
+    mp = MarginPulse("secret-key-123", base_url=f"http://127.0.0.1:{srv.server_port}", sleep=sleeps.append)
+    with pytest.raises(MarginPulseError) as ei:
+        mp.record_calls([rec(1)])
+    srv.shutdown()
+    assert ei.value.status is None
+    assert "secret-key-123" not in str(ei.value)
     assert sleeps == [0.5, 1, 2]
