@@ -1,10 +1,41 @@
-# MarginPulse
+# MarginPulse Margin Guard
+
+**Your voice agents are priced per minute. Your costs aren't. MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.**
+
+Margin Guard sits on a voice-AI vendor's Stripe usage billing. It records the cost behind every billed minute, sends billable minutes to Stripe Billing meters, blocks discounts that would sell below cost plus a margin floor (R1), and holds every renewal invoice until Stripe's numbers match the call ledger to the minute and the cent (R4). Design: `docs/superpowers/specs/2026-12-09-marginpulse-margin-guard-design.md`; one-pager: `docs/one-pager.md`; architecture: `docs/architecture.md`.
+
+## Margin Guard quickstart
+
+Prerequisites: Python 3.12 virtualenv at `.venv` with `backend/requirements.txt` installed, Node 20, the Stripe CLI (`brew install stripe/stripe-cli/stripe`), and a Stripe **sandbox** key (`sk_test_...`) in `.env` (`cp .env.example .env`, then set `STRIPE_SECRET_KEY`). Docker is not required.
+
+```sh
+make demo-reset     # fresh SQLite DB, migrations, Stripe catalog + demo world (enforce mode)
+make dev            # stripe listen + API (demo console on) + worker, in the background
+cd frontend && npm install && npm run dev     # in another terminal
+```
+
+1. Open <http://localhost:3000/dashboard> and sign in as the demo finance user (`DEMO_EMAIL` / `DEMO_PASSWORD` from `.env`; default `finance@aurva.example`).
+2. Run the **Demo console** (simulate a month, inject duplicate minutes, advance the clock), or run the scripted rehearsal in a terminal: `make rehearse` (expects `REHEARSAL OK`).
+3. `make stop` shuts down the background processes (logs are in `.superpowers/run/`).
+
+The webhook signing secret is never written to disk: `make dev` fetches it from the Stripe CLI and hands it only to the API and worker processes.
+
+Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
+
+### Integration
+
+- Send one record per finished call to `POST /api/v1/calls`; copy-paste Python and Node SDK snippets (zero dependencies) and cURL are in [`sdk/README.md`](sdk/README.md). Run in shadow mode first (decisions are recorded as `would_block`, nothing is blocked), then switch to enforce.
+- AI agents use the MCP server (`mcp-server/server.py`): `get_margin`, `propose_discount`, `propose_reprice`. Agents can propose but never approve; approval needs a second finance admin (R3).
+
+---
+
+## Original MarginPulse MVP (CSV analytics)
 
 MarginPulse is a demonstrable, usage-based profitability analytics MVP for international SaaS and API businesses. It provides a shared Python analytics service through a FastAPI REST API and FastMCP tools, with a Next.js dashboard, PostgreSQL persistence, an internal usage ledger, and an optional Stripe Billing integration.
 
 The sample dashboard data and rates are illustrative only. No Stripe charge, customer trend, or statistical significance is fabricated. A locally configured demo API key is used for development; configure real tenant keys and dashboard authentication before production deployment.
 
-## What works in the MVP
+### What works in the MVP
 
 - Upload customer CSV data and calculate revenue, variable cost, contribution margin and percentage, per-usage unit economics, and a deterministic profitability classification.
 - Reject invalid and negative numeric records, skip exact duplicate rows, aggregate valid rows with the same customer ID, and safely represent ratios when revenue or usage is zero.
@@ -16,7 +47,7 @@ The sample dashboard data and rates are illustrative only. No Stripe charge, cus
 - Track subscription and payment state from Stripe webhooks, and expose invoice summaries and links in billing history.
 - Create Stripe Checkout sessions and verify/idempotently record Stripe webhooks when Stripe test credentials and a recurring Stripe price are configured. Meter delivery is retried from the outbox.
 
-## Quick start (Docker Compose)
+### Quick start (Docker Compose)
 
 Requirements: Docker with the Compose plugin.
 
@@ -48,7 +79,7 @@ docker compose --profile mcp run --rm mcp
 
 MCP uses the same database/API key table and the exact same `app.analytics` functions as the REST API. Each billable tool call must include its own stable `idempotency_key`; reuse that key when retrying the same call. This stdio demo does not expose a public network MCP transport.
 
-## Local development
+### Local development
 
 Backend, from the repository root:
 
@@ -87,7 +118,7 @@ cd frontend
 npm test
 ```
 
-## CSV format and assumptions
+### CSV format and assumptions
 
 Required header columns:
 
@@ -105,7 +136,7 @@ customer_id,customer_name,revenue,infrastructure_cost,ai_api_cost,storage_cost,p
 - Leakage rules are deterministic: high cost-to-revenue is above 80%; low margin is below 20%; high usage is at or above the nearest-rank 75th percentile of usage in the analyzed dataset. Cost categories are ranked by their actual summed costs.
 - Upload limit: 5 MiB and 10,000 rows. Uploaded CSV files are processed in memory and are not retained separately.
 
-## REST API
+### REST API
 
 Analytics, usage, and billing routes accept either `X-API-Key` or the authenticated dashboard session cookie. Login is required to use the dashboard; the Stripe webhook uses signature verification instead. Billable requests require a unique `Idempotency-Key`. Errors use a structured `error` object and API responses include `X-Request-ID`.
 
@@ -141,7 +172,7 @@ curl -X POST http://localhost:8000/api/v1/analyze/customers \
 
 Illustrative pricing defaults are $0.05 per customer analyzed (including one-customer unit economics), $0.25 per pricing simulation, and $1.00 per leakage report. They are configuration examples, not validated market prices. A failed operation does not write a usage event; a retry with the same tenant, operation, idempotency key, and payload returns its prior result. Reusing the key with a different operation or payload returns HTTP 409.
 
-## Stripe test mode
+### Stripe test mode
 
 Set the following environment values in `.env` before starting Compose:
 
@@ -155,7 +186,7 @@ Configure `STRIPE_PRICE_ID` as a recurring metered price of $0.01 per usage unit
 
 Webhook event IDs are persisted uniquely to avoid duplicate processing. Subscription status, payment status, current period end, and invoice summaries/links are available in the dashboard. The implementation does not automatically grant/revoke product entitlements based on subscription state, reconcile invoice line items against meter events, or include a customer portal.
 
-## Production hardening / MVP boundaries
+### Production hardening / MVP boundaries
 
 - The dashboard uses an MVP signed-cookie session with a demo account. Replace demo credentials and session secret, use HTTPS with `COOKIE_SECURE=true`, and add a real identity provider and secure tenant provisioning before production. Dashboard sessions can be invalidated using the session-revocation control.
 - API keys can be created, listed, and revoked in the dashboard. Secrets are returned once and stored as SHA-256 digests; use dedicated secure provisioning and recovery for production.
