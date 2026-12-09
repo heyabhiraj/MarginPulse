@@ -1,0 +1,151 @@
+from dataclasses import replace
+
+from app.stripe_gateway import InvoiceInfo, InvoiceLine, SubscriptionInfo
+from tests.factories import ts
+
+
+class FakeStripeGateway:
+    """Deterministic in-memory StripeGateway. Every call is recorded in `self.calls`."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.now: int = ts("2026-12-10")
+        self.invoices: dict[str, InvoiceInfo] = {}
+        self.subscriptions: dict[str, SubscriptionInfo] = {}
+        self.fail_next: dict[str, Exception] = {}
+        self.meter_events: list[dict] = []
+        self.meters: dict[str, str] = {}
+        self.prices: dict[str, str] = {}
+        self.held: set[str] = set()
+        self._n: dict[str, int] = {}
+
+    def _next(self, prefix: str) -> str:
+        self._n[prefix] = self._n.get(prefix, 0) + 1
+        return f"{prefix}_{self._n[prefix]}"
+
+    def _record(self, method: str, **kwargs) -> None:
+        self.calls.append((method, kwargs))
+        exc = self.fail_next.pop(method, None)
+        if exc is not None:
+            raise exc
+
+    # helpers
+    def add_draft_invoice(self, id, customer, quantity, amount_cents, period_start, period_end,
+                          billing_reason="subscription_cycle", price_id="price_std") -> InvoiceInfo:
+        line = InvoiceLine(id=f"il_{id}", price_id=price_id, quantity=quantity, amount_cents=amount_cents,
+                           period_start=period_start, period_end=period_end, metadata={})
+        inv = InvoiceInfo(id=id, customer=customer, status="draft", billing_reason=billing_reason,
+                          total_cents=amount_cents, lines=(line,), card_last4=None)
+        self.invoices[id] = inv
+        return inv
+
+    def add_subscription(self, id, customer, price_ids, period_start, period_end,
+                         status="active", test_clock=None) -> SubscriptionInfo:
+        sub = SubscriptionInfo(id=id, customer=customer, status=status, price_ids=tuple(price_ids),
+                               period_start=period_start, period_end=period_end, test_clock=test_clock)
+        self.subscriptions[id] = sub
+        return sub
+
+    # Protocol
+    def account_summary(self) -> dict:
+        self._record("account_summary")
+        return {"id": "acct_test", "livemode": False}
+
+    def customer_now(self, stripe_customer_id: str) -> int:
+        self._record("customer_now", stripe_customer_id=stripe_customer_id)
+        return self.now
+
+    def send_meter_event(self, *, event_name, stripe_customer_id, value, identifier, timestamp) -> None:
+        self._record("send_meter_event", event_name=event_name, stripe_customer_id=stripe_customer_id,
+                     value=value, identifier=identifier, timestamp=timestamp)
+        if any(e["identifier"] == identifier for e in self.meter_events):
+            return
+        self.meter_events.append({"event_name": event_name, "stripe_customer_id": stripe_customer_id,
+                                  "value": value, "identifier": identifier, "timestamp": timestamp})
+
+    def meter_event_total(self, *, meter_id, stripe_customer_id, start, end) -> int:
+        self._record("meter_event_total", meter_id=meter_id, stripe_customer_id=stripe_customer_id,
+                     start=start, end=end)
+        return sum(e["value"] for e in self.meter_events if e["stripe_customer_id"] == stripe_customer_id)
+
+    def ensure_meter(self, *, event_name, display_name) -> str:
+        self._record("ensure_meter", event_name=event_name, display_name=display_name)
+        if event_name not in self.meters:
+            self.meters[event_name] = self._next("mtr")
+        return self.meters[event_name]
+
+    def ensure_price(self, *, lookup_key, product_name, spec) -> str:
+        self._record("ensure_price", lookup_key=lookup_key, product_name=product_name, spec=spec)
+        if lookup_key not in self.prices:
+            self.prices[lookup_key] = self._next("price")
+        return self.prices[lookup_key]
+
+    def create_test_clock(self, *, name, frozen_time) -> str:
+        self._record("create_test_clock", name=name, frozen_time=frozen_time)
+        return self._next("clock")
+
+    def create_customer(self, *, name, email, metadata, test_clock, payment_method) -> str:
+        self._record("create_customer", name=name, email=email, metadata=metadata,
+                     test_clock=test_clock, payment_method=payment_method)
+        return self._next("cus")
+
+    def create_subscription(self, *, customer, price_ids, metered_price_ids, metadata) -> SubscriptionInfo:
+        self._record("create_subscription", customer=customer, price_ids=price_ids,
+                     metered_price_ids=metered_price_ids, metadata=metadata)
+        sid = self._next("sub")
+        return self.add_subscription(sid, customer, [*price_ids, *metered_price_ids], self.now, self.now + 30 * 86400)
+
+    def get_subscription(self, subscription_id) -> SubscriptionInfo:
+        self._record("get_subscription", subscription_id=subscription_id)
+        return self.subscriptions[subscription_id]
+
+    def list_managed_subscriptions(self, *, price_ids) -> list[SubscriptionInfo]:
+        self._record("list_managed_subscriptions", price_ids=price_ids)
+        return [s for s in self.subscriptions.values() if set(s.price_ids) & set(price_ids)]
+
+    def advance_clock(self, *, clock_id, to) -> None:
+        self._record("advance_clock", clock_id=clock_id, to=to)
+        self.now = to
+
+    def create_coupon(self, *, percent_off, duration, name, idempotency_key) -> str:
+        self._record("create_coupon", percent_off=percent_off, duration=duration, name=name,
+                     idempotency_key=idempotency_key)
+        return self._next("coupon")
+
+    def apply_coupon(self, *, subscription_id, coupon_id) -> None:
+        self._record("apply_coupon", subscription_id=subscription_id, coupon_id=coupon_id)
+
+    def schedule_plan_change(self, *, subscription_id, new_price_ids, effective_at, idempotency_key) -> str:
+        self._record("schedule_plan_change", subscription_id=subscription_id, new_price_ids=new_price_ids,
+                     effective_at=effective_at, idempotency_key=idempotency_key)
+        return self._next("sched")
+
+    def get_invoice(self, invoice_id) -> InvoiceInfo:
+        self._record("get_invoice", invoice_id=invoice_id)
+        return self.invoices[invoice_id]
+
+    def hold_invoice(self, invoice_id) -> None:
+        self._record("hold_invoice", invoice_id=invoice_id)
+        self.held.add(invoice_id)
+
+    def add_invoice_item(self, *, customer, invoice_id, amount_cents, description, metadata) -> str:
+        self._record("add_invoice_item", customer=customer, invoice_id=invoice_id,
+                     amount_cents=amount_cents, description=description, metadata=metadata)
+        inv = self.invoices[invoice_id]
+        item_id = self._next("ii")
+        line = InvoiceLine(id=item_id, price_id=None, quantity=1, amount_cents=amount_cents,
+                           period_start=inv.lines[0].period_start if inv.lines else 0,
+                           period_end=inv.lines[0].period_end if inv.lines else 0, metadata=dict(metadata))
+        self.invoices[invoice_id] = replace(inv, lines=(*inv.lines, line), total_cents=inv.total_cents + amount_cents)
+        return item_id
+
+    def finalize_and_pay(self, invoice_id) -> InvoiceInfo:
+        self._record("finalize_and_pay", invoice_id=invoice_id)
+        inv = replace(self.invoices[invoice_id], status="paid", card_last4="4242")
+        self.invoices[invoice_id] = inv
+        return inv
+
+    def create_checkout_session(self, *, price_ids, metered_price_ids, success_url, cancel_url, metadata) -> str:
+        self._record("create_checkout_session", price_ids=price_ids, metered_price_ids=metered_price_ids,
+                     success_url=success_url, cancel_url=cancel_url, metadata=metadata)
+        return f"https://checkout.stripe.com/c/pay/{self._next('cs')}"

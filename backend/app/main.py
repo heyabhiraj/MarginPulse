@@ -59,13 +59,25 @@ def initialize_database() -> None:
         key_hash = hash_api_key(configured_api_key())
         if not db.scalar(select(APIKey).where(APIKey.key_hash == key_hash)):
             db.add(APIKey(customer_id=settings.demo_customer_id, key_hash=key_hash, name="Demo API key"))
-        demo_user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == settings.demo_customer_id))
+        owner_email = settings.demo_email.lower()
+        demo_user = db.scalar(select(DashboardUser).where(DashboardUser.email == owner_email))
         if demo_user:
-            demo_user.email = settings.demo_email.lower()
+            demo_user.customer_id = settings.demo_customer_id
+            demo_user.role = "finance_admin"
             demo_user.password_hash = hash_password(settings.demo_password)
         else:
-            db.add(DashboardUser(customer_id=settings.demo_customer_id, email=settings.demo_email.lower(),
+            db.add(DashboardUser(customer_id=settings.demo_customer_id, email=owner_email, role="finance_admin",
                                  password_hash=hash_password(settings.demo_password)))
+        if settings.app_env == "development":
+            sales_email = settings.demo_sales_email.lower()
+            sales_user = db.scalar(select(DashboardUser).where(DashboardUser.email == sales_email))
+            if sales_user:
+                sales_user.customer_id = settings.demo_customer_id
+                sales_user.role = "deal_desk"
+                sales_user.password_hash = hash_password(settings.demo_sales_password)
+            else:
+                db.add(DashboardUser(customer_id=settings.demo_customer_id, email=sales_email, role="deal_desk",
+                                     password_hash=hash_password(settings.demo_sales_password)))
         db.commit()
 
 
@@ -125,7 +137,7 @@ async def request_context(request: Request, call_next):
                 db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
                 last_rate_cleanup = now
             db.commit()
-        limit = 10 if request.url.path == "/api/v1/auth/login" else 120
+        limit = 10 if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
         if request_count > limit:
             return JSONResponse(
                 status_code=429,

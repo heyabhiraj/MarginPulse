@@ -1,0 +1,94 @@
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.billing import hash_api_key
+from app.clock import get_now
+from app.database import Base, get_db
+from app.main import app
+from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan
+from app.money import Tier, tiers_to_json
+from app.security import hash_password
+from app.stripe_gateway import get_gateway
+from tests.fakes import FakeStripeGateway
+from tests.factories import ts
+
+TEST_PASSWORD = "test-password"
+TEST_API_KEY = "aurva-test-key"
+
+
+@pytest.fixture()
+def db_engine():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    yield engine
+    Base.metadata.drop_all(engine)
+    engine.dispose()
+
+
+@pytest.fixture()
+def db(db_engine):
+    session_factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+    with session_factory() as session:
+        yield session
+
+
+@pytest.fixture()
+def fake_stripe():
+    return FakeStripeGateway()
+
+
+@pytest.fixture()
+def tenant(db):
+    tid = "aurva"
+    db.add(MarginPolicy(tenant_id=tid, enforcement_mode="enforce", stripe_meter_id="mtr_test"))
+    plans = {
+        "standard": PricingPlan(
+            tenant_id=tid, plan_key="standard", name="Standard", platform_fee_cents=50_000,
+            tiers_json=tiers_to_json([Tier(10_000, 12), Tier(50_000, 10), Tier(None, 8)]),
+            stripe_platform_price_id="price_platform", stripe_metered_price_id="price_std"),
+        "premium": PricingPlan(
+            tenant_id=tid, plan_key="premium", name="Premium", platform_fee_cents=150_000,
+            tiers_json=tiers_to_json([Tier(10_000, 15), Tier(50_000, 13), Tier(None, 11)]),
+            stripe_platform_price_id="price_platform", stripe_metered_price_id="price_prem"),
+    }
+    db.add_all(plans.values())
+    customers = {}
+    for name, country, plan_key in (("bluefin", "US", "standard"), ("lantern", "GB", "standard"),
+                                    ("northwind", "US", "premium")):
+        customers[name] = EndCustomer(
+            tenant_id=tid, external_ref=f"cc_{name}", name=name.title(), country=country, plan_key=plan_key,
+            stripe_customer_id=f"cus_{name}", stripe_subscription_id=f"sub_{name}",
+            period_start=ts("2026-12-10"), period_end=ts("2027-01-10"))
+    db.add_all(customers.values())
+    db.add(DashboardUser(customer_id=tid, email="finance@aurva.example", role="finance_admin",
+                         password_hash=hash_password(TEST_PASSWORD)))
+    db.add(DashboardUser(customer_id=tid, email="sales@aurva.example", role="deal_desk",
+                         password_hash=hash_password(TEST_PASSWORD)))
+    db.add(APIKey(customer_id=tid, key_hash=hash_api_key(TEST_API_KEY), name="Test key"))
+    db.commit()
+    return SimpleNamespace(tenant_id=tid, customers=customers, plans=plans, api_key=TEST_API_KEY)
+
+
+@pytest.fixture()
+def api(db_engine, fake_stripe):
+    session_factory = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+
+    def override_db():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_gateway] = lambda: fake_stripe
+    app.dependency_overrides[get_now] = lambda: datetime(2026, 12, 20, tzinfo=timezone.utc)
+    with TestClient(app, client=(f"test-{uuid4()}", 1234)) as test_client:
+        test_client.login = lambda email, password=TEST_PASSWORD: test_client.post(
+            "/api/v1/auth/login", json={"email": email, "password": password})
+        yield test_client
+    app.dependency_overrides.clear()

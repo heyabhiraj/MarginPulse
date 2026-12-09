@@ -15,6 +15,15 @@ class Settings(BaseSettings):
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
     stripe_price_id: str | None = None
+    stripe_api_version: str | None = None
+    voice_meter_event_name: str = "voice_minutes"
+    demo_console: bool = False
+    rate_limit_per_minute: int = Field(default=600, gt=0)
+    worker_interval_seconds: float = Field(default=2.0, gt=0)
+    verification_recheck_seconds: int = Field(default=30, gt=0)
+    verification_max_wait_seconds: int = Field(default=3000, gt=0)
+    demo_sales_email: str = "sales@aurva.example"
+    demo_sales_password: str = Field(default="mp_demo_password_change_me", min_length=12)
     stripe_meter_event_name: str = "marginpulse_usage"
     session_secret: str = Field(default="replace-this-demo-session-secret", min_length=32)
     demo_email: str = "owner@example.com"

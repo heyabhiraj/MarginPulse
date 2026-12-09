@@ -1,6 +1,7 @@
+import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -37,8 +38,9 @@ class DashboardUser(Base):
     __tablename__ = "dashboard_users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    customer_id: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    customer_id: Mapped[str] = mapped_column(String(100), index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    role: Mapped[str] = mapped_column(String(30), default="finance_admin", server_default="finance_admin")
     password_hash: Mapped[str] = mapped_column(String(200))
     session_version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -116,3 +118,168 @@ class StripeCustomer(Base):
 
     customer_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     stripe_customer_id: Mapped[str] = mapped_column(String(100), unique=True)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class EndCustomer(Base):
+    __tablename__ = "end_customers"
+    __table_args__ = (UniqueConstraint("tenant_id", "external_ref", name="uq_end_customer_tenant_ref"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(100), index=True)
+    external_ref: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(200))
+    country: Mapped[str] = mapped_column(String(2))
+    plan_key: Mapped[str] = mapped_column(String(30))
+    stripe_customer_id: Mapped[str] = mapped_column(String(100), unique=True)
+    stripe_subscription_id: Mapped[str] = mapped_column(String(100))
+    stripe_clock_id: Mapped[str | None] = mapped_column(String(100))
+    period_start: Mapped[int] = mapped_column(Integer)
+    period_end: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class MeterBatch(Base):
+    __tablename__ = "meter_batches"
+    __table_args__ = (Index("ix_meter_batches_status_next", "status", "next_attempt_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(100), index=True)
+    end_customer_id: Mapped[str] = mapped_column(ForeignKey("end_customers.id"), index=True)
+    stripe_customer_id: Mapped[str] = mapped_column(String(100))
+    value: Mapped[int] = mapped_column(BigInteger)
+    identifier: Mapped[str] = mapped_column(String(80), unique=True)
+    meter_timestamp: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Call(Base):
+    __tablename__ = "calls"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "call_id", name="uq_call_tenant_call_id"),
+        Index("ix_calls_end_customer_started", "end_customer_id", "started_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(100), index=True)
+    end_customer_id: Mapped[str] = mapped_column(ForeignKey("end_customers.id"))
+    call_id: Mapped[str] = mapped_column(String(100))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_seconds: Mapped[int] = mapped_column(Integer)
+    billable_minutes: Mapped[int] = mapped_column(BigInteger)
+    cost_stt_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    cost_llm_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    cost_tts_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    cost_telephony_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    cost_total_micros: Mapped[int] = mapped_column(BigInteger, default=0)
+    attributes_json: Mapped[str | None] = mapped_column(Text)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    meter_batch_id: Mapped[str | None] = mapped_column(ForeignKey("meter_batches.id"))
+    prev_hash: Mapped[str] = mapped_column(String(64))
+    row_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class PricingPlan(Base):
+    __tablename__ = "pricing_plans"
+
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    plan_key: Mapped[str] = mapped_column(String(30), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100))
+    tiers_json: Mapped[list] = mapped_column(JSON)
+    platform_fee_cents: Mapped[int] = mapped_column(BigInteger)
+    stripe_metered_price_id: Mapped[str | None] = mapped_column(String(100))
+    stripe_platform_price_id: Mapped[str | None] = mapped_column(String(100))
+
+
+class MarginPolicy(Base):
+    __tablename__ = "margin_policies"
+
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    floor_bps: Mapped[int] = mapped_column(Integer, default=2500)
+    at_risk_band_bps: Mapped[int] = mapped_column(Integer, default=500)
+    notice_days: Mapped[int] = mapped_column(Integer, default=14)
+    default_cost_micros_per_min: Mapped[int] = mapped_column(BigInteger, default=60000)
+    min_basis_minutes: Mapped[int] = mapped_column(Integer, default=500)
+    enforcement_mode: Mapped[str] = mapped_column(String(20), default="shadow")
+    stripe_meter_id: Mapped[str | None] = mapped_column(String(100))
+    first_call_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class DealRequest(Base):
+    __tablename__ = "deal_requests"
+    __table_args__ = (Index("ix_deal_requests_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(100))
+    end_customer_id: Mapped[str] = mapped_column(ForeignKey("end_customers.id"))
+    kind: Mapped[str] = mapped_column(String(20))
+    params_json: Mapped[dict] = mapped_column(JSON)
+    requested_by: Mapped[str] = mapped_column(String(255))
+    requester_kind: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(30))
+    decision_json: Mapped[dict | None] = mapped_column(JSON)
+    approver: Mapped[str | None] = mapped_column(String(255))
+    override_reason: Mapped[str | None] = mapped_column(Text)
+    stripe_object_id: Mapped[str | None] = mapped_column(String(100))
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notice_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class InvoiceVerification(Base):
+    __tablename__ = "invoice_verifications"
+
+    stripe_invoice_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(100), index=True)
+    end_customer_id: Mapped[str] = mapped_column(ForeignKey("end_customers.id"))
+    period_start: Mapped[int] = mapped_column(Integer)
+    period_end: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(30))
+    stripe_quantity: Mapped[int | None] = mapped_column(BigInteger)
+    ledger_quantity: Mapped[int | None] = mapped_column(BigInteger)
+    stripe_amount_cents: Mapped[int | None] = mapped_column(BigInteger)
+    expected_amount_cents: Mapped[int | None] = mapped_column(BigInteger)
+    correction_cents: Mapped[int | None] = mapped_column(BigInteger)
+    invoice_total_cents: Mapped[int | None] = mapped_column(BigInteger)
+    ledger_cost_micros: Mapped[int | None] = mapped_column(BigInteger)
+    realized_margin_bps: Mapped[int | None] = mapped_column(Integer)
+    card_last4: Mapped[str | None] = mapped_column(String(4))
+    diff_json: Mapped[dict | None] = mapped_column(JSON)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    __table_args__ = (Index("ix_audit_events_tenant_created", "tenant_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    tenant_id: Mapped[str] = mapped_column(String(100))
+    actor: Mapped[str] = mapped_column(String(255))
+    actor_kind: Mapped[str] = mapped_column(String(20))
+    action: Mapped[str] = mapped_column(String(60))
+    subject_type: Mapped[str] = mapped_column(String(40))
+    subject_id: Mapped[str] = mapped_column(String(100))
+    details_json: Mapped[dict | None] = mapped_column(JSON)
+    request_id: Mapped[str | None] = mapped_column(String(100))
+    prev_hash: Mapped[str] = mapped_column(String(64))
+    row_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class ChainHead(Base):
+    __tablename__ = "chain_heads"
+
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    chain: Mapped[str] = mapped_column(String(20), primary_key=True)
+    last_hash: Mapped[str] = mapped_column(String(64))
+    length: Mapped[int] = mapped_column(Integer, default=0)
