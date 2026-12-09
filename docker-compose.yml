@@ -1,0 +1,80 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: marginpulse
+      POSTGRES_USER: marginpulse
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marginpulse -d marginpulse"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
+      DEMO_API_KEY: ${DEMO_API_KEY:-mp_demo_key_change_me}
+      DEMO_CUSTOMER_ID: ${DEMO_CUSTOMER_ID:-demo}
+      DEMO_EMAIL: ${DEMO_EMAIL:-owner@example.com}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-mp_demo_password_change_me}
+      SESSION_SECRET: ${SESSION_SECRET:-replace-this-demo-session-secret}
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://localhost:3000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_METER_EVENT_NAME: ${STRIPE_METER_EVENT_NAME:-marginpulse_usage}
+      CUSTOMER_ANALYSIS_UNIT_PRICE: ${CUSTOMER_ANALYSIS_UNIT_PRICE:-0.05}
+      PRICING_SIMULATION_PRICE: ${PRICING_SIMULATION_PRICE:-0.25}
+      LEAKAGE_REPORT_PRICE: ${LEAKAGE_REPORT_PRICE:-1.00}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}
+      MAX_CSV_ROWS: ${MAX_CSV_ROWS:-10000}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+  mcp:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "/workspace/mcp-server/server.py"]
+    working_dir: /workspace/backend
+    volumes:
+      - .:/workspace
+    environment:
+      PYTHONPATH: /workspace/backend
+      DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
+      DEMO_API_KEY: ${DEMO_API_KEY:-mp_demo_key_change_me}
+      DEMO_CUSTOMER_ID: ${DEMO_CUSTOMER_ID:-demo}
+    depends_on:
+      backend:
+        condition: service_healthy
+    profiles: ["mcp"]
+
+volumes:
+  postgres_data:

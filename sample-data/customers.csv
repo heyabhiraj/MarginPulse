@@ -1,0 +1,6 @@
+customer_id,customer_name,revenue,infrastructure_cost,ai_api_cost,storage_cost,processing_cost,usage_units
+cus_001,Northstar AI,12000,1800,4100,350,900,84000
+cus_002,Orbit Analytics,8400,1700,900,240,480,46000
+cus_003,Acme Workflow,5600,1900,2100,180,520,72000
+cus_004,Beacon API,3100,450,280,90,160,12000
+cus_005,Cloud Harbor,14500,2500,1700,520,880,105000
