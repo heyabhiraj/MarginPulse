@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MarginPulse — Profitability intelligence",
-  description: "See what drives customer-level SaaS margins and find your next pricing opportunity.",
+  title: "MarginPulse — Customer profitability, made clearer",
+  description: "Understand customer-level margins, find cost signals, and explore pricing scenarios with MarginPulse.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

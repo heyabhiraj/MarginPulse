@@ -16,7 +16,21 @@ class APIKey(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_id: Mapped[str] = mapped_column(String(100), index=True)
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(100), default="API key")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class APIRateLimitBucket(Base):
+    __tablename__ = "api_rate_limit_buckets"
+    __table_args__ = (
+        UniqueConstraint("client_hash", "window_start", name="uq_api_rate_limit_client_window"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_hash: Mapped[str] = mapped_column(String(64), index=True)
+    window_start: Mapped[int] = mapped_column(Integer)
+    request_count: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class DashboardUser(Base):
@@ -26,6 +40,7 @@ class DashboardUser(Base):
     customer_id: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(200))
+    session_version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -81,7 +96,19 @@ class BillingEvent(Base):
     event_type: Mapped[str] = mapped_column(String(100))
     customer_id: Mapped[str | None] = mapped_column(String(100), index=True)
     status: Mapped[str] = mapped_column(String(50))
+    data_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class TenantBilling(Base):
+    __tablename__ = "tenant_billing"
+
+    customer_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    stripe_subscription_id: Mapped[str | None] = mapped_column(String(100))
+    subscription_status: Mapped[str] = mapped_column(String(50), default="not_started")
+    payment_status: Mapped[str] = mapped_column(String(50), default="unknown")
+    current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
 
 class StripeCustomer(Base):

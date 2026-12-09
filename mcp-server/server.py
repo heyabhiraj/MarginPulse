@@ -22,7 +22,7 @@ mcp = FastMCP("MarginPulse")
 def _tenant(api_key: str | None) -> str:
     provided_key = api_key or os.getenv("MCP_API_KEY") or configured_api_key()
     with SessionLocal() as db:
-        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(provided_key)))
+        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(provided_key), APIKey.revoked_at.is_(None)))
         if not key:
             raise ValueError("A valid MarginPulse API key is required")
         return key.customer_id

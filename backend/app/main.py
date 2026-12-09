@@ -3,10 +3,12 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import threading
 import time
 import uuid
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -16,34 +18,47 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.analytics import analyze_customers, detect_margin_leakage, parse_customer_csv, simulate_pricing
 from app.billing import PRICES, configured_api_key, flush_meter_outbox, hash_api_key, record_usage, request_fingerprint
 from app.config import settings
 from app.database import SessionLocal, get_db
-from app.models import APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, UsageEvent
-from app.schemas import DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
+from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
+from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-rate_windows: dict[str, list[float]] = {}
 last_rate_cleanup = 0.0
-MAX_RATE_CLIENTS = 10_000
 checkout_customer_lock = threading.Lock()
 
 
+def increment_rate_limit_bucket(db: Session, client_hash: str, window_start: int) -> int:
+    dialect = db.get_bind().dialect.name
+    insert = pg_insert if dialect == "postgresql" else sqlite_insert
+    statement = insert(APIRateLimitBucket).values(
+        client_hash=client_hash, window_start=window_start, request_count=1,
+    ).on_conflict_do_update(
+        index_elements=[APIRateLimitBucket.client_hash, APIRateLimitBucket.window_start],
+        set_={"request_count": APIRateLimitBucket.request_count + 1},
+    ).returning(APIRateLimitBucket.request_count)
+    return db.scalar(statement)
+
+
 def initialize_database() -> None:
-    alembic_config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    alembic_config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
-    command.upgrade(alembic_config, "head")
+    if settings.auto_migrate:
+        alembic_config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        alembic_config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
+        command.upgrade(alembic_config, "head")
     with SessionLocal() as db:
         key_hash = hash_api_key(configured_api_key())
         if not db.scalar(select(APIKey).where(APIKey.key_hash == key_hash)):
-            db.add(APIKey(customer_id=settings.demo_customer_id, key_hash=key_hash))
+            db.add(APIKey(customer_id=settings.demo_customer_id, key_hash=key_hash, name="Demo API key"))
         demo_user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == settings.demo_customer_id))
         if demo_user:
             demo_user.email = settings.demo_email.lower()
@@ -91,28 +106,32 @@ async def request_context(request: Request, call_next):
     request_id = supplied_request_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", supplied_request_id) else str(uuid.uuid4())
     request.state.request_id = request_id
     if request.url.path.startswith("/api/v1/") and request.url.path != "/api/v1/billing/webhook":
-        now = time.monotonic()
-        if now - last_rate_cleanup >= 60:
-            for address, timestamps in list(rate_windows.items()):
-                active = [stamp for stamp in timestamps if now - stamp < 60]
-                if active:
-                    rate_windows[address] = active
-                else:
-                    rate_windows.pop(address, None)
-            last_rate_cleanup = now
         client = request.client.host if request.client else "unknown"
-        window = [stamp for stamp in rate_windows.get(client, []) if now - stamp < 60]
+        current_window = int(time.time() // 60)
+        with SessionLocal() as db:
+            session_token = request.cookies.get("marginpulse_session")
+            principal = verify_dashboard_session(session_token) if session_token else None
+            supplied_key = request.headers.get("X-API-Key")
+            if not principal and supplied_key:
+                api_key = db.scalar(select(APIKey).where(
+                    APIKey.key_hash == hash_api_key(supplied_key),
+                    APIKey.revoked_at.is_(None),
+                ))
+                principal = api_key.customer_id if api_key else None
+            client_hash = hashlib.sha256((f"tenant:{principal}" if principal else f"ip:{client}").encode("utf-8")).hexdigest()
+            request_count = increment_rate_limit_bucket(db, client_hash, current_window)
+            now = time.time()
+            if now - last_rate_cleanup >= 60:
+                db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
+                last_rate_cleanup = now
+            db.commit()
         limit = 10 if request.url.path == "/api/v1/auth/login" else 120
-        if len(window) >= limit:
+        if request_count > limit:
             return JSONResponse(
                 status_code=429,
                 content={"error": {"code": "rate_limit_exceeded", "message": "Request limit exceeded", "request_id": request_id}},
                 headers={"X-Request-ID": request_id, "Retry-After": "60"},
             )
-        if client not in rate_windows and len(rate_windows) >= MAX_RATE_CLIENTS:
-            rate_windows.pop(next(iter(rate_windows)))
-        window.append(now)
-        rate_windows[client] = window
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     return response
@@ -142,15 +161,24 @@ def authenticate(
     db: Session = Depends(get_db),
 ) -> str:
     if x_api_key:
-        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(x_api_key)))
+        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(x_api_key), APIKey.revoked_at.is_(None)))
         if key:
             return key.customer_id
     token = request.cookies.get("marginpulse_session")
     customer_id = verify_dashboard_session(token) if token else None
     user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if user:
+    if user and verify_dashboard_session(token, user.session_version):
         return user.customer_id
     raise HTTPException(status_code=401, detail="A valid API key or dashboard session is required")
+
+
+def require_dashboard_user(request: Request, db: Session) -> DashboardUser:
+    token = request.cookies.get("marginpulse_session")
+    customer_id = verify_dashboard_session(token) if token else None
+    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
+    if not user or not verify_dashboard_session(token, user.session_version):
+        raise HTTPException(status_code=401, detail="A valid dashboard session is required")
+    return user
 
 
 def require_idempotency(value: str | None) -> str:
@@ -182,7 +210,7 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
     user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    session_token = create_dashboard_session(user.customer_id)
+    session_token = create_dashboard_session(user.customer_id, user.session_version)
     result = JSONResponse({"user": {"email": user.email, "customer_id": user.customer_id}})
     result.set_cookie(
         "marginpulse_session", session_token, max_age=SESSION_MAX_AGE, httponly=True,
@@ -196,7 +224,7 @@ def dashboard_identity(request: Request, db: Session = Depends(get_db)):
     token = request.cookies.get("marginpulse_session")
     customer_id = verify_dashboard_session(token) if token else None
     user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if not user:
+    if not user or not verify_dashboard_session(token, user.session_version):
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
     return {"email": user.email, "customer_id": customer_id}
 
@@ -204,6 +232,52 @@ def dashboard_identity(request: Request, db: Session = Depends(get_db)):
 @app.post("/api/v1/auth/logout")
 def dashboard_logout():
     result = JSONResponse({"logged_out": True})
+    result.delete_cookie("marginpulse_session", path="/api/v1", httponly=True, secure=settings.cookie_secure, samesite="lax")
+    return result
+
+
+@app.get("/api/v1/auth/api-keys")
+def list_api_keys(request: Request, db: Session = Depends(get_db)):
+    user = require_dashboard_user(request, db)
+    keys = db.scalars(select(APIKey).where(APIKey.customer_id == user.customer_id).order_by(APIKey.created_at.desc())).all()
+    return {"items": [
+        {"id": key.id, "name": key.name, "created_at": key.created_at, "revoked_at": key.revoked_at,
+         "is_active": key.revoked_at is None}
+        for key in keys
+    ]}
+
+
+@app.post("/api/v1/auth/api-keys")
+def create_api_key(body: APIKeyCreateRequest, request: Request, db: Session = Depends(get_db)):
+    user = require_dashboard_user(request, db)
+    raw_key = f"mp_live_{secrets.token_urlsafe(32)}"
+    key = APIKey(customer_id=user.customer_id, key_hash=hash_api_key(raw_key), name=body.name.strip())
+    if not key.name:
+        raise HTTPException(status_code=422, detail="API key name cannot be blank")
+    db.add(key)
+    db.commit()
+    db.refresh(key)
+    return {"id": key.id, "name": key.name, "api_key": raw_key, "created_at": key.created_at}
+
+
+@app.delete("/api/v1/auth/api-keys/{key_id}")
+def revoke_api_key(key_id: int, request: Request, db: Session = Depends(get_db)):
+    user = require_dashboard_user(request, db)
+    key = db.scalar(select(APIKey).where(APIKey.id == key_id, APIKey.customer_id == user.customer_id))
+    if not key:
+        raise HTTPException(status_code=404, detail="API key not found")
+    if key.revoked_at is None:
+        key.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"revoked": True, "id": key.id}
+
+
+@app.post("/api/v1/auth/sessions/revoke")
+def revoke_dashboard_sessions(request: Request, db: Session = Depends(get_db)):
+    user = require_dashboard_user(request, db)
+    user.session_version += 1
+    db.commit()
+    result = JSONResponse({"sessions_revoked": True})
     result.delete_cookie("marginpulse_session", path="/api/v1", httponly=True, secure=settings.cookie_secure, samesite="lax")
     return result
 
@@ -375,8 +449,31 @@ def usage(customer_id: str = Depends(authenticate), db: Session = Depends(get_db
 def billing_history(customer_id: str = Depends(authenticate), db: Session = Depends(get_db)):
     events = db.scalars(select(BillingEvent).where(BillingEvent.customer_id == customer_id).order_by(BillingEvent.created_at.desc()).limit(100)).all()
     usage_total = db.scalar(select(func.coalesce(func.sum(UsageEvent.quantity * UsageEvent.unit_price), 0)).where(UsageEvent.customer_id == customer_id))
+    subscription = db.get(TenantBilling, customer_id)
+    invoices = []
+    for event in events:
+        if event.event_type not in ("invoice.paid", "invoice.payment_succeeded", "invoice.payment_failed"):
+            continue
+        data = json.loads(event.data_json)
+        invoices.append({
+            "event_type": event.event_type,
+            "status": event.status,
+            "invoice_number": data.get("number"),
+            "currency": data.get("currency", "usd").upper(),
+            "amount_paid": data.get("amount_paid", 0) / 100,
+            "amount_due": data.get("amount_due", 0) / 100,
+            "hosted_invoice_url": data.get("hosted_invoice_url"),
+            "invoice_pdf": data.get("invoice_pdf"),
+            "created_at": event.created_at,
+        })
     return {
         "subscription_events": [{"type": event.event_type, "status": event.status, "created_at": event.created_at} for event in events],
+        "subscription": {
+            "status": subscription.subscription_status if subscription else "not_started",
+            "payment_status": subscription.payment_status if subscription else "unknown",
+            "current_period_end": subscription.current_period_end if subscription else None,
+        },
+        "invoices": invoices,
         "usage_total": round(usage_total, 2),
         "stripe_configured": bool(settings.stripe_secret_key and settings.stripe_price_id and settings.stripe_webhook_secret),
     }
@@ -417,8 +514,8 @@ def create_checkout_session(customer_id: str = Depends(authenticate)):
         session = stripe.checkout.Session.create(
             mode="subscription",
             line_items=[{"price": settings.stripe_price_id, "quantity": 1}],
-            success_url=f"{settings.dashboard_origin.rstrip('/')}/?checkout=success",
-            cancel_url=f"{settings.dashboard_origin.rstrip('/')}/?checkout=cancelled",
+            success_url=f"{settings.dashboard_origin.rstrip('/')}/dashboard?checkout=success",
+            cancel_url=f"{settings.dashboard_origin.rstrip('/')}/dashboard?checkout=cancelled",
             customer=stripe_customer_id,
             metadata={"customer_id": customer_id},
         )
@@ -445,7 +542,32 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
     if not customer and stripe_customer_id:
         linked_customer = db.scalar(select(StripeCustomer).where(StripeCustomer.stripe_customer_id == stripe_customer_id))
         customer = linked_customer.customer_id if linked_customer else None
-    db.add(BillingEvent(stripe_event_id=event["id"], event_type=event["type"], customer_id=customer, status=data.get("status", "received")))
+    event_type = event["type"]
+    snapshot_fields = (
+        "id", "status", "number", "currency", "amount_paid", "amount_due",
+        "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
+    )
+    snapshot = {field: data[field] for field in snapshot_fields if field in data}
+    db.add(BillingEvent(
+        stripe_event_id=event["id"], event_type=event_type, customer_id=customer,
+        status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
+        data_json=json.dumps(snapshot),
+    ))
+    if customer:
+        billing_state = db.get(TenantBilling, customer) or TenantBilling(customer_id=customer)
+        if event_type.startswith("customer.subscription."):
+            billing_state.stripe_subscription_id = data.get("id")
+            billing_state.subscription_status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
+            period_end = data.get("current_period_end")
+            billing_state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
+        elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
+            billing_state.payment_status = "paid"
+        elif event_type == "invoice.payment_failed":
+            billing_state.payment_status = "payment_failed"
+            if billing_state.subscription_status == "active":
+                billing_state.subscription_status = "past_due"
+        if db.get(TenantBilling, customer) is None:
+            db.add(billing_state)
     try:
         db.commit()
     except IntegrityError:

@@ -10,8 +10,10 @@ The sample dashboard data and rates are illustrative only. No Stripe charge, cus
 - Reject invalid and negative numeric records, skip exact duplicate rows, aggregate valid rows with the same customer ID, and safely represent ratios when revenue or usage is zero.
 - Find negative margins, customer cost-to-revenue ratios above 80%, high-usage accounts with margins below 20%, and rank the observed cost categories.
 - Simulate a price increase from 0% to 500%, assuming constant usage and costs (no churn or demand elasticity model).
-- Persist analysis data with tenant scoping, hashed API keys, request IDs, a basic per-process rate limit, idempotency keys, an internal usage ledger, and a transactional Stripe meter outbox.
+- Persist analysis data with tenant scoping, hashed API keys, request IDs, shared database-backed per-minute rate limits, idempotency keys, an internal usage ledger, and a transactional Stripe meter outbox.
 - Serve REST API documentation at `/docs`, expose four shared analytics operations through MCP, and show sample insights and uploaded analysis in the dashboard.
+- Create, list, and revoke tenant API keys from the authenticated dashboard; generated secrets are returned only once. Dashboard users can also revoke all active sessions.
+- Track subscription and payment state from Stripe webhooks, and expose invoice summaries and links in billing history.
 - Create Stripe Checkout sessions and verify/idempotently record Stripe webhooks when Stripe test credentials and a recurring Stripe price are configured. Meter delivery is retried from the outbox.
 
 ## Quick start (Docker Compose)
@@ -25,8 +27,9 @@ docker compose up --build
 
 Open:
 
-- Dashboard: <http://localhost:3000>
-- API docs: <http://localhost:8000/docs>
+- Home: <http://localhost:3000>
+- Dashboard: <http://localhost:3000/dashboard>
+- API docs: <http://localhost:3000/docs> (or <http://localhost:8000/docs>)
 - Health check: <http://localhost:8000/health>
 
 The default development API key is `mp_demo_key_change_me`; the dashboard demo login is `owner@example.com` / `mp_demo_password_change_me`. Replace these, `SESSION_SECRET`, and `POSTGRES_PASSWORD` before exposing the service. API keys are hashed into the database; dashboard passwords use scrypt, and successful login issues an eight-hour signed HttpOnly, SameSite=Lax cookie. The configured demo user and key belong to `DEMO_CUSTOMER_ID`; configure one key/user per tenant using a secure provisioning mechanism before production use.
@@ -34,10 +37,16 @@ The default development API key is `mp_demo_key_change_me`; the dashboard demo l
 To run MCP over stdio in a separate terminal:
 
 ```sh
+MCP_API_KEY=mp_demo_key_change_me docker compose --profile mcp run --rm mcp
+```
+
+Or set `MCP_API_KEY` to a generated active key in `.env`, then run:
+
+```sh
 docker compose --profile mcp run --rm mcp
 ```
 
-MCP uses the same database/API key table and the exact same `app.analytics` functions as the REST API. Configure an MCP client to launch the command above, and provide `MCP_API_KEY` in its process environment (or pass the key as a tool argument). Each billable tool call must include its own stable `idempotency_key`; reuse that key when retrying the same call. This stdio demo does not expose a public network MCP transport.
+MCP uses the same database/API key table and the exact same `app.analytics` functions as the REST API. Each billable tool call must include its own stable `idempotency_key`; reuse that key when retrying the same call. This stdio demo does not expose a public network MCP transport.
 
 ## Local development
 
@@ -62,13 +71,20 @@ npm install
 npm run dev
 ```
 
-The UI defaults to the demo backend URL `http://localhost:8000`; override it with `NEXT_PUBLIC_API_URL` if needed.
+Dashboard API requests use a same-origin frontend proxy, so they also work when the dashboard is opened through a forwarded port. For local development, the proxy targets `http://localhost:8000` by default; set `API_PROXY_URL` on the frontend server to use a different backend. Docker Compose configures the proxy to target the backend container.
 
 Focused backend tests:
 
 ```sh
 cd backend
 pytest -q
+```
+
+Frontend UI tests:
+
+```sh
+cd frontend
+npm test
 ```
 
 ## CSV format and assumptions
@@ -79,7 +95,8 @@ Required header columns:
 customer_id,customer_name,revenue,infrastructure_cost,ai_api_cost,storage_cost,processing_cost,usage_units
 ```
 
-- All costs and revenue are assumed to use a single currency (USD in the demo), in the same period and on a consistent accounting basis. Currency conversion and period normalization are not performed.
+- CSV may include an optional three-letter ISO `currency` column. It defaults to `USD`; each analysis must use one currency, and mixed-currency datasets are rejected rather than incorrectly summed. Currency conversion is not performed. Metered product rates remain configured in USD.
+- All costs and revenue are assumed to use the same currency, period, and consistent accounting basis.
 - Each numeric value must be finite and non-negative. Invalid/negative records are skipped and listed in `issues`; an empty `customer_id` is invalid.
 - Exact duplicate normalized rows are skipped. Multiple non-identical rows with the same `customer_id` are summed into one customer record; the first customer name is retained.
 - Total variable cost is the sum of infrastructure, AI API, storage, and processing costs. Contribution margin is revenue minus that cost.
@@ -97,6 +114,10 @@ Analytics, usage, and billing routes accept either `X-API-Key` or the authentica
 | `POST` | `/api/v1/auth/login` | Sign in with the configured dashboard account; sets an HttpOnly session cookie |
 | `GET` | `/api/v1/auth/me` | Return the current dashboard identity |
 | `POST` | `/api/v1/auth/logout` | Clear the current dashboard session cookie |
+| `GET` | `/api/v1/auth/api-keys` | List the tenant's API keys (dashboard session required) |
+| `POST` | `/api/v1/auth/api-keys` | Create an API key; secret is returned once (dashboard session required) |
+| `DELETE` | `/api/v1/auth/api-keys/{key_id}` | Revoke a tenant-owned API key |
+| `POST` | `/api/v1/auth/sessions/revoke` | Revoke all dashboard sessions |
 | `POST` | `/api/v1/analyze/customers` | Upload and analyze a CSV (`multipart/form-data`, field `file`) |
 | `GET` | `/api/v1/analyses/{analysis_id}` | Retrieve a tenant-owned analysis |
 | `GET` | `/api/v1/analyses/{analysis_id}/customers?page=1&page_size=50` | Paginated customer results |
@@ -132,13 +153,15 @@ Set the following environment values in `.env` before starting Compose:
 
 Configure `STRIPE_PRICE_ID` as a recurring metered price of $0.01 per usage unit, and create a meter with a `stripe_customer_id` payload field and matching event name. The meter event value is billable cents (for example, $0.05 usage is sent as 5 units); configured rates must be whole cents. Checkout creates a customer linked to the internal tenant. Successful billable operations are written to the internal ledger and outbox in the same database transaction. A background worker sends queued meter events with stable identifiers and retries failures. Without Stripe credentials the outbox remains pending and the UI/API indicates that Stripe is not configured; no external transaction is claimed.
 
-Webhook event IDs are persisted uniquely to avoid duplicate processing. This starter records subscription/payment event status, but does not yet implement a complete entitlement lifecycle, invoice reconciliation UI, customer portal, or production-ready multi-key administration.
+Webhook event IDs are persisted uniquely to avoid duplicate processing. Subscription status, payment status, current period end, and invoice summaries/links are available in the dashboard. The implementation does not automatically grant/revoke product entitlements based on subscription state, reconcile invoice line items against meter events, or include a customer portal.
 
 ## Production hardening / MVP boundaries
 
-- The dashboard uses an MVP signed-cookie session with a demo account. Replace demo credentials and session secret, use HTTPS with `COOKIE_SECURE=true`, and add a real identity provider/session revocation and secure per-tenant provisioning before production.
+- The dashboard uses an MVP signed-cookie session with a demo account. Replace demo credentials and session secret, use HTTPS with `COOKIE_SECURE=true`, and add a real identity provider and secure tenant provisioning before production. Dashboard sessions can be invalidated using the session-revocation control.
+- API keys can be created, listed, and revoked in the dashboard. Secrets are returned once and stored as SHA-256 digests; use dedicated secure provisioning and recovery for production.
 - The default in-process rate limiter is not shared across workers and is not a substitute for gateway-level rate limiting.
-- The Alembic initial migration is applied automatically at API startup for convenient demo setup. Use managed migrations and disable automatic upgrades as part of production hardening.
+- Development applies Alembic migrations at API startup. For production, set `APP_ENV=production`, `AUTO_MIGRATE=false`, `COOKIE_SECURE=true`, and an HTTPS `DASHBOARD_ORIGIN`; use strong non-default API key, dashboard password, session secret, and PostgreSQL password values. The app rejects production settings that violate these requirements. Run `docker compose run --rm backend alembic upgrade head` as a deployment step before starting the API.
+- Production still requires a secure tenant/user provisioning process and external Stripe test-mode credentials. The configured user/API key are bootstrap credentials for the configured tenant, not a self-service organization signup flow.
 - PostgreSQL is the Compose database. SQLite is the local no-configuration development default.
 - Usage accounting uses illustrative rates and does not include taxes, refunds, proration, payment retry management, or currency conversion.
 - Sensitive fields are not sent to frontend analytics; uploaded customer business data is stored in the database with tenant-scoped API access.

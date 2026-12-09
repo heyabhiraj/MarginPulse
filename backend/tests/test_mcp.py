@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import select
@@ -61,3 +62,17 @@ def test_unit_economics_uses_distinct_billable_operation_and_required_key(mcp_se
     )
     assert legacy_retry["duplicate"] is True
     assert legacy_retry["result"] == result["result"]
+
+
+def test_revoked_api_key_cannot_call_mcp_tools(mcp_server):
+    module, test_session = mcp_server
+    with test_session() as db:
+        key = db.scalar(select(APIKey))
+        key.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+    with pytest.raises(ValueError, match="valid MarginPulse API key"):
+        module.analyze_customer_margin(
+            [{"customer_id": "c1", "revenue": 100}],
+            idempotency_key="revoked-key",
+            api_key=API_KEY,
+        )

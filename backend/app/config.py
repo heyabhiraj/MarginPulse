@@ -1,11 +1,14 @@
 import math
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    app_env: Literal["development", "production"] = "development"
+    auto_migrate: bool = True
     database_url: str = "sqlite:///./marginpulse.db"
     demo_api_key: str = Field(default="mp_demo_key_change_me", min_length=12)
     demo_customer_id: str = "demo"
@@ -34,6 +37,24 @@ class Settings(BaseSettings):
         if not math.isclose(value * 100, round(value * 100), rel_tol=0, abs_tol=1e-8):
             raise ValueError("Billable rates must use whole cents")
         return value
+
+    @model_validator(mode="after")
+    def require_production_secrets(self):
+        if self.app_env == "production":
+            unsafe = (
+                self.demo_api_key == "mp_demo_key_change_me"
+                or self.demo_password == "mp_demo_password_change_me"
+                or self.session_secret == "replace-this-demo-session-secret"
+            )
+            if unsafe:
+                raise ValueError("Production requires non-default API key, dashboard password, and session secret")
+            if not self.cookie_secure or not self.dashboard_origin.startswith("https://"):
+                raise ValueError("Production requires COOKIE_SECURE=true and an HTTPS DASHBOARD_ORIGIN")
+            if not self.database_url.startswith(("postgresql://", "postgresql+")) or "local-dev-only" in self.database_url:
+                raise ValueError("Production requires PostgreSQL with a non-default database password")
+            if self.auto_migrate:
+                raise ValueError("Production requires AUTO_MIGRATE=false; run migrations as a deployment step")
+        return self
 
 
 settings = Settings()

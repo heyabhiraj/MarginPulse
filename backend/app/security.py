@@ -27,14 +27,18 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
-def create_dashboard_session(customer_id: str) -> str:
-    payload = json.dumps({"customer_id": customer_id, "expires_at": int(time.time()) + SESSION_MAX_AGE}, separators=(",", ":"))
+def create_dashboard_session(customer_id: str, session_version: int = 0) -> str:
+    payload = json.dumps({
+        "customer_id": customer_id,
+        "session_version": session_version,
+        "expires_at": int(time.time()) + SESSION_MAX_AGE,
+    }, separators=(",", ":"))
     encoded = base64.urlsafe_b64encode(payload.encode("utf-8")).rstrip(b"=").decode("ascii")
     signature = hmac.new(settings.session_secret.encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{encoded}.{signature}"
 
 
-def verify_dashboard_session(token: str) -> str | None:
+def verify_dashboard_session(token: str, session_version: int | None = None) -> str | None:
     try:
         encoded, provided_signature = token.split(".", maxsplit=1)
         expected_signature = hmac.new(settings.session_secret.encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).hexdigest()
@@ -43,6 +47,8 @@ def verify_dashboard_session(token: str) -> str | None:
         payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
         session = json.loads(payload)
         if int(session["expires_at"]) <= int(time.time()):
+            return None
+        if session_version is not None and int(session.get("session_version", 0)) != session_version:
             return None
         return str(session["customer_id"])
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):

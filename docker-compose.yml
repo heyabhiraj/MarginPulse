@@ -18,6 +18,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
       DEMO_API_KEY: ${DEMO_API_KEY:-mp_demo_key_change_me}
       DEMO_CUSTOMER_ID: ${DEMO_CUSTOMER_ID:-demo}
@@ -52,7 +54,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      API_PROXY_URL: http://backend:8000
     ports:
       - "3000:3000"
     depends_on:
@@ -71,6 +73,7 @@ services:
       DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
       DEMO_API_KEY: ${DEMO_API_KEY:-mp_demo_key_change_me}
       DEMO_CUSTOMER_ID: ${DEMO_CUSTOMER_ID:-demo}
+      MCP_API_KEY: ${MCP_API_KEY:-}
     depends_on:
       backend:
         condition: service_healthy
