@@ -26,6 +26,16 @@ def subscription_period(sub: dict) -> tuple[int | None, int | None]:
     return start, end
 
 
+def _set_subscription_state(db: Session, tenant: str, sub_id: str | None, status: str, period_end: int | None) -> None:
+    state = db.get(TenantBilling, tenant)
+    if state is None:
+        state = TenantBilling(customer_id=tenant)
+        db.add(state)
+    state.stripe_subscription_id = sub_id
+    state.subscription_status = status
+    state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
+
+
 def apply_legacy_billing(db: Session, event: dict, tenant: str | None) -> None:
     """Legacy per-tenant TenantBilling state (subscription/payment status). Adds to the session; does not commit."""
     if not tenant:
@@ -34,10 +44,10 @@ def apply_legacy_billing(db: Session, event: dict, tenant: str | None) -> None:
     event_type = event["type"]
     state = db.get(TenantBilling, tenant) or TenantBilling(customer_id=tenant)
     if event_type.startswith("customer.subscription."):
-        state.stripe_subscription_id = data.get("id")
-        state.subscription_status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
         _, period_end = subscription_period(data)
-        state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
+        status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
+        _set_subscription_state(db, tenant, data.get("id"), status, period_end)
+        return
     elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
         state.payment_status = "paid"
     elif event_type == "invoice.payment_failed":
@@ -80,22 +90,19 @@ def _onboard(db: Session, gateway: StripeGateway, session: dict) -> str:
     return "onboarded"
 
 
-def _subscription_changed(db: Session, sub: dict) -> str:
-    conds = [EndCustomer.stripe_subscription_id == sub.get("id")] if sub.get("id") else []
-    if sub.get("customer"):
-        conds.append(EndCustomer.stripe_customer_id == sub["customer"])
-    ec = None
-    for cond in conds:
-        ec = db.scalar(select(EndCustomer).where(cond))
-        if ec:
-            break
+def _subscription_changed(db: Session, gateway: StripeGateway, sub: dict) -> str:
+    """Re-fetch the subscription from Stripe: a delayed older event must never regress the stored period."""
+    if not sub.get("id"):
+        return "ignored"
+    live = gateway.get_subscription(sub["id"])
+    ec = db.scalar(select(EndCustomer).where(EndCustomer.stripe_subscription_id == live.id))
+    if ec is None:
+        ec = db.scalar(select(EndCustomer).where(EndCustomer.stripe_customer_id == live.customer))
     if ec is None:
         return "ignored"
-    start, end = subscription_period(sub)
-    if start:
-        ec.period_start = start
-    if end:
-        ec.period_end = end
+    ec.period_start = live.period_start
+    ec.period_end = live.period_end
+    _set_subscription_state(db, ec.tenant_id, live.id, live.status, live.period_end)
     db.commit()
     return "subscription"
 
@@ -119,5 +126,5 @@ def handle_event(db: Session, gateway: StripeGateway, event: dict, *, now: int) 
     if etype == "checkout.session.completed":
         return _onboard(db, gateway, obj)
     if etype in ("customer.subscription.updated", "customer.subscription.deleted"):
-        return _subscription_changed(db, obj)
+        return _subscription_changed(db, gateway, obj)
     return "ignored"

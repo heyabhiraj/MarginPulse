@@ -27,6 +27,7 @@ def test_checkout_completed_onboards_once(db, tenant, fake_stripe):
 
 
 def test_subscription_period_read_from_items(db, tenant, fake_stripe):
+    fake_stripe.add_subscription("sub_bluefin", "cus_bluefin", ["price_std"], ts("2027-01-10"), ts("2027-02-10"))
     event = {"type": "customer.subscription.updated", "data": {"object": {"id": "sub_bluefin", "customer": "cus_bluefin", "status": "active",
              "items": {"data": [{"current_period_start": ts("2027-01-10"), "current_period_end": ts("2027-02-10"), "price": {"id": "price_std"}}]}}}}
     handle_event(db, fake_stripe, event, now=0)
@@ -36,6 +37,15 @@ def test_subscription_period_read_from_items(db, tenant, fake_stripe):
 def test_invoice_routes_role_gated(api, tenant):
     api.login("sales@aurva.example")
     assert api.post("/api/v1/invoices/in_b/correct").status_code == 403
+
+
+def test_out_of_order_subscription_event_does_not_regress_period(db, tenant, fake_stripe):
+    fake_stripe.add_subscription("sub_bluefin", "cus_bluefin", ["price_std"], ts("2027-01-10"), ts("2027-02-10"))
+    stale = {"type": "customer.subscription.updated", "data": {"object": {"id": "sub_bluefin", "customer": "cus_bluefin", "status": "active",
+             "items": {"data": [{"current_period_start": ts("2026-12-10"), "current_period_end": ts("2027-01-10")}]}}}}
+    assert handle_event(db, fake_stripe, stale, now=0) == "subscription"
+    ec = tenant.customers["bluefin"]
+    assert ec.period_start == ts("2027-01-10") and ec.period_end == ts("2027-02-10")
 
 
 # --- beyond the brief -------------------------------------------------------------------------------------
@@ -157,7 +167,8 @@ def test_failing_handler_returns_500_and_retry_is_processed(api, db, db_engine, 
     assert db.scalar(select(func.count()).select_from(BillingEvent)) == 1
 
 
-def test_webhook_basil_period_end_updates_legacy_billing(api, db, tenant, webhook_env):
+def test_webhook_basil_period_end_updates_legacy_billing(api, db, tenant, webhook_env, fake_stripe):
+    fake_stripe.add_subscription("sub_bluefin", "cus_bluefin", ["price_std"], P1, ts("2027-02-10"))
     from datetime import datetime, timezone
     from app.models import TenantBilling
     webhook_env["event"] = {"id": "evt_s", "type": "customer.subscription.updated", "data": {"object": {
