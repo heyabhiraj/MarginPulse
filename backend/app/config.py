@@ -1,0 +1,39 @@
+import math
+from pathlib import Path
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    database_url: str = "sqlite:///./marginpulse.db"
+    demo_api_key: str = Field(default="mp_demo_key_change_me", min_length=12)
+    demo_customer_id: str = "demo"
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    stripe_price_id: str | None = None
+    stripe_meter_event_name: str = "marginpulse_usage"
+    session_secret: str = Field(default="replace-this-demo-session-secret", min_length=32)
+    demo_email: str = "owner@example.com"
+    demo_password: str = Field(default="mp_demo_password_change_me", min_length=12)
+    dashboard_origin: str = "http://localhost:3000"
+    cookie_secure: bool = False
+    max_upload_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    max_csv_rows: int = Field(default=10_000, gt=0)
+    customer_analysis_unit_price: float = Field(default=0.05, gt=0, le=1_000_000, allow_inf_nan=False)
+    pricing_simulation_price: float = Field(default=0.25, gt=0, le=1_000_000, allow_inf_nan=False)
+    leakage_report_price: float = Field(default=1.0, gt=0, le=1_000_000, allow_inf_nan=False)
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / ".env",
+        env_file_encoding="utf-8",
+    )
+
+    @field_validator("customer_analysis_unit_price", "pricing_simulation_price", "leakage_report_price")
+    @classmethod
+    def validate_currency_precision(cls, value: float) -> float:
+        if not math.isclose(value * 100, round(value * 100), rel_tol=0, abs_tol=1e-8):
+            raise ValueError("Billable rates must use whole cents")
+        return value
+
+
+settings = Settings()
