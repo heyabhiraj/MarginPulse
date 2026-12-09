@@ -42,7 +42,7 @@ webhooks:
 test:
 	@cd backend && $(PY) -m pytest -q
 	@if [ -d frontend/node_modules ]; then cd frontend && npm test --silent; else echo "skip frontend tests (frontend/node_modules missing)"; fi
-	@node --test sdk/node
+	@node --test sdk/node/marginpulse.test.mjs
 	@$(PY) -m pytest sdk/python -q
 
 rehearse:
