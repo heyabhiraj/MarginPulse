@@ -79,28 +79,18 @@ _CHAINS = {"calls": (Call, call_payload), "audit": (AuditEvent, audit_payload)}
 class ChainReport:
     ok: bool
     length: int
-    broken_at_id: int | str | None
+    broken_at_id: int | None
 
 
 def verify_chain(db: Session, *, tenant_id: str, chain: str) -> ChainReport:
-    """Walk the chain from genesis following prev_hash links (row ids are UUIDs, so
-    they carry no insertion order) and recompute every row_hash."""
+    """Walk rows in insertion (id) order, checking linkage and recomputing each row_hash."""
     if chain not in _CHAINS:
         raise ValueError(f"unknown chain: {chain}")
     model, payload_fn = _CHAINS[chain]
-    rows = list(db.execute(
-        select(model).where(model.tenant_id == tenant_id).order_by(model.created_at, model.id)).scalars())
-    remaining = list(rows)
+    rows = list(db.execute(select(model).where(model.tenant_id == tenant_id).order_by(model.id)).scalars())
     expected = GENESIS
-    while remaining:
-        row = next((r for r in remaining if r.prev_hash == expected), None)
-        if row is None:
-            # Linkage broken: blame the head of the unreachable remainder.
-            hashes = {r.row_hash for r in remaining}
-            row = next((r for r in remaining if r.prev_hash not in hashes), remaining[0])
+    for row in rows:
+        if row.prev_hash != expected or _hash(row.prev_hash, payload_fn(row)) != row.row_hash:
             return ChainReport(ok=False, length=len(rows), broken_at_id=row.id)
-        if _hash(row.prev_hash, payload_fn(row)) != row.row_hash:
-            return ChainReport(ok=False, length=len(rows), broken_at_id=row.id)
-        remaining.remove(row)
         expected = row.row_hash
     return ChainReport(ok=True, length=len(rows), broken_at_id=None)

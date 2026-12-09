@@ -167,7 +167,7 @@ class Call(Base):
         Index("ix_calls_end_customer_started", "end_customer_id", "started_at"),
     )
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(100), index=True)
     end_customer_id: Mapped[str] = mapped_column(ForeignKey("end_customers.id"))
     call_id: Mapped[str] = mapped_column(String(100))
@@ -262,7 +262,7 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (Index("ix_audit_events_tenant_created", "tenant_id", "created_at"),)
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(100))
     actor: Mapped[str] = mapped_column(String(255))
     actor_kind: Mapped[str] = mapped_column(String(20))

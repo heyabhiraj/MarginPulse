@@ -12,19 +12,16 @@ def _three(db, tenant):
 
 def test_audit_events_chain_and_verify(db, tenant):
     _three(db, tenant)
-    events = {e.prev_hash: e for e in db.query(AuditEvent).all()}
-    first = events[GENESIS]
-    second = events[first.row_hash]
-    assert events[second.row_hash].prev_hash == second.row_hash
+    events = db.query(AuditEvent).order_by(AuditEvent.id).all()
+    assert events[0].prev_hash == GENESIS
+    assert events[1].prev_hash == events[0].row_hash
     assert verify_chain(db, tenant_id=tenant.tenant_id, chain="audit") == ChainReport(ok=True, length=3, broken_at_id=None)
 
 
 def test_tampering_is_detected(db, tenant):
     _three(db, tenant)
-    events = {e.prev_hash: e for e in db.query(AuditEvent).all()}
-    second = events[events[GENESIS].row_hash]
-    second.details_json = '{"i": 99}'
-    db.commit()
+    second = db.query(AuditEvent).order_by(AuditEvent.id).all()[1]
+    second.details_json = '{"i": 99}'; db.commit()
     report = verify_chain(db, tenant_id=tenant.tenant_id, chain="audit")
     assert report.ok is False and report.broken_at_id == second.id
 

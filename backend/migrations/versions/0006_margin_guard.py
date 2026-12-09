@@ -44,7 +44,7 @@ def upgrade() -> None:
     op.create_index("ix_meter_batches_status_next", "meter_batches", ["status", "next_attempt_at"])
     op.create_table(
         "calls",
-        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("tenant_id", sa.String(100), nullable=False, index=True),
         sa.Column("end_customer_id", sa.String(36), sa.ForeignKey("end_customers.id"), nullable=False),
         sa.Column("call_id", sa.String(100), nullable=False),
@@ -130,7 +130,7 @@ def upgrade() -> None:
     )
     op.create_table(
         "audit_events",
-        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("tenant_id", sa.String(100), nullable=False),
         sa.Column("actor", sa.String(255), nullable=False),
         sa.Column("actor_kind", sa.String(20), nullable=False),
