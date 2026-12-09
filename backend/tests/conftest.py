@@ -1,3 +1,8 @@
+import os
+
+# Must run before any app import so tests never read the developer's .env.
+os.environ["MARGINPULSE_ENV_FILE"] = ""
+
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4

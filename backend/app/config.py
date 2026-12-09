@@ -1,9 +1,18 @@
 import math
+import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _env_file() -> str | Path | None:
+    # MARGINPULSE_ENV_FILE overrides the env file path; empty string means no env file.
+    override = os.environ.get("MARGINPULSE_ENV_FILE")
+    if override is not None:
+        return override or None
+    return Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
@@ -37,8 +46,9 @@ class Settings(BaseSettings):
     pricing_simulation_price: float = Field(default=0.25, gt=0, le=1_000_000, allow_inf_nan=False)
     leakage_report_price: float = Field(default=1.0, gt=0, le=1_000_000, allow_inf_nan=False)
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[2] / ".env",
+        env_file=_env_file(),
         env_file_encoding="utf-8",
+        extra="ignore",
     )
 
     @field_validator("customer_analysis_unit_price", "pricing_simulation_price", "leakage_report_price")
