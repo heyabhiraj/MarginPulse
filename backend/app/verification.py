@@ -33,6 +33,8 @@ SYSTEM = ("system", "system")
 SHADOW_STATUSES = frozenset({"shadow_match", "shadow_mismatch"})
 VERDICT_ONLY = SHADOW_STATUSES | {"not_checked"}  # payment events are recorded but never overwrite these verdicts
 CHARGE_DECIDED = frozenset({"verified", "released"})  # MarginPulse has decided to charge; only payment is left
+UNVERIFIED = frozenset({"verifying", "waiting", "held"})  # MarginPulse has not approved a charge (ruling R-21)
+CHARGED_OUTSIDE_REASON = "charged outside MarginPulse before verification"
 SHADOW_MAY_EVALUATE = frozenset({"verifying", "waiting"}) | SHADOW_STATUSES
 TRANSIENT_KEYS = ("last_error", "stripe_status")
 
@@ -166,7 +168,24 @@ def _waited_too_long(row: InvoiceVerification, now: int) -> bool:
 
 # --- state transitions ------------------------------------------------------------------------------------
 
+def _hold_charged_outside(db: Session, row: InvoiceVerification, stripe_status: str, card_last4: str | None, *,
+                          at: datetime) -> None:
+    """R4 failure (ruling R-21): Stripe finalized/charged an invoice MarginPulse never verified. Never `paid`."""
+    already = (row.diff_json or {}).get("reason") == CHARGED_OUTSIDE_REASON
+    last4 = card_last4 or row.card_last4
+    row.card_last4 = last4
+    row.status = "held"
+    row.diff_json = {**(_clean(row.diff_json) or {}), "reason": CHARGED_OUTSIDE_REASON,
+                     "stripe_status": stripe_status, "card_last4": last4}
+    row.updated_at = at
+    if not already:
+        _audit(db, row, "invoice.charged_unverified", details={"stripe_status": stripe_status, "card_last4": last4})
+
+
 def _apply_paid(db: Session, row: InvoiceVerification, card_last4: str | None, *, at: datetime) -> None:
+    if row.status in UNVERIFIED:
+        _hold_charged_outside(db, row, "paid", card_last4, at=at)
+        return
     if row.status == "paid":
         if card_last4 and row.card_last4 != card_last4:
             row.card_last4 = card_last4
@@ -234,11 +253,13 @@ def _evaluate_non_draft(db: Session, gateway: StripeGateway, row: InvoiceVerific
                         now: int) -> InvoiceVerification:
     """Enforce mode, invoice no longer a draft: follow Stripe's truth, retry a decided charge, never re-verify."""
     at = _dt(now)
-    if inv.status == "paid" and row.status not in VERDICT_ONLY:
+    if row.status in UNVERIFIED and inv.status in ("paid", "open"):  # charged/finalized outside MarginPulse
+        _hold_charged_outside(db, row, inv.status, inv.card_last4, at=at)
+    elif inv.status == "paid" and row.status not in VERDICT_ONLY:
         _apply_paid(db, row, inv.card_last4, at=at)
     elif inv.status == "open" and row.status in CHARGE_DECIDED:
         return _charge(db, gateway, row, at=at)
-    elif row.status in ("verifying", "waiting"):  # finalized outside MarginPulse before we could verify it
+    elif row.status in ("verifying", "waiting"):  # left draft some other way (void, uncollectible)
         _set_status(db, row, "held", diff={"reason": "invoice left draft before it was verified",
                                            "stripe_status": inv.status}, at=at)
     else:
@@ -462,6 +483,9 @@ def mark_payment_failed(db: Session, *, invoice_id: str) -> None:
     if row.status in VERDICT_ONLY:
         row.updated_at = at
         _audit(db, row, "invoice.payment_failed")
+    elif row.status in UNVERIFIED:  # no transition: the failed charge was not ours; just note it
+        row.diff_json = {**(row.diff_json or {}), "stripe_payment_failed": True}
+        row.updated_at = at
     else:
         _set_status(db, row, "payment_failed", diff=_clean(row.diff_json), at=at)
     db.commit()

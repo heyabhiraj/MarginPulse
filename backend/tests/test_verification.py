@@ -212,8 +212,10 @@ def test_waiting_then_delivered_is_paid_and_audited_once(db, tenant, fake_stripe
     assert actions(db, "in_n") == ["invoice.waiting", "invoice.verified", "invoice.paid"]
 
 
-def test_payment_webhooks_never_regress_paid(db, tenant, fake_stripe):
+def test_payment_webhooks_never_regress_paid(db, tenant, fake_stripe, finance_principal):
     held_bluefin(db, tenant, fake_stripe)
+    release_invoice(db, fake_stripe, principal=finance_principal, invoice_id="in_b", reason="Customer approved overage")
+    db.get(InvoiceVerification, "in_b").status = "payment_failed"; db.commit()
     mark_payment_failed(db, invoice_id="in_b")
     assert db.get(InvoiceVerification, "in_b").status == "payment_failed"
     mark_paid(db, invoice_id="in_b", card_last4="4242")
@@ -222,3 +224,51 @@ def test_payment_webhooks_never_regress_paid(db, tenant, fake_stripe):
     assert v.status == "paid" and v.card_last4 == "4242"
     mark_paid(db, invoice_id="in_unknown", card_last4="4242")  # unknown invoice → no-op
     mark_payment_failed(db, invoice_id="in_unknown")
+
+
+CHARGED = "charged outside MarginPulse before verification"
+
+
+def test_paid_outside_marginpulse_stays_held(db, tenant, fake_stripe):
+    held_bluefin(db, tenant, fake_stripe)
+    mark_paid(db, invoice_id="in_b", card_last4="4242")
+    mark_paid(db, invoice_id="in_b", card_last4="4242")
+    v = db.get(InvoiceVerification, "in_b")
+    assert v.status == "held" and v.card_last4 == "4242"
+    assert v.diff_json["reason"] == CHARGED and v.diff_json["stripe_status"] == "paid"
+    assert v.diff_json["card_last4"] == "4242" and v.diff_json["delta_minutes"] == 20
+    assert actions(db, "in_b").count("invoice.charged_unverified") == 1
+    assert "invoice.paid" not in actions(db, "in_b")
+
+
+def test_late_invoice_created_for_charged_invoice_is_held(db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    inv = fake_stripe.add_draft_invoice("in_l", "cus_lantern", 60_050, 610_450, P0, P1)
+    fake_stripe.invoices["in_l"] = replace(inv, status="paid", card_last4="4242")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 600)
+    assert v.status == "held" and v.diff_json == {"reason": CHARGED, "stripe_status": "paid", "card_last4": "4242"}
+    names = [n for n, _ in fake_stripe.calls]
+    assert "hold_invoice" not in names and "finalize_and_pay" not in names
+    assert actions(db, "in_l").count("invoice.charged_unverified") == 1
+    on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 601)
+    assert actions(db, "in_l").count("invoice.charged_unverified") == 1
+
+
+def test_verified_row_still_moves_to_paid(db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    fake_stripe.add_draft_invoice("in_l", "cus_lantern", 60_050, 610_450, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 600)
+    db.get(InvoiceVerification, "in_l").status = "verified"; db.commit()
+    mark_paid(db, invoice_id="in_l", card_last4="4242")
+    assert db.get(InvoiceVerification, "in_l").status == "paid"
+
+
+def test_payment_failed_on_held_row_does_not_transition(db, tenant, fake_stripe):
+    held_bluefin(db, tenant, fake_stripe)
+    before = actions(db, "in_b")
+    mark_payment_failed(db, invoice_id="in_b")
+    mark_payment_failed(db, invoice_id="in_b")
+    v = db.get(InvoiceVerification, "in_b")
+    assert v.status == "held" and v.diff_json["stripe_payment_failed"] is True
+    assert v.diff_json["delta_minutes"] == 20
+    assert actions(db, "in_b") == before
