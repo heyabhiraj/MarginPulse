@@ -12,6 +12,58 @@ def add_discount(db, ec, *, status="applied", duration="forever", percent_off=30
     db.commit()
 
 
+def add_reprice(db, ec, *, effective_at, created_at, status="applied"):
+    db.add(DealRequest(tenant_id=ec.tenant_id, end_customer_id=ec.id, kind="reprice",
+                       params_json={"plan_key": "standard"}, requested_by="sales@aurva.example",
+                       requester_kind="user", status=status, effective_at=effective_at, created_at=created_at))
+    db.commit()
+
+
+def add_dated_discount(db, ec, *, created_at):
+    db.add(DealRequest(tenant_id=ec.tenant_id, end_customer_id=ec.id, kind="discount",
+                       params_json={"percent_off": 30, "duration": "forever"},
+                       requested_by="sales@aurva.example", requester_kind="user", status="applied",
+                       created_at=created_at))
+    db.commit()
+
+
+def _r30_setup(db, tenant, api):
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    plan = tenant.plans[bluefin.plan_key]
+    full = plan.platform_fee_cents + money.graduated_charge_cents(1_000, money.tiers_from_json(plan.tiers_json))
+    return bluefin, full
+
+
+def _utc(d):
+    return datetime(2026, 12, d, tzinfo=timezone.utc)
+
+
+def test_forever_discount_dropped_once_reprice_takes_effect(api, tenant, db):
+    bluefin, full = _r30_setup(db, tenant, api)
+    add_dated_discount(db, bluefin, created_at=_utc(1))
+    add_reprice(db, bluefin, effective_at=datetime.fromtimestamp(bluefin.period_start, timezone.utc),
+                created_at=_utc(2))
+    assert _revenue(api, bluefin) == full == 62_000
+
+
+def test_forever_discount_kept_while_reprice_is_pending(api, tenant, db):
+    bluefin, full = _r30_setup(db, tenant, api)
+    add_dated_discount(db, bluefin, created_at=_utc(1))
+    add_reprice(db, bluefin, effective_at=datetime.fromtimestamp(bluefin.period_start + 86_400, timezone.utc),
+                created_at=_utc(2))
+    assert _revenue(api, bluefin) == money.apply_percent_off_cents(full, 30)
+
+
+def test_discount_after_reprice_still_applies(api, tenant, db):
+    bluefin, full = _r30_setup(db, tenant, api)
+    add_reprice(db, bluefin, effective_at=datetime.fromtimestamp(bluefin.period_start - 86_400, timezone.utc),
+                created_at=_utc(1))
+    add_dated_discount(db, bluefin, created_at=_utc(2))
+    assert _revenue(api, bluefin) == money.apply_percent_off_cents(full, 30)
+
+
 def seed_period(db, tenant):
     add_calls(db, tenant.customers["bluefin"], minutes=40_120, cost_micros_per_min=125_000, calls=40)
     add_calls(db, tenant.customers["lantern"], minutes=60_050, cost_micros_per_min=45_000, calls=50)

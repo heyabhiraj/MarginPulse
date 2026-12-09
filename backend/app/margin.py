@@ -80,6 +80,14 @@ def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, pla
         .order_by(DealRequest.created_at.desc())
     ).all()
     forever = next((d for d in deal if (d.params_json or {}).get("duration") == "forever"), None)
+    if forever is not None and db.scalar(
+        select(DealRequest.id)
+        .where(DealRequest.tenant_id == ec.tenant_id, DealRequest.end_customer_id == ec.id,
+               DealRequest.kind == "reprice", DealRequest.status == "applied",
+               DealRequest.effective_at <= start, DealRequest.created_at > forever.created_at)
+        .limit(1)
+    ) is not None:
+        forever = None  # R-30: the reprice phase was built without this discount
     if forever is not None:
         revenue = money.apply_percent_off_cents(revenue, int(forever.params_json["percent_off"]))
     if minutes == 0:
