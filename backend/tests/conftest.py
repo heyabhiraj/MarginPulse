@@ -51,19 +51,19 @@ def tenant(db):
     plans = {
         "standard": PricingPlan(
             tenant_id=tid, plan_key="standard", name="Standard", platform_fee_cents=50_000,
-            tiers_json=tiers_to_json([Tier(10_000, 12), Tier(50_000, 10), Tier(None, 8)]),
+            tiers_json=tiers_to_json([Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9)]),
             stripe_platform_price_id="price_platform", stripe_metered_price_id="price_std"),
         "premium": PricingPlan(
-            tenant_id=tid, plan_key="premium", name="Premium", platform_fee_cents=150_000,
-            tiers_json=tiers_to_json([Tier(10_000, 15), Tier(50_000, 13), Tier(None, 11)]),
+            tenant_id=tid, plan_key="premium", name="Premium", platform_fee_cents=50_000,
+            tiers_json=tiers_to_json([Tier(10_000, 18), Tier(50_000, 16), Tier(None, 14)]),
             stripe_platform_price_id="price_platform", stripe_metered_price_id="price_prem"),
     }
     db.add_all(plans.values())
     customers = {}
-    for name, country, plan_key in (("bluefin", "US", "standard"), ("lantern", "GB", "standard"),
-                                    ("northwind", "US", "premium")):
+    for name, full_name, country in (("bluefin", "Bluefin Health", "US"), ("lantern", "Lantern Retail", "US"),
+                                     ("northwind", "Northwind Insurance", "GB")):
         customers[name] = EndCustomer(
-            tenant_id=tid, external_ref=f"cc_{name}", name=name.title(), country=country, plan_key=plan_key,
+            tenant_id=tid, external_ref=f"cc_{name}", name=full_name, country=country, plan_key="standard",
             stripe_customer_id=f"cus_{name}", stripe_subscription_id=f"sub_{name}",
             period_start=ts("2026-12-10"), period_end=ts("2027-01-10"))
     db.add_all(customers.values())

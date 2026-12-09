@@ -38,6 +38,25 @@ def test_tenant_fixture_seeds_demo_world(tenant, db):
     from app.models import EndCustomer, PricingPlan
     assert {c.external_ref for c in db.query(EndCustomer)} == {"cc_bluefin", "cc_lantern", "cc_northwind"}
     assert db.get(PricingPlan, ("aurva", "standard")).platform_fee_cents == 50_000
+    expected = {
+        "cc_bluefin": ("Bluefin Health", "US"),
+        "cc_lantern": ("Lantern Retail", "US"),
+        "cc_northwind": ("Northwind Insurance", "GB"),
+    }
+    for c in db.query(EndCustomer):
+        assert (c.name, c.country) == expected[c.external_ref]
+        assert c.plan_key == "standard"
+    std = db.get(PricingPlan, ("aurva", "standard"))
+    prem = db.get(PricingPlan, ("aurva", "premium"))
+    assert std.tiers_json == [{"up_to": 10_000, "unit_amount_cents": 12},
+                              {"up_to": 50_000, "unit_amount_cents": 10},
+                              {"up_to": None, "unit_amount_cents": 9}]
+    assert prem.tiers_json == [{"up_to": 10_000, "unit_amount_cents": 18},
+                               {"up_to": 50_000, "unit_amount_cents": 16},
+                               {"up_to": None, "unit_amount_cents": 14}]
+    assert std.platform_fee_cents == prem.platform_fee_cents == 50_000
+    assert (std.stripe_metered_price_id, prem.stripe_metered_price_id) == ("price_std", "price_prem")
+    assert std.stripe_platform_price_id == prem.stripe_platform_price_id == "price_platform"
 
 
 def test_api_fixture_shares_db_and_logs_in(tenant, api):
