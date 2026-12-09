@@ -45,10 +45,11 @@ def parse_usd_to_micros(value: str | int | float) -> int:
         raise ValueError(f"USD amount must not be negative: {value!r}")
     if dec.as_tuple().exponent < -6:
         raise ValueError(f"USD amount has more than 6 decimal places: {value!r}")
-    micros = int(dec.scaleb(6))
-    if micros > MAX_COMPONENT_MICROS:
+    # Bound the magnitude before scaling so huge exponents never reach decimal's
+    # Overflow handling.
+    if dec > Decimal(MAX_COMPONENT_MICROS // MICROS_PER_USD):
         raise ValueError(f"USD amount exceeds maximum component size: {value!r}")
-    return micros
+    return int(dec.scaleb(6))
 
 
 def graduated_charge_cents(quantity: int, tiers: Sequence[Tier]) -> int:

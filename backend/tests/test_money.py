@@ -19,7 +19,7 @@ def test_tiers_roundtrip_json():
 def test_parse_usd(raw, micros):
     assert parse_usd_to_micros(raw) == micros
 
-@pytest.mark.parametrize("raw", ["0.1234567", "-1", "NaN", "Infinity", "abc", "10000.000001", True])
+@pytest.mark.parametrize("raw", ["0.1234567", "-1", "NaN", "Infinity", "abc", "10000.000001", True, "1e999999999", "-1e999999999"])
 def test_parse_usd_rejects(raw):
     with pytest.raises(ValueError):
         parse_usd_to_micros(raw)
