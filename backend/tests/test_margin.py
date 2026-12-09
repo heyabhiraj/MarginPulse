@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from app import money
-from app.models import DealRequest, EndCustomer
+from app.models import DealRequest, EndCustomer, MarginPolicy, PricingPlan
 from tests.factories import add_calls, ts
 
 
@@ -41,6 +41,10 @@ def test_cost_basis_falls_back_to_default(db, tenant):
 def test_detail_is_tenant_scoped(api, tenant, db):
     api.login("finance@aurva.example")
     assert api.get("/api/v1/margin/customers/not-mine").status_code == 404
+    db.add(MarginPolicy(tenant_id="other", enforcement_mode="enforce"))
+    db.add(PricingPlan(tenant_id="other", plan_key="standard", name="Standard", platform_fee_cents=50_000,
+                       tiers_json=tenant.plans["standard"].tiers_json, stripe_platform_price_id="p_o",
+                       stripe_metered_price_id="m_o"))
     other = EndCustomer(tenant_id="other", external_ref="cc_other", name="Other Co", country="US",
                         plan_key="standard", stripe_customer_id="cus_other", stripe_subscription_id="sub_other",
                         period_start=ts("2026-12-10"), period_end=ts("2027-01-10"))
@@ -96,7 +100,7 @@ def test_list_totals_policy_period_and_no_usage_revenue(api, tenant, db):
     body = api.get("/api/v1/margin/customers").json()
     from app.models import MarginPolicy
     policy = db.get(MarginPolicy, "aurva")
-    revenue = 471_200 + sum(r["revenue_cents"] for r in body["customers"] if r["external_ref"] != "cc_bluefin")
+    revenue = 1_381_750  # 471_200 + 660_450 + 250_100
     cost = 40_120 * 125_000 + 60_050 * 45_000 + 18_010 * 55_000
     assert body["totals"]["revenue_cents"] == revenue
     assert body["totals"]["cost_micros"] == cost
