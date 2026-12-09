@@ -25,7 +25,9 @@ export class MarginPulse {
     fetch: fetchImpl = globalThis.fetch,
     sleep = defaultSleep,
   } = {}) {
-    this.#apiKey = apiKey;
+    const key = typeof apiKey === "string" ? apiKey.trim() : "";
+    if (!key || /[\s\x00-\x1f\x7f]/.test(key)) throw new Error("apiKey must be a non-empty string without whitespace");
+    this.#apiKey = key;
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.maxRetries = maxRetries;
     this.timeoutMs = timeoutMs;
@@ -63,7 +65,7 @@ export class MarginPulse {
         error = err;
       } catch (e) {
         if (e instanceof MarginPulseError && e.status !== undefined && !(e.status === 429 || e.status >= 500)) throw e;
-        error = e instanceof MarginPulseError ? e : new MarginPulseError(null, `network error: ${e?.message ?? e}`);
+        error = e instanceof MarginPulseError ? e : new MarginPulseError(null, `network error: ${e?.name ?? "Error"}`);
       }
       if (attempt >= this.maxRetries) throw error;
       await this._sleep(retryAfter ?? BACKOFF[Math.min(attempt, BACKOFF.length - 1)]);

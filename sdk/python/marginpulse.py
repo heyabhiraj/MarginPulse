@@ -19,6 +19,7 @@ __all__ = ["MarginPulse", "MarginPulseError"]
 
 BATCH_SIZE = 500
 _BACKOFF = (0.5, 1, 2)
+_KEY_MSG = "api_key must be a non-empty string without whitespace"
 
 
 class MarginPulseError(Exception):
@@ -37,6 +38,11 @@ class MarginPulse:
         max_retries: int = 3,
         sleep: Callable[[float], None] = time.sleep,
     ):
+        if not isinstance(api_key, str):
+            raise ValueError(_KEY_MSG)
+        api_key = api_key.strip()
+        if not api_key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key):
+            raise ValueError(_KEY_MSG)
         self._api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -75,8 +81,8 @@ class MarginPulse:
                     error = MarginPulseError(status, message)
                 else:
                     raise MarginPulseError(status, message) from None
-            except (OSError, http.client.HTTPException, ValueError) as exc:
-                error = MarginPulseError(None, f"network error: {exc}")
+            except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+                error = MarginPulseError(None, f"network error: {type(exc).__name__}")
             if attempt >= self.max_retries:
                 raise error
             delay = retry_after if retry_after is not None else _BACKOFF[min(attempt, len(_BACKOFF) - 1)]

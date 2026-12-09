@@ -160,3 +160,33 @@ def test_garbled_200_body_raises_after_retries():
     assert ei.value.status is None
     assert "secret-key-123" not in str(ei.value)
     assert sleeps == [0.5, 1, 2]
+
+
+def test_api_key_with_trailing_newline_is_stripped():
+    srv, state = make_server(lambda n, b: (200, ok(b), {}))
+    mp = MarginPulse("abc123\n", base_url=f"http://127.0.0.1:{srv.server_port}")
+    assert len(mp.record_calls([rec(1)])) == 1
+    srv.shutdown()
+    assert state["requests"][0]["key"] == "abc123"
+
+
+def test_api_key_with_inner_newline_rejected_without_echo():
+    with pytest.raises(ValueError) as ei:
+        MarginPulse("abc\n123")
+    assert "abc" not in str(ei.value)
+    with pytest.raises(ValueError):
+        MarginPulse("  ")
+
+
+def test_network_error_message_never_contains_key(monkeypatch):
+    import urllib.request
+
+    def boom(*a, **k):
+        raise OSError("connection to secret-key-123 failed")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    mp = MarginPulse("secret-key-123", sleep=lambda s: None)
+    with pytest.raises(MarginPulseError) as ei:
+        mp.record_calls([rec(1)])
+    assert "secret-key-123" not in str(ei.value)
+    assert ei.value.status is None

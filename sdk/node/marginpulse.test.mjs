@@ -66,3 +66,14 @@ test("empty list makes no request; network errors retried then give up", async (
   assert.equal(calls, 4);
   assert.deepEqual(sleeps, [0.5, 1, 2]);
 });
+
+test("apiKey is trimmed, bad keys rejected without echo, network errors never leak key", async () => {
+  const f = fakeFetch((n, b) => json(200, okBody(b)));
+  await new MarginPulse({ apiKey: "abc123\n", fetch: f }).recordCalls([rec(1)]);
+  assert.equal(f.requests[0].init.headers["X-API-Key"], "abc123");
+  assert.throws(() => new MarginPulse({ apiKey: "abc\n123" }), (e) => !e.message.includes("abc"));
+  assert.throws(() => new MarginPulse({ apiKey: "  " }));
+  const bad = async () => { throw new TypeError("failed for secret-key-123"); };
+  const mp = new MarginPulse({ apiKey: "secret-key-123", fetch: bad, sleep: async () => {} });
+  await assert.rejects(() => mp.recordCalls([rec(1)]), (e) => !e.message.includes("secret-key-123"));
+});
