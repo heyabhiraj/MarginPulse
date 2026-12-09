@@ -1,0 +1,122 @@
+from app.models import DealRequest, DashboardUser
+from app.security import hash_password
+from tests.conftest import TEST_PASSWORD
+from tests.factories import add_calls, ts
+
+
+def seed(db, tenant):
+    add_calls(db, tenant.customers["bluefin"], minutes=40_120, cost_micros_per_min=125_000, calls=40)
+    add_calls(db, tenant.customers["lantern"], minutes=60_050, cost_micros_per_min=45_000, calls=50)
+
+
+def discount(api, ec, pct, duration="forever"):
+    return api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "discount", "percent_off": pct, "duration": duration})
+
+
+def test_blocked_discount_never_reaches_stripe(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("sales@aurva.example")
+    body = discount(api, tenant.customers["bluefin"], 10).json()
+    assert body["status"] == "blocked" and body["decision"]["min_price_micros_per_min"] == 166_667
+    assert not [n for n, _ in fake_stripe.calls if n in ("create_coupon", "apply_coupon")]
+
+
+def test_allowed_discount_is_applied_idempotently(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("sales@aurva.example")
+    body = discount(api, tenant.customers["lantern"], 30).json()
+    coupon = [k for n, k in fake_stripe.calls if n == "create_coupon"][0]
+    assert body["status"] == "applied" and coupon["idempotency_key"] == body["id"] and coupon["percent_off"] == 30
+
+
+def test_shadow_mode_applies_but_records_would_block(api, tenant, db, fake_stripe):
+    from app.models import MarginPolicy
+    seed(db, tenant); db.get(MarginPolicy, "aurva").enforcement_mode = "shadow"; db.commit()
+    api.login("sales@aurva.example")
+    assert discount(api, tenant.customers["bluefin"], 10).json()["status"] == "would_block"
+    assert any(n == "apply_coupon" for n, _ in fake_stripe.calls)
+
+
+def test_reprice_uses_customer_clock_time(api, tenant, db, fake_stripe):
+    seed(db, tenant); fake_stripe.now = ts("2026-12-10"); api.login("finance@aurva.example")
+    body = api.post("/api/v1/deals", json={"end_customer_id": tenant.customers["bluefin"].id, "kind": "reprice", "plan_key": "premium"}).json()
+    assert body["status"] == "applied" and body["effective_at"] == ts("2027-01-10") and body["notice_due_at"] == ts("2026-12-27")
+
+
+def test_override_rules(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("finance@aurva.example")
+    deal = discount(api, tenant.customers["bluefin"], 10).json()
+    api.post(f"/api/v1/deals/{deal['id']}/override-request")
+    assert api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"}).status_code == 403  # same person
+    api.login("sales@aurva.example")
+    assert api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"}).status_code == 403  # not finance admin
+
+
+def test_evaluate_writes_nothing(api, tenant, db):
+    seed(db, tenant); api.login("sales@aurva.example")
+    r = api.post("/api/v1/deals/evaluate", json={"end_customer_id": tenant.customers["bluefin"].id, "kind": "discount", "percent_off": 10})
+    assert r.json()["allowed"] is False and db.query(DealRequest).count() == 0
+
+
+def test_invalid_percent_rejected(api, tenant):
+    api.login("sales@aurva.example")
+    assert discount(api, tenant.customers["lantern"], 0).status_code == 422
+    assert discount(api, tenant.customers["lantern"], 101).status_code == 422
+
+
+def _blocked_override_pending(api, tenant, db):
+    seed(db, tenant); api.login("sales@aurva.example")
+    deal = discount(api, tenant.customers["bluefin"], 10).json()
+    assert api.post(f"/api/v1/deals/{deal['id']}/override-request").json()["status"] == "override_pending"
+    db.add(DashboardUser(customer_id=tenant.tenant_id, email="finance2@aurva.example", role="finance_admin",
+                         password_hash=hash_password(TEST_PASSWORD)))
+    db.commit()
+    return deal
+
+
+def test_second_finance_admin_approves_with_once_coupon(api, tenant, db, fake_stripe):
+    deal = _blocked_override_pending(api, tenant, db)
+    api.login("finance2@aurva.example")
+    r = api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "overridden" and body["approver"] == "finance2@aurva.example"
+    assert body["override_reason"] == "Strategic renewal"
+    coupon = [k for n, k in fake_stripe.calls if n == "create_coupon"][0]
+    assert coupon["duration"] == "once" and coupon["idempotency_key"] == deal["id"]
+    assert any(n == "apply_coupon" for n, _ in fake_stripe.calls)
+
+
+def test_short_reason_rejected(api, tenant, db, fake_stripe):
+    deal = _blocked_override_pending(api, tenant, db)
+    api.login("finance2@aurva.example")
+    assert api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "too short"}).status_code == 422
+    assert not [n for n, _ in fake_stripe.calls if n == "create_coupon"]
+
+
+def test_gateway_failure_marks_failed_and_502(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("sales@aurva.example")
+    fake_stripe.fail_next["create_coupon"] = RuntimeError("boom")
+    r = discount(api, tenant.customers["lantern"], 30)
+    assert r.status_code == 502
+    deal = db.query(DealRequest).one()
+    db.refresh(deal)
+    assert deal.status == "failed"
+
+
+def test_list_deals_and_override_guards(api, tenant, db):
+    seed(db, tenant); api.login("sales@aurva.example")
+    ok = discount(api, tenant.customers["lantern"], 30).json()
+    assert api.post(f"/api/v1/deals/{ok['id']}/override-request").status_code == 409
+    blocked = discount(api, tenant.customers["bluefin"], 10).json()
+    api.post(f"/api/v1/deals/{blocked['id']}/override-request")
+    body = api.get("/api/v1/deals").json()
+    assert [i["id"] for i in body["items"]][0] == blocked["id"]
+    assert [i["id"] for i in body["pending"]] == [blocked["id"]]
+    assert body["items"][0]["customer"] == "Bluefin Health"
+
+
+def test_reprice_validation_and_unknown_customer(api, tenant):
+    api.login("sales@aurva.example")
+    ec = tenant.customers["bluefin"]
+    assert api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "reprice", "plan_key": "standard"}).status_code == 422
+    assert api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "reprice", "plan_key": "nope"}).status_code == 422
+    assert api.post("/api/v1/deals", json={"end_customer_id": "missing", "kind": "discount", "percent_off": 5, "duration": "once"}).status_code == 404

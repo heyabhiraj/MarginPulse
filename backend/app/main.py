@@ -31,6 +31,7 @@ from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
 from app.routers import calls as calls_router
+from app.routers import deals as deals_router
 from app.routers import margin as margin_router
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
@@ -191,6 +192,7 @@ def decode_result(event: UsageEvent) -> dict:
 
 app.include_router(calls_router.router)
 app.include_router(margin_router.router)
+app.include_router(deals_router.router)
 
 
 @app.get("/health")
