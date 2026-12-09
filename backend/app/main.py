@@ -31,8 +31,12 @@ from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
 from app.routers import calls as calls_router
+from app.routers import audit as audit_router
 from app.routers import deals as deals_router
+from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
+from app.stripe_gateway import get_gateway
+from app.webhooks import apply_legacy_billing, handle_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
@@ -193,6 +197,8 @@ def decode_result(event: UsageEvent) -> dict:
 app.include_router(calls_router.router)
 app.include_router(margin_router.router)
 app.include_router(deals_router.router)
+app.include_router(invoices_router.router)
+app.include_router(audit_router.router)
 
 
 @app.get("/health")
@@ -518,6 +524,15 @@ def create_checkout_session(customer_id: str = Depends(authenticate)):
     return {"checkout_url": session.url}
 
 
+def _optional_gateway(request: Request):
+    """The Stripe gateway, or None when Stripe is not configured (honours test dependency overrides)."""
+    factory = request.app.dependency_overrides.get(get_gateway, get_gateway)
+    try:
+        return factory()
+    except HTTPException:
+        return None
+
+
 @app.post("/api/v1/billing/webhook")
 async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db)):
     if not settings.stripe_webhook_secret or not stripe_signature:
@@ -541,26 +556,20 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
     )
     snapshot = {field: data[field] for field in snapshot_fields if field in data}
+    gateway = _optional_gateway(request)
+    if gateway is not None:
+        try:
+            handle_event(db, gateway, event, now=int(time.time()))
+        except Exception:
+            db.rollback()  # no BillingEvent row: Stripe's retry must be processed, not deduplicated
+            logger.exception("Stripe event %s could not be handled", event["id"])
+            raise HTTPException(status_code=500, detail="Stripe event could not be processed")
     db.add(BillingEvent(
         stripe_event_id=event["id"], event_type=event_type, customer_id=customer,
         status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
         data_json=json.dumps(snapshot),
     ))
-    if customer:
-        billing_state = db.get(TenantBilling, customer) or TenantBilling(customer_id=customer)
-        if event_type.startswith("customer.subscription."):
-            billing_state.stripe_subscription_id = data.get("id")
-            billing_state.subscription_status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
-            period_end = data.get("current_period_end")
-            billing_state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
-        elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
-            billing_state.payment_status = "paid"
-        elif event_type == "invoice.payment_failed":
-            billing_state.payment_status = "payment_failed"
-            if billing_state.subscription_status == "active":
-                billing_state.subscription_status = "past_due"
-        if db.get(TenantBilling, customer) is None:
-            db.add(billing_state)
+    apply_legacy_billing(db, event, customer)
     try:
         db.commit()
     except IntegrityError:
