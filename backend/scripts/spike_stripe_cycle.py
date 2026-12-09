@@ -103,12 +103,17 @@ def main() -> None:
     print("test clock", clock.id, "frozen_time", clock.frozen_time)
     customer = v1.customers.create({"name": f"Spike Customer {TENANT}",
                                     "email": f"spike-{TENANT}@example.com",
+                                    # Indian-entity accounts: export charges need name + address
+                                    "address": {"line1": "510 Townsend St", "city": "San Francisco",
+                                                "state": "CA", "postal_code": "94103", "country": "US"},
                                     "test_clock": clock.id})
     pm = v1.payment_methods.attach("pm_card_visa", {"customer": customer.id})
     v1.customers.update(customer.id, {"invoice_settings": {"default_payment_method": pm.id}})
     print("customer", customer.id, "pm", pm.id)
     sub = v1.subscriptions.create({
         "customer": customer.id,
+        "default_payment_method": pm.id,
+        "off_session": True,  # merchant-initiated: without it the first charge is left unconfirmed
         "items": [{"price": licensed.id}, {"price": metered.id}],
     })
     sub = v1.subscriptions.retrieve(sub.id)
@@ -137,7 +142,7 @@ def main() -> None:
     start = (int(clock.frozen_time) // 60) * 60 - 3600
     end = start + 3600 * 24
     def summary_total():
-        res = v1.billing.meters.list_event_summaries(meter.id, {
+        res = v1.billing.meters.event_summaries.list(meter.id, {
             "customer": customer.id, "start_time": start, "end_time": end})
         return sum(s.aggregated_value for s in res.data)
     total, latency = poll(summary_total, lambda t: t == 120, 180)
