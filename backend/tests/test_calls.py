@@ -84,3 +84,7 @@ def test_session_identifies_the_user_not_just_the_tenant(api, tenant, db):
     assert p.role == "deal_desk" and p.actor == "sales@aurva.example" and p.kind == "user"
     api.login("finance@aurva.example")
     assert api.get("/api/v1/auth/me").json()["email"] == "finance@aurva.example"
+
+
+def test_empty_batch_rejected(api, tenant):
+    assert post(api, []).status_code == 422

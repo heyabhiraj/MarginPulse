@@ -2,7 +2,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
@@ -17,7 +17,7 @@ MAX_BATCH = 500
 
 
 class CallBatch(BaseModel):
-    calls: list[dict]
+    calls: list[dict] = Field(min_length=1)
 
 
 @router.post("/api/v1/calls")
