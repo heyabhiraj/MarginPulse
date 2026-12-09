@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app import money
 from app.clock import get_now
 from app.database import get_db
+from app.deals import deal_item
 from app.deps import Principal, current_principal
 from app.margin import MarginSnapshot, cost_basis, customer_snapshot
 from app.models import Call, DealRequest, EndCustomer, MarginPolicy, PricingPlan
@@ -86,10 +87,5 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
              "billable_minutes": c.billable_minutes, "cost_total_micros": c.cost_total_micros}
             for c in calls
         ],
-        "deals": [
-            {"id": d.id, "kind": d.kind, "params": d.params_json, "status": d.status,
-             "requested_by": d.requested_by, "created_at": d.created_at.isoformat(),
-             "effective_at": d.effective_at.isoformat() if d.effective_at else None}
-            for d in deals
-        ],
+        "deals": [deal_item(db, d, {ec.id: ec.name}) for d in deals],
     }

@@ -192,3 +192,12 @@ def test_deal_row_committed_before_stripe_call(api, tenant, db, db_engine, fake_
     seed(db, tenant); api.login("sales@aurva.example")
     assert discount(api, tenant.customers["lantern"], 30).json()["status"] == "applied"
     assert seen["status"] == "applying"
+
+
+def test_margin_detail_deal_timestamps_are_unix_ints(api, tenant, db, fake_stripe):
+    seed(db, tenant); fake_stripe.now = ts("2026-12-10"); api.login("finance@aurva.example")
+    ec = tenant.customers["bluefin"]
+    api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "reprice", "plan_key": "premium"})
+    entry = api.get(f"/api/v1/margin/customers/{ec.id}").json()["deals"][0]
+    assert entry["effective_at"] == ts("2027-01-10") and entry["notice_due_at"] == ts("2026-12-27")
+    assert isinstance(entry["created_at"], str)
