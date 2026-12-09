@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.config import settings
+from app.main import app
+from app.stripe_gateway import get_optional_gateway
 from app.models import AuditEvent, BillingEvent, EndCustomer, MarginPolicy, MeterBatch
 
 
@@ -18,7 +20,6 @@ def test_status_reports_waiting_for_first_call(api, tenant):
 
 
 def test_status_check_order_and_ok_details(api, tenant, db, monkeypatch):
-    monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_dummy")
     policy = db.get(MarginPolicy, "aurva")
     policy.first_call_at = datetime(2026, 12, 20, tzinfo=timezone.utc) - timedelta(seconds=90)
     policy.created_at = policy.first_call_at - timedelta(seconds=300)
@@ -40,7 +41,7 @@ def test_status_check_order_and_ok_details(api, tenant, db, monkeypatch):
 
 
 def test_status_when_stripe_not_configured(api, tenant, monkeypatch):
-    monkeypatch.setattr(settings, "stripe_secret_key", "")
+    monkeypatch.setitem(app.dependency_overrides, get_optional_gateway, lambda: None)
     api.login("finance@aurva.example")
     resp = api.get("/api/v1/setup/status")
     assert resp.status_code == 200
@@ -49,7 +50,6 @@ def test_status_when_stripe_not_configured(api, tenant, monkeypatch):
 
 
 def test_status_stripe_rejected_key_hides_error(api, tenant, fake_stripe, monkeypatch):
-    monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_secret_value")
     fake_stripe.fail_next["account_summary"] = RuntimeError("Invalid API Key sk_test_secret_value")
     api.login("finance@aurva.example")
     resp = api.get("/api/v1/setup/status")
@@ -148,3 +148,13 @@ def test_sync_stripe_imports_once(api, tenant, db, fake_stripe):
     assert (row.external_ref, row.name, row.country, row.plan_key) == ("cus_new", "cus_new", "ZZ", "premium")
     assert (row.stripe_subscription_id, row.period_start, row.period_end) == ("sub_new", 1000, 2000)
     assert db.query(AuditEvent).filter_by(action="customer.imported").count() == 2
+
+
+def test_sync_skips_customer_linked_to_another_tenant(api, tenant, db, fake_stripe):
+    db.add(EndCustomer(tenant_id="other", external_ref="cc_x", name="X", country="US", plan_key="standard",
+                       stripe_customer_id="cus_foreign", stripe_subscription_id="sub_foreign",
+                       period_start=1, period_end=2))
+    db.commit()
+    fake_stripe.add_subscription("sub_foreign", "cus_foreign", ["price_std"], 1000, 2000)
+    api.login("finance@aurva.example")
+    assert api.post("/api/v1/setup/sync-stripe").json() == {"imported": 0}

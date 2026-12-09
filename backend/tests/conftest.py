@@ -22,7 +22,7 @@ from app.main import app
 from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan
 from app.money import Tier, tiers_to_json
 from app.security import hash_password
-from app.stripe_gateway import get_gateway
+from app.stripe_gateway import get_gateway, get_optional_gateway
 from tests.fakes import FakeStripeGateway
 from tests.factories import ts
 
@@ -100,6 +100,7 @@ def api(db_engine, fake_stripe, monkeypatch):
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_gateway] = lambda: fake_stripe
+    app.dependency_overrides[get_optional_gateway] = lambda: fake_stripe
     app.dependency_overrides[get_now] = lambda: datetime(2026, 12, 20, tzinfo=timezone.utc)
     with TestClient(app, client=(f"test-{uuid4()}", 1234)) as test_client:
         test_client.login = lambda email, password=TEST_PASSWORD: test_client.post(

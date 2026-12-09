@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -13,7 +13,7 @@ from app.config import settings
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
 from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan
-from app.stripe_gateway import StripeGateway, get_gateway
+from app.stripe_gateway import StripeGateway, get_gateway, get_optional_gateway
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -42,14 +42,12 @@ def _policy(db: Session, tenant_id: str) -> MarginPolicy:
     return policy
 
 
-def _stripe_check(request: Request) -> dict:
+def _stripe_check(gateway: StripeGateway | None) -> dict:
     """Never raises and never echoes the key or raw exception text."""
-    if not settings.stripe_secret_key:
+    if gateway is None:
         return {"key": "stripe", "ok": False, "detail": "Add STRIPE_SECRET_KEY to .env"}
     try:
-        # Resolve through dependency_overrides so tests (and any embedding app) can swap the gateway.
-        factory = request.app.dependency_overrides.get(get_gateway, get_gateway)
-        summary = factory().account_summary()
+        summary = gateway.account_summary()
         label = "Live mode" if summary.get("livemode") else "Test mode"
         return {"key": "stripe", "ok": True, "detail": f"{label} · {summary['id']}"}
     except Exception:  # noqa: BLE001 - detail is deliberately generic
@@ -58,7 +56,7 @@ def _stripe_check(request: Request) -> dict:
 
 
 @router.get("/api/v1/setup/status")
-def setup_status(request: Request, principal: Principal = Depends(current_principal),
+def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), principal: Principal = Depends(current_principal),
                  db: Session = Depends(get_db), now: datetime = Depends(get_now)):
     tid = principal.tenant_id
     policy = _policy(db, tid)
@@ -72,6 +70,7 @@ def setup_status(request: Request, principal: Principal = Depends(current_princi
     else:
         first_call = {"key": "first_call", "ok": False, "detail": "Waiting for your first call…"}
 
+    # Global: BillingEvent has no tenant_id; reflects Stripe events for the whole deployment (one Stripe account per deployment).
     last_event = db.scalar(select(func.max(BillingEvent.created_at)))
     webhook_age = None if last_event is None else max(0, int((now - _aware(last_event)).total_seconds()))
     webhooks_ok = webhook_age is not None and _aware(last_event) >= now - timedelta(hours=24)
@@ -80,7 +79,7 @@ def setup_status(request: Request, principal: Principal = Depends(current_princi
         MeterBatch.tenant_id == tid, MeterBatch.status == "dead")) or 0
 
     checks = [
-        _stripe_check(request),
+        _stripe_check(gateway),
         {"key": "meter", "ok": bool(policy.stripe_meter_id),
          "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
          else "Meter voice_minutes not found — run make stripe-bootstrap"},
@@ -164,6 +163,8 @@ def sync_stripe(principal: Principal = Depends(require_finance_admin), db: Sessi
     except Exception:  # noqa: BLE001
         log.warning("Listing Stripe subscriptions failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Stripe could not list subscriptions")
+    # Global on purpose: stripe_customer_id / stripe_subscription_id are globally unique, so a Stripe customer
+    # can belong to only one tenant; importing it into a second tenant would violate the constraint.
     known_subs = set(db.scalars(select(EndCustomer.stripe_subscription_id)).all())
     known_customers = set(db.scalars(select(EndCustomer.stripe_customer_id)).all())
     imported = 0

@@ -359,8 +359,16 @@ def _live_gateway(api_key: str, api_version: str | None) -> LiveStripeGateway:
     return LiveStripeGateway(api_key, api_version)
 
 
+def get_optional_gateway() -> StripeGateway | None:
+    """FastAPI dependency: the live gateway, or None when no Stripe key is configured."""
+    if not settings.stripe_secret_key:
+        return None
+    return _live_gateway(settings.stripe_secret_key, settings.stripe_api_version)
+
+
 def get_gateway() -> StripeGateway:
     """FastAPI dependency: the live gateway, or 503 when no Stripe key is configured."""
-    if not settings.stripe_secret_key:
+    gateway = get_optional_gateway()
+    if gateway is None:
         raise HTTPException(status_code=503, detail="Stripe is not configured")
-    return _live_gateway(settings.stripe_secret_key, settings.stripe_api_version)
+    return gateway
