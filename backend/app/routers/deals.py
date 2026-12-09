@@ -72,3 +72,9 @@ def approve(deal_id: str, body: ApproveBody, principal: Principal = Depends(requ
             db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway)):
     return deals.deal_item(db, deals.approve_override(db, gateway, principal=principal, deal_id=deal_id,
                                                       reason=body.reason))
+
+
+@router.post("/api/v1/deals/{deal_id}/retry")
+def retry(deal_id: str, principal: Principal = Depends(require_session), db: Session = Depends(get_db),
+          gateway: StripeGateway = Depends(get_gateway)):
+    return deals.deal_item(db, deals.retry_deal(db, gateway, principal=principal, deal_id=deal_id))

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import policy
@@ -99,39 +100,66 @@ def evaluate_request(db: Session, *, tenant_id: str, end_customer_id: str, kind:
 def _audit(db: Session, principal: Principal, deal: DealRequest, action: str, **extra) -> None:
     decision = deal.decision_json or {}
     details = {"kind": deal.kind, "params": deal.params_json, "status": deal.status,
-               "allowed": decision.get("allowed"), "explanation": decision.get("explanation"), **extra}
+               "allowed": decision.get("allowed"), "explanation": decision.get("explanation"),
+               "approver": deal.approver, "stripe_object_id": deal.stripe_object_id, **extra}
     record_audit(db, tenant_id=deal.tenant_id, actor=principal.actor, actor_kind=principal.kind, action=action,
                  subject_type="deal", subject_id=deal.id, details=details)
 
 
 def _fail(db: Session, principal: Principal, deal: DealRequest, exc: Exception) -> None:
+    """Record a failed application. The write-ahead `applying` row is already committed, so roll back only
+    uncommitted noise and keep the Stripe object id (if a coupon was already created) for traceability."""
+    coupon_id = deal.stripe_object_id
     db.rollback()
     deal.status = "failed"
+    if coupon_id:
+        deal.stripe_object_id = coupon_id
+    deal.decision_json = {**(deal.decision_json or {}), "last_error": str(exc)}
     db.add(deal)
     _audit(db, principal, deal, "deal.failed", error=str(exc))
     db.commit()
     raise HTTPException(status_code=502, detail="Stripe rejected the change") from exc
 
 
-def _apply_discount(gateway: StripeGateway, ec: EndCustomer, deal: DealRequest, *, duration: str) -> None:
+def _apply_discount(db: Session, gateway: StripeGateway, ec: EndCustomer, deal: DealRequest, *, duration: str) -> None:
     pct = deal.params_json["percent_off"]
     coupon_id = gateway.create_coupon(percent_off=pct, duration=duration, name=f"{pct}% off — {ec.name}",
                                       idempotency_key=deal.id)
+    deal.stripe_object_id = coupon_id  # recorded before apply_coupon so a failure leaves the coupon traceable
     gateway.apply_coupon(subscription_id=ec.stripe_subscription_id, coupon_id=coupon_id)
-    deal.stripe_object_id = coupon_id
 
 
 def _apply_reprice(db: Session, gateway: StripeGateway, ec: EndCustomer, pol: MarginPolicy, deal: DealRequest) -> None:
     new_plan = _plan_row(db, ec.tenant_id, deal.params_json["plan_key"])
-    now = gateway.customer_now(ec.stripe_customer_id)
-    effective = policy.next_effective_period_start(period_end=ec.period_end, now=now, notice_days=pol.notice_days)
-    schedule_id = gateway.schedule_plan_change(
+    effective = _to_ts(deal.effective_at)
+    if effective is None:
+        now = gateway.customer_now(ec.stripe_customer_id)
+        effective = policy.next_effective_period_start(period_end=ec.period_end, now=now, notice_days=pol.notice_days)
+        deal.effective_at = _to_dt(effective)
+        deal.notice_due_at = _to_dt(policy.notice_due(effective, pol.notice_days))
+        db.commit()  # keep the chosen effective date stable across retries
+    deal.stripe_object_id = gateway.schedule_plan_change(
         subscription_id=ec.stripe_subscription_id,
         new_price_ids=[new_plan.stripe_platform_price_id, new_plan.stripe_metered_price_id],
         effective_at=effective, idempotency_key=deal.id)
-    deal.stripe_object_id = schedule_id
-    deal.effective_at = _to_dt(effective)
-    deal.notice_due_at = _to_dt(policy.notice_due(effective, pol.notice_days))
+
+
+def _execute(db: Session, gateway: StripeGateway, principal: Principal, deal: DealRequest, *,
+             final_status: str, action: str, duration: str | None = None) -> None:
+    """Run the Stripe side of a deal already committed as `applying`; finalise or mark failed."""
+    ec = _customer(db, deal.tenant_id, deal.end_customer_id)
+    try:
+        if deal.kind == "discount":
+            _apply_discount(db, gateway, ec, deal, duration=duration or deal.params_json["duration"])
+        else:
+            _apply_reprice(db, gateway, ec, _policy(db, deal.tenant_id), deal)
+    except Exception as exc:
+        _fail(db, principal, deal, exc)
+    deal.status = final_status
+    if deal.decision_json and "last_error" in deal.decision_json:
+        deal.decision_json = {k: v for k, v in deal.decision_json.items() if k != "last_error"}
+    _audit(db, principal, deal, action)
+    db.commit()
 
 
 def submit_request(db: Session, gateway: StripeGateway, *, principal: Principal, end_customer_id: str, kind: Kind,
@@ -156,24 +184,20 @@ def submit_request(db: Session, gateway: StripeGateway, *, principal: Principal,
         _audit(db, principal, deal, "deal.blocked")
         db.commit()
         return deal
-    deal.status = "would_block" if blocked else "applied"
+    deal.status = "applying"  # write-ahead: committed before any Stripe call
     db.add(deal)
-    db.flush()
-    try:
-        if kind == "discount":
-            _apply_discount(gateway, ec, deal, duration=duration)
-        else:
-            _apply_reprice(db, gateway, ec, pol, deal)
-    except Exception as exc:
-        _fail(db, principal, deal, exc)
-    _audit(db, principal, deal, "deal.would_block" if blocked else "deal.applied")
     db.commit()
+    _execute(db, gateway, principal, deal, final_status="would_block" if blocked else "applied",
+             action="deal.would_block" if blocked else "deal.applied")
     return deal
 
 
-def _get_deal(db: Session, tenant_id: str, deal_id: str) -> DealRequest:
-    deal = db.get(DealRequest, deal_id)
-    if deal is None or deal.tenant_id != tenant_id:
+def _get_deal(db: Session, tenant_id: str, deal_id: str, *, lock: bool = False) -> DealRequest:
+    stmt = select(DealRequest).where(DealRequest.id == deal_id, DealRequest.tenant_id == tenant_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    deal = db.scalars(stmt).first()
+    if deal is None:
         raise HTTPException(status_code=404, detail="Deal not found")
     return deal
 
@@ -190,24 +214,43 @@ def request_override(db: Session, *, principal: Principal, deal_id: str) -> Deal
 
 def approve_override(db: Session, gateway: StripeGateway, *, principal: Principal, deal_id: str,
                      reason: str) -> DealRequest:
-    deal = _get_deal(db, principal.tenant_id, deal_id)
+    deal = _get_deal(db, principal.tenant_id, deal_id, lock=True)
     if principal.actor == deal.requested_by:
+        db.rollback()
         raise HTTPException(status_code=403, detail="Another finance admin must approve this.")
     reason = reason.strip()
     if len(reason) < 10:
+        db.rollback()
         raise HTTPException(status_code=422, detail="Reason must be at least 10 characters")
     if deal.kind != "discount" or deal.status != "override_pending":
+        db.rollback()
         raise HTTPException(status_code=409, detail="Deal is not awaiting override approval")
-    ec = _customer(db, deal.tenant_id, deal.end_customer_id)
     deal.approver = principal.actor
     deal.override_reason = reason
-    try:
-        _apply_discount(gateway, ec, deal, duration="once")
-    except Exception as exc:
-        _fail(db, principal, deal, exc)
-    deal.status = "overridden"
-    _audit(db, principal, deal, "deal.overridden", approver=principal.actor, reason=reason)
+    deal.status = "applying"
+    db.commit()  # write-ahead (releases the row lock); a second approver now sees `applying` and gets 409
+    _execute(db, gateway, principal, deal, final_status="overridden", action="deal.overridden", duration="once")
+    return deal
+
+
+def retry_deal(db: Session, gateway: StripeGateway, *, principal: Principal, deal_id: str) -> DealRequest:
+    deal = _get_deal(db, principal.tenant_id, deal_id, lock=True)
+    if deal.status not in ("failed", "applying"):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Only failed or interrupted changes can be retried")
+    override = deal.approver is not None
+    if override and principal.role != "finance_admin":
+        db.rollback()
+        raise HTTPException(status_code=403, detail="Only finance admins can do this")
+    deal.status = "applying"
+    _audit(db, principal, deal, "deal.retried")
     db.commit()
+    if override:
+        _execute(db, gateway, principal, deal, final_status="overridden", action="deal.overridden", duration="once")
+    else:
+        blocked = not (deal.decision_json or {}).get("allowed", True)
+        _execute(db, gateway, principal, deal, final_status="would_block" if blocked else "applied",
+                 action="deal.would_block" if blocked else "deal.applied")
     return deal
 
 
@@ -222,6 +265,7 @@ def deal_item(db: Session, deal: DealRequest, names: dict[str, str] | None = Non
         "params": deal.params_json, "status": deal.status, "requested_by": deal.requested_by,
         "requester_kind": deal.requester_kind, "decision": deal.decision_json, "approver": deal.approver,
         "override_reason": deal.override_reason, "stripe_object_id": deal.stripe_object_id,
+        "last_error": (deal.decision_json or {}).get("last_error"),
         "effective_at": _to_ts(deal.effective_at), "notice_due_at": _to_ts(deal.notice_due_at),
         "created_at": created.isoformat(),
     }

@@ -120,3 +120,75 @@ def test_reprice_validation_and_unknown_customer(api, tenant):
     assert api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "reprice", "plan_key": "standard"}).status_code == 422
     assert api.post("/api/v1/deals", json={"end_customer_id": ec.id, "kind": "reprice", "plan_key": "nope"}).status_code == 422
     assert api.post("/api/v1/deals", json={"end_customer_id": "missing", "kind": "discount", "percent_off": 5, "duration": "once"}).status_code == 404
+
+
+def _audits(db, deal_id, action):
+    from app.models import AuditEvent
+    import json
+    db.expire_all()
+    return [json.loads(e.details_json) for e in db.query(AuditEvent).filter_by(subject_id=deal_id, action=action)]
+
+
+def test_coupon_id_recorded_when_apply_fails(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("sales@aurva.example")
+    fake_stripe.fail_next["apply_coupon"] = RuntimeError("apply boom")
+    assert discount(api, tenant.customers["lantern"], 30).status_code == 502
+    db.expire_all()
+    deal = db.query(DealRequest).one()
+    assert deal.status == "failed" and deal.stripe_object_id == "coupon_1"
+    assert deal.decision_json["last_error"] == "apply boom"
+    failed = _audits(db, deal.id, "deal.failed")
+    assert failed[0]["stripe_object_id"] == "coupon_1" and failed[0]["error"] == "apply boom"
+
+
+def test_failed_discount_can_be_retried_with_same_idempotency_key(api, tenant, db, fake_stripe):
+    seed(db, tenant); api.login("sales@aurva.example")
+    fake_stripe.fail_next["apply_coupon"] = RuntimeError("boom")
+    discount(api, tenant.customers["lantern"], 30)
+    db.expire_all()
+    deal = db.query(DealRequest).one()
+    r = api.post(f"/api/v1/deals/{deal.id}/retry")
+    assert r.status_code == 200 and r.json()["status"] == "applied" and r.json()["last_error"] is None
+    keys = [k["idempotency_key"] for n, k in fake_stripe.calls if n == "create_coupon"]
+    assert keys == [deal.id, deal.id]
+    assert _audits(db, deal.id, "deal.retried")
+
+
+def test_failed_override_keeps_approver_and_is_retryable(api, tenant, db, fake_stripe):
+    deal = _blocked_override_pending(api, tenant, db)
+    api.login("finance2@aurva.example")
+    fake_stripe.fail_next["create_coupon"] = RuntimeError("boom")
+    assert api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"}).status_code == 502
+    db.expire_all()
+    row = db.get(DealRequest, deal["id"])
+    assert row.status == "failed" and row.approver == "finance2@aurva.example" and row.override_reason == "Strategic renewal"
+    assert _audits(db, deal["id"], "deal.failed")[0]["approver"] == "finance2@aurva.example"
+    api.login("sales@aurva.example")
+    assert api.post(f"/api/v1/deals/{deal['id']}/retry").status_code == 403
+    api.login("finance2@aurva.example")
+    r = api.post(f"/api/v1/deals/{deal['id']}/retry")
+    assert r.status_code == 200 and r.json()["status"] == "overridden"
+    assert [k["duration"] for n, k in fake_stripe.calls if n == "create_coupon"][-1] == "once"
+
+
+def test_retry_rejected_unless_failed_or_applying(api, tenant, db):
+    seed(db, tenant); api.login("sales@aurva.example")
+    ok = discount(api, tenant.customers["lantern"], 30).json()
+    assert api.post(f"/api/v1/deals/{ok['id']}/retry").status_code == 409
+
+
+def test_deal_row_committed_before_stripe_call(api, tenant, db, db_engine, fake_stripe):
+    from sqlalchemy.orm import sessionmaker
+    seen = {}
+    orig = fake_stripe.create_coupon
+
+    def spy(**kw):
+        with sessionmaker(bind=db_engine)() as other:
+            row = other.get(DealRequest, kw["idempotency_key"])
+            seen["status"] = row.status if row else None
+        return orig(**kw)
+
+    fake_stripe.create_coupon = spy
+    seed(db, tenant); api.login("sales@aurva.example")
+    assert discount(api, tenant.customers["lantern"], 30).json()["status"] == "applied"
+    assert seen["status"] == "applying"
