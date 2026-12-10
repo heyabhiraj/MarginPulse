@@ -1,10 +1,13 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard/invoices" }));
 
+import { useState } from "react";
+
 import { AppShell } from "../AppShell";
+import { Drawer } from "../Drawer";
 import DashboardLayout from "../../app/dashboard/layout";
 
 type Route = { status?: number; body: unknown };
@@ -115,5 +118,102 @@ describe("dashboard layout", () => {
     await u.click(screen.getByRole("button", { name: /sign in/i }));
     expect(await screen.findByText("protected page")).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("navigation", { name: "Main" })).toBeTruthy());
+  });
+});
+
+/** jsdom has no matchMedia; answer `(max-width: Npx)` queries for a viewport `width` px wide. */
+function mockViewport(width: number) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => {
+      const max = /max-width:\s*(\d+)px/.exec(query);
+      return {
+        matches: max ? width <= Number(max[1]) : false,
+        media: query,
+        onchange: null,
+        addEventListener() {},
+        removeEventListener() {},
+        addListener() {},
+        removeListener() {},
+        dispatchEvent: () => false,
+      };
+    },
+  });
+}
+
+function DrawerHarness() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>Open details</button>
+      <Drawer open={open} onClose={() => setOpen(false)} title="Details">
+        <p>drawer body</p>
+      </Drawer>
+    </>
+  );
+}
+
+describe("off-canvas nav below 1024px (R-43)", () => {
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  const sidebar = () => document.getElementById("sidebar")!;
+  const mainWrap = () => document.querySelector(".main-wrap")!;
+
+  it("makes the closed nav inert and the page inert while the nav is open", async () => {
+    mockViewport(800);
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    const u = userEvent.setup();
+    render(<AppShell user={user} onSignOut={() => undefined}><p>content</p></AppShell>);
+    await screen.findByText("Enforcing");
+
+    expect(sidebar().hasAttribute("inert")).toBe(true);
+    expect(mainWrap().hasAttribute("inert")).toBe(false);
+
+    const menu = screen.getByRole("button", { name: "Open navigation" });
+    await u.click(menu);
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+    expect(sidebar().hasAttribute("inert")).toBe(false);
+    expect(mainWrap().hasAttribute("inert")).toBe(true);
+    await waitFor(() => expect(sidebar().contains(document.activeElement)).toBe(true));
+
+    await u.keyboard("{Escape}");
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    expect(sidebar().hasAttribute("inert")).toBe(true);
+    expect(mainWrap().hasAttribute("inert")).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+  });
+
+  it("never makes the sidebar inert at desktop widths", async () => {
+    mockViewport(1440);
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    render(<AppShell user={user} onSignOut={() => undefined}><p>content</p></AppShell>);
+    await screen.findByText("Enforcing");
+
+    expect(sidebar().hasAttribute("inert")).toBe(false);
+    expect(mainWrap().hasAttribute("inert")).toBe(false);
+  });
+
+  it("closes only the drawer when Escape is pressed inside it", async () => {
+    mockViewport(800);
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    const u = userEvent.setup();
+    render(<AppShell user={user} onSignOut={() => undefined}><DrawerHarness /></AppShell>);
+    await screen.findByText("Enforcing");
+
+    await u.click(screen.getByRole("button", { name: "Open details" }));
+    const dialog = await screen.findByRole("dialog", { name: "Details" });
+    const menu = screen.getByRole("button", { name: "Open navigation" });
+    act(() => {
+      fireEvent.click(menu);
+    });
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
+
+    within(dialog).getByRole("button", { name: "Close" }).focus();
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
+    expect(menu.getAttribute("aria-expanded")).toBe("true");
   });
 });

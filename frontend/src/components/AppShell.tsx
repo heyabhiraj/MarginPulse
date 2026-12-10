@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -122,6 +123,27 @@ type AppShellProps = {
 };
 
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+/** Below this width the sidebar is an off-canvas overlay (UX spec §9; matches the 1023px media query in globals.css). */
+const NARROW_QUERY = "(max-width: 1023px)";
+
+function subscribeNarrow(onChange: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => undefined;
+  const mql = window.matchMedia(NARROW_QUERY);
+  if (typeof mql.addEventListener === "function") {
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }
+  mql.addListener?.(onChange); // Safari < 14
+  return () => mql.removeListener?.(onChange);
+}
+const narrowNow = () =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+
+/** True while the viewport is below 1024px, i.e. the sidebar is off-canvas. */
+function useNarrowViewport(): boolean {
+  return useSyncExternalStore(subscribeNarrow, narrowNow, () => false);
+}
 // Shell badges refresh a little slower than page data; pages poll their own data every 3 s.
 const SHELL_POLL_MS = 5000;
 
@@ -166,14 +188,28 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
     document.title = `${crumb ?? current.label} · MarginPulse`;
   }, [crumb, current.label]);
 
+  // R-43: below 1024px the closed nav is inert (no tabbing into off-screen links) and the open nav is modal (the
+  // page and demo panel behind it are inert). Focus moves in an effect, after `inert` has been updated.
+  const narrow = useNarrowViewport();
+  const navModal = narrow && navOpen;
+  const restoreMenuFocus = useRef(false);
   const closeNav = useCallback((restoreFocus: boolean) => {
+    restoreMenuFocus.current = restoreFocus;
     setNavOpen(false);
-    if (restoreFocus) menuBtnRef.current?.focus();
   }, []);
 
   useEffect(() => {
     if (navOpen) sidebarRef.current?.querySelector<HTMLElement>(".nav a")?.focus();
+    else if (restoreMenuFocus.current) {
+      restoreMenuFocus.current = false;
+      menuBtnRef.current?.focus();
+    }
   }, [navOpen]);
+
+  // Widening past 1024px turns the overlay back into the fixed sidebar.
+  useEffect(() => {
+    if (!narrow) setNavOpen(false);
+  }, [narrow]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -186,6 +222,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
 
   // Escape closes the innermost open surface; Tab stays inside the sidebar while it is an overlay.
   const onShellKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented) return; // e.g. Escape already closed a Drawer/Dialog (portalled, but bubbles here)
     if (e.key === "Escape") {
       if (menuOpen) {
         setMenuOpen(false);
@@ -240,7 +277,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
           Skip to content
         </a>
         <div className={shellClass} onKeyDown={onShellKeyDown}>
-          <aside className="sidebar" id="sidebar" aria-label="Sidebar" ref={sidebarRef}>
+          <aside className="sidebar" id="sidebar" aria-label="Sidebar" ref={sidebarRef} inert={narrow && !navOpen}>
             <Link className="brand" href="/dashboard" aria-label="MarginPulse home">
               <Brand />
             </Link>
@@ -326,7 +363,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
           </aside>
           <div className="nav-scrim" onClick={() => closeNav(false)} aria-hidden="true" />
 
-          <div className="main-wrap">
+          <div className="main-wrap" inert={navModal}>
             <header className="topbar">
               <button
                 ref={menuBtnRef}
@@ -400,7 +437,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
           </div>
 
           {demoAvailable ? (
-            <aside className="demo" id="demo" aria-labelledby="demo-title" inert={!demoOpen}>
+            <aside className="demo" id="demo" aria-labelledby="demo-title" inert={!demoOpen || navModal}>
               <div className="demo-head">
                 <div>
                   <h2 id="demo-title">Demo console</h2>

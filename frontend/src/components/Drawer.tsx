@@ -64,9 +64,11 @@ function useModalFocus(
         head.focus();
       }
     };
-    document.addEventListener("keydown", onKey);
+    // Capture phase: runs before React dispatches the (portalled) keydown to ancestors such as the AppShell, so
+    // its preventDefault() tells them Escape was handled here and must not also close the nav or demo panel.
+    document.addEventListener("keydown", onKey, true);
     return () => {
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
       const target = returnRef.current?.() ?? opener;
       if (target && target.isConnected) target.focus();
     };
