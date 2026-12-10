@@ -22,15 +22,22 @@ STOP_CMD := for s in $(SERVICES); do n=$${s%%:*}; pat=$${s\#*:}; f=$(CURDIR)/$(R
 	for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; fi; \
 	rm -f $$f; fi; done
 
+# Fails (exit 1) while anything still listens on :8000 after STOP_CMD, e.g. an API started outside `make dev`.
+PORT_BUSY_CHECK := busy=$$(lsof -ti tcp:8000 -sTCP:LISTEN 2>/dev/null | tr '\n' ' '); \
+	if [ -n "$$busy" ]; then echo "port 8000 is already in use (pid $${busy% }); stop that process first (make stop, \
+	or kill it), then run make dev again"; exit 1; fi
+
 .PHONY: dev stop demo-reset stripe-bootstrap webhooks test rehearse up docker-demo-reset
 
 ## Local: stripe listen + API (demo console on) + worker, in the background. Logs (redacted) and PIDs in $(RUN)/.
+## Refuses to start while anything else listens on :8000 (a stale API would pass the health check).
 ## Waits up to 30 s for API health and the listener; on failure it stops everything and exits 1.
 dev:
 	@mkdir -p $(RUN)
 	@$(LOAD_ENV); \
 	if [ -z "$$STRIPE_SECRET_KEY" ]; then echo "STRIPE_SECRET_KEY missing in .env"; exit 1; fi; \
 	$(STOP_CMD); \
+	$(PORT_BUSY_CHECK); \
 	secret=$$(STRIPE_API_KEY="$$STRIPE_SECRET_KEY" $(STRIPE) listen --print-secret 2>/dev/null); \
 	case "$$secret" in whsec_*) ;; *) echo "could not get webhook secret from Stripe CLI"; exit 1;; esac; \
 	STRIPE_API_KEY="$$STRIPE_SECRET_KEY" nohup $(STRIPE) listen --events $(WEBHOOK_EVENTS) --forward-to $(WEBHOOK_URL) \
@@ -50,9 +57,10 @@ dev:
 stop:
 	@$(STOP_CMD); echo "stopped local services"
 
-## Local: fresh SQLite DB, migrate, create the Stripe catalog and seed the demo world (enforce mode).
+## Local: stops the local stack (deleting the DB under a running API gives "readonly database" errors), then a fresh
+## SQLite DB, migrate, create the Stripe catalog and seed the demo world (enforce mode). Start again with `make dev`.
 demo-reset:
-	@rm -f backend/marginpulse.db
+	@$(STOP_CMD); echo "stopped local services (start them again with: make dev)"; rm -f backend/marginpulse.db
 	@$(LOAD_ENV); cd backend && $(PY) -m alembic upgrade head && $(PY) -m scripts.stripe_bootstrap --seed-demo --mode enforce
 
 stripe-bootstrap:
