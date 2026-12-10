@@ -111,11 +111,14 @@ def _usage_line(inv: InvoiceInfo, plans: dict[str, PricingPlan]) -> InvoiceLine 
     """The invoice's metered usage as one line, or the reason it cannot be read.
 
     Stripe splits a graduated-tier usage charge into one line per tier (same price, same period): those are summed.
-    Usage on more than one metered price or period stays ambiguous (fail closed).
+    Lines that bill nothing (0 minutes, 0 cents), such as the new Premium metered price after a schedule moves a
+    customer at the period end, are ignored, unless they are all there is (a lone zero line is still checked
+    against the ledger). Usage on more than one metered price or period stays ambiguous (fail closed).
     """
     usage = [line for line in inv.lines if line.price_id in plans]
     if not usage:
         return "no usage line on invoice"
+    usage = [line for line in usage if line.quantity or line.amount_cents] or usage
     if len({(line.price_id, line.period_start, line.period_end) for line in usage}) > 1:
         return "more than one usage price or period on invoice"
     return replace(usage[0], quantity=sum(line.quantity for line in usage),

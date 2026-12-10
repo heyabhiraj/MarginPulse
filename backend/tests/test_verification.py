@@ -350,3 +350,36 @@ def test_amount_only_mismatch_correction_describes_amount(db, tenant, fake_strip
     assert items[0]["amount_cents"] == -300
     assert items[0]["description"] == "Correction: amount adjusted to match the call ledger (MarginPulse)"
     assert v.status == "paid"
+
+
+def test_zero_line_on_the_new_premium_price_never_makes_the_invoice_ambiguous(db, tenant, fake_stripe):
+    # After a schedule moves Bluefin to Premium at the period end, the renewal can carry a 0/0 line on the
+    # premium metered price next to the standard usage tiers. It charges nothing, so it must not hold the invoice.
+    from app.stripe_gateway import InvoiceLine
+    sent(db, tenant, "bluefin", 40_120)
+    premium = InvoiceLine(id="il_prem", price_id="price_prem", quantity=0, amount_cents=0, period_start=P1,
+                          period_end=P1 + 31 * 86400, metadata={})
+    inv = _tiered_draft(fake_stripe, "in_b", "cus_bluefin", [(10_000, 120_000), (30_120, 301_200)])
+    fake_stripe.invoices["in_b"] = replace(inv, lines=(premium, *inv.lines))  # the zero line first: order is not ours
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    assert (v.status, v.stripe_quantity, v.stripe_amount_cents, v.expected_amount_cents) == ("paid", 40_120, 421_200, 421_200)
+    assert (v.period_start, v.period_end) == (P0, P1)
+    assert any(n == "finalize_and_pay" for n, _ in fake_stripe.calls)
+
+
+def test_zero_premium_line_does_not_hide_a_standard_mismatch(db, tenant, fake_stripe):
+    from app.stripe_gateway import InvoiceLine
+    sent(db, tenant, "bluefin", 40_120)
+    premium = InvoiceLine(id="il_prem", price_id="price_prem", quantity=0, amount_cents=0, period_start=P0,
+                          period_end=P1, metadata={})
+    _tiered_draft(fake_stripe, "in_b", "cus_bluefin", [(10_000, 120_000), (30_140, 301_400)], extra=[premium])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    assert v.status == "held" and v.diff_json == {"stripe_quantity": 40_140, "ledger_quantity": 40_120,
+                                                  "delta_minutes": 20, "delta_cents": 200}
+
+
+def test_a_lone_zero_usage_line_is_still_verified_against_the_ledger(db, tenant, fake_stripe):
+    sent(db, tenant, "northwind", 100)  # the ledger has minutes, Stripe billed none: never charge as-is
+    _tiered_draft(fake_stripe, "in_n", "cus_northwind", [(0, 0)])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_n", now=P1 + 600)
+    assert v.status == "held" and v.diff_json["delta_minutes"] == -100
