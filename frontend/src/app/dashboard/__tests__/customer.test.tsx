@@ -10,6 +10,7 @@ vi.mock("next/navigation", () => ({
 
 import CustomerPage from "../customers/[id]/page";
 import { ToastProvider } from "../../../components/Toast";
+import { clock, day } from "../../../lib/format";
 import { bluefin, harbor, lantern, marginDetail, marginList, mockApi, northwind } from "./fixtures";
 
 const LIST = "/api/v1/margin/customers";
@@ -148,6 +149,9 @@ describe("Customer detail (S2)", () => {
     const calls = await screen.findByRole("table", { name: "Recent calls for Bluefin Health" });
     const first = within(calls).getAllByRole("row")[1];
     expect(first.textContent).toContain("call_00412");
+    // The fixture's offset-less SQLite time is UTC, not the viewer's local time.
+    const utc = "2026-12-10T14:02:00Z";
+    expect(first.querySelector("time")?.textContent).toBe(`${day(utc)} · ${clock(utc)}`);
     expect(first.textContent).toContain("10m 52s");
     expect(first.textContent).toContain("$1.38");
     expect(screen.getByRole("heading", { name: "Recent calls (2)" })).toBeTruthy();

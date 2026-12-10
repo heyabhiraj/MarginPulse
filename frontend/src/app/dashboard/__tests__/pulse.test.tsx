@@ -12,6 +12,7 @@ vi.mock("next/navigation", () => ({
 
 import MarginPulsePage from "../page";
 import { ToastProvider } from "../../../components/Toast";
+import { clock, day } from "../../../lib/format";
 import type { MarginSnapshot } from "../../../lib/types";
 import { bluefin, harbor, lantern, marginList, mockApi, northwind, sequence } from "./fixtures";
 
@@ -188,5 +189,8 @@ describe("Margin Pulse (S1)", () => {
     expect(screen.queryByRole("img", { name: /^Harbor Telecare cost/ })).toBeNull();
     const calls = screen.getByRole("list", { name: "Latest calls, newest first" });
     expect(within(calls).getAllByRole("listitem")[0].textContent).toContain("Bluefin Health");
+    // The fixture's offset-less SQLite time is UTC, not the viewer's local time.
+    const utc = "2026-12-10T14:02:00Z";
+    expect(within(calls).getAllByRole("listitem")[0].querySelector("time")?.textContent).toBe(`${day(utc)} · ${clock(utc)}`);
   });
 });

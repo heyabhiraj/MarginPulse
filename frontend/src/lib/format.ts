@@ -55,10 +55,18 @@ export function signedInt(n: number): string {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A unix-seconds number or an ISO string → Date. */
+/** An ISO date-time with no `Z` or `±hh:mm` offset, e.g. SQLite's naive `2026-12-10T14:02:00` (or with a space). */
+const NAIVE_ISO = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/;
+
+/**
+ * A unix-seconds number or an ISO string → Date. The API's times are UTC, but SQLite hands back naive datetimes
+ * that some endpoints send without an offset — read those as UTC, not as the viewer's local time.
+ */
 export function toDate(value: number | string | Date): Date {
   if (value instanceof Date) return value;
-  return typeof value === "number" ? new Date(value * 1000) : new Date(value);
+  if (typeof value === "number") return new Date(value * 1000);
+  const naive = NAIVE_ISO.exec(value.trim());
+  return new Date(naive ? `${naive[1]}T${naive[2]}Z` : value);
 }
 
 /** `Jan 10` — for tables. */

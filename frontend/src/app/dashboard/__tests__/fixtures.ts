@@ -88,7 +88,8 @@ export function marginList(customers: MarginSnapshot[], overrides: Partial<Margi
     period: { start: 1797033600, end: 1799712000 },
     latest_calls: withUsage.length
       ? [
-          { call_id: "call_00412", customer: "Bluefin Health", started_at: "2026-12-10T14:02:00+00:00", billable_minutes: 11, cost_total_micros: 1_375_000 },
+          // Offset-less on purpose: SQLite hands back naive datetimes and the API sends them as-is (UTC).
+          { call_id: "call_00412", customer: "Bluefin Health", started_at: "2026-12-10T14:02:00", billable_minutes: 11, cost_total_micros: 1_375_000 },
           { call_id: "call_00411", customer: "Lantern Retail", started_at: "2026-12-10T14:01:00+00:00", billable_minutes: 3, cost_total_micros: 135_000 },
         ]
       : [],
@@ -137,7 +138,8 @@ export function marginDetail(snapshot: MarginSnapshot, overrides: Partial<Margin
     basis: { micros_per_min: 125_000, minutes: 40120, source: "trailing_30d" },
     min_price_micros_per_min: 166_667,
     recent_calls: [
-      { call_id: "call_00412", started_at: "2026-12-10T14:02:00+00:00", duration_seconds: 652, billable_minutes: 11, cost_total_micros: 1_375_000 },
+      // Offset-less on purpose (SQLite's naive datetime, UTC); the next call carries an explicit offset.
+      { call_id: "call_00412", started_at: "2026-12-10T14:02:00", duration_seconds: 652, billable_minutes: 11, cost_total_micros: 1_375_000 },
       { call_id: "call_00398", started_at: "2026-12-10T13:55:00+00:00", duration_seconds: 75, billable_minutes: 2, cost_total_micros: 250_000 },
     ],
     deals: [blockedDeal, scheduledDeal],
