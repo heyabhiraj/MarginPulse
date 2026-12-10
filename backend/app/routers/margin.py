@@ -80,6 +80,9 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
     ).all()
     return {
         **asdict(snap),
+        "stripe_customer_id": ec.stripe_customer_id,
+        "policy": {"floor_bps": policy.floor_bps, "at_risk_band_bps": policy.at_risk_band_bps,
+                   "enforcement_mode": policy.enforcement_mode},
         "basis": asdict(basis),
         "min_price_micros_per_min": money.min_price_micros(basis.micros_per_min, policy.floor_bps),
         "recent_calls": [

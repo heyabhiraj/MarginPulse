@@ -215,7 +215,7 @@ def dashboard_identity(request: Request, db: Session = Depends(get_db)):
     user = session_user(request, db)
     if not user:
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
-    return {"email": user.email, "customer_id": user.customer_id}
+    return {"email": user.email, "customer_id": user.customer_id, "role": user.role}
 
 
 @app.post("/api/v1/auth/logout")

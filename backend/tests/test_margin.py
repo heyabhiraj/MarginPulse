@@ -234,3 +234,10 @@ def test_period_filter_excludes_calls_before_period_start(api, tenant, db):
     api.login("finance@aurva.example")
     rows = {r["external_ref"]: r for r in api.get("/api/v1/margin/customers").json()["customers"]}
     assert rows["cc_bluefin"]["minutes"] == 1_000 and rows["cc_bluefin"]["cost_micros"] == 125_000_000
+
+
+def test_detail_returns_policy_and_stripe_customer_id(api, tenant):
+    api.login("finance@aurva.example")
+    body = api.get(f"/api/v1/margin/customers/{tenant.customers['bluefin'].id}").json()
+    assert body["policy"] == {"floor_bps": 2500, "at_risk_band_bps": 500, "enforcement_mode": "enforce"}
+    assert body["stripe_customer_id"] == "cus_bluefin"
