@@ -589,6 +589,25 @@ describe("Deal Desk (S3)", () => {
     expect(callsTo(api, "POST /api/v1/deals/deal_6/retry")).toHaveLength(1);
   });
 
+  it("I4: each applying deal gets its own 30 s, counted from when the page first saw it applying", async () => {
+    const first: Deal = { ...baseDeal, id: "deal_6", status: "applying", decision: lanternThirty };
+    const second: Deal = { ...baseDeal, id: "deal_7", customer: "Northwind Insurance", status: "applying", decision: lanternThirty };
+    mockApi(routes({ [DEALS]: inOrder([{ body: { items: [first], pending: [] } }, { body: { items: [second, first], pending: [] } }]) }));
+    await renderPage();
+    await advance(3_000); // the next poll brings the second deal
+    const history = screen.getByRole("table", { name: "Request history" });
+    const retryFor = (customer: string) => within(history).getByRole("row", { name: new RegExp(customer) }).querySelector(".hist-fix button");
+    expect(retryFor("Northwind Insurance")).toBeNull();
+
+    // Nothing answers from now on: only the page's timers move the rows on.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => undefined)));
+    await advance(27_500); // 30.5 s after the first, 27.5 s after the second
+    expect(retryFor("Bluefin Health")).toBeTruthy();
+    expect(retryFor("Northwind Insurance")).toBeNull();
+    await advance(3_000); // 30.5 s after the second
+    expect(retryFor("Northwind Insurance")).toBeTruthy();
+  });
+
   it("I4: Retry shows up at 30 s even without a new poll answer to re-render the row", async () => {
     const applying: Deal = { ...baseDeal, id: "deal_6", status: "applying", decision: lanternThirty };
     mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));

@@ -11,10 +11,10 @@ import type { Deal, Me } from "../../../../lib/types";
 import { requestText } from "../../_pulse/model";
 import {
   MIN_REASON,
+  STUCK_APPLYING_MS,
   canApprove,
   canRequestOverride,
   canRetry,
-  STUCK_APPLYING_MS,
   canRetryStatus,
   reasonProgress,
   shortError,
@@ -164,14 +164,15 @@ function useApplyingSince(deals: Deal[]): ReadonlyMap<string, number> {
     });
   }, [applyingIds]);
 
-  const [, setTick] = useState(0);
+  // One timer for the next deal to turn stuck; each tick re-arms it for the one after.
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     const now = Date.now();
     const waits = [...since.values()].map((t) => t + STUCK_APPLYING_MS - now).filter((ms) => ms >= 0);
     if (!waits.length) return;
     const timer = setTimeout(() => setTick((n) => n + 1), Math.min(...waits) + 1);
     return () => clearTimeout(timer);
-  }, [since]);
+  }, [since, tick]);
   return since;
 }
 
