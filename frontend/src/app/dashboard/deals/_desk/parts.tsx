@@ -71,7 +71,12 @@ export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(fun
           </h2>
           <p>Finance admins approve overrides. Nobody can approve their own request.</p>
         </div>
-        {list.length ? <span className="pill neutral">{list.length} waiting</span> : null}
+        {list.length ? (
+          <span className="pill neutral">
+            <Icon name="clock" />
+            {list.length} waiting
+          </span>
+        ) : null}
       </div>
       {body}
     </section>

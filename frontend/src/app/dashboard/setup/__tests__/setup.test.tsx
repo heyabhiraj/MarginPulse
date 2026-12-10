@@ -185,8 +185,8 @@ describe("Setup (S6)", () => {
     mockApi(setupRoutes());
     renderSetup();
 
-    expect(await screen.findByText("first 10,000 min @ $0.12 · next 40,000 @ $0.10 · after @ $0.09")).toBeTruthy();
-    expect(screen.getByText("first 10,000 min @ $0.18 · next 40,000 @ $0.16 · after @ $0.14")).toBeTruthy();
+    expect(await screen.findByText("first 10,000 min @ $0.120 · next 40,000 min @ $0.100 · after that @ $0.090")).toBeTruthy();
+    expect(screen.getByText("first 10,000 min @ $0.180 · next 40,000 min @ $0.160 · after that @ $0.140")).toBeTruthy();
     expect(screen.getAllByText("+ $500/month platform fee")).toHaveLength(2);
   });
 

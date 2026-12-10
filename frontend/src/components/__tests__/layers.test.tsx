@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { useRef, useState } from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { useEffect, useRef, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { Dialog, Drawer } from "../Drawer";
+import { ToastProvider, useToast } from "../Toast";
 
 /** A drawer whose body opens a dialog — the S4 "Release without changes" layout (ruling R-45). */
 function Stacked() {
@@ -97,5 +100,52 @@ describe("stacked modal layers (R-45)", () => {
     screen.getByRole("button", { name: "Open drawer" }).focus();
     tab();
     expect(document.activeElement).toBe(close);
+  });
+});
+
+describe("toasts beside an open drawer (M9)", () => {
+  /** The app's stylesheet, minus its @imports (web fonts, Tailwind), so jsdom can cascade it. */
+  function loadGlobals() {
+    const css = readFileSync(resolve(__dirname, "../../app/globals.css"), "utf8").replace(/^@import[^;]*;$/gm, "");
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.appendChild(style);
+    return () => style.remove();
+  }
+
+  function CorrectionToast({ drawer }: { drawer: boolean }) {
+    const toast = useToast();
+    useEffect(() => {
+      toast.show({ title: "Correction applied" });
+    }, [toast]);
+    return (
+      <Drawer open={drawer} onClose={() => undefined} title="Invoice" footer={<button type="button">Apply</button>}>
+        <p>body</p>
+      </Drawer>
+    );
+  }
+
+  it("moves toasts left of the 480px drawer so they never cover its footer actions", () => {
+    const unload = loadGlobals();
+    try {
+      const { rerender } = render(
+        <ToastProvider>
+          <CorrectionToast drawer={false} />
+        </ToastProvider>,
+      );
+      const toasts = document.querySelector(".toasts") as HTMLElement;
+      expect(toasts.textContent).toContain("Correction applied");
+      expect(getComputedStyle(toasts).right).toBe("24px");
+
+      rerender(
+        <ToastProvider>
+          <CorrectionToast drawer />
+        </ToastProvider>,
+      );
+      expect(screen.getByRole("dialog", { name: "Invoice" })).toBeTruthy();
+      expect(getComputedStyle(toasts).right).toBe("504px");
+    } finally {
+      unload();
+    }
   });
 });

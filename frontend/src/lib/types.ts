@@ -1,14 +1,14 @@
 /**
  * Response shapes for the MarginPulse API (`/api/v1`).
  *
- * Typed from backend/app/routers/{calls,margin,deals,invoices,audit}.py and the legacy auth routes in
- * backend/app/main.py. Setup and demo shapes come from the product spec §9 and the Task 13/14 interfaces
- * (those routers are not built yet).
+ * Typed from backend/app/routers/{calls,margin,deals,invoices,audit,setup,demo}.py and the auth routes in
+ * backend/app/main.py.
  *
  * Units (product spec §5): money in integer **cents**, costs in integer **micros** (1 USD = 1,000,000),
  * margins and floors in **basis points** (2500 = 25%).
  * Times (ruling R-15): `period_start`, `period_end`, `effective_at`, `notice_due_at` are unix seconds;
- * `created_at`, `started_at`, `first_seen_at`, `updated_at` are ISO-8601 strings.
+ * `created_at`, `started_at`, `first_seen_at`, `updated_at` are ISO-8601 strings in UTC — some arrive without an
+ * offset (SQLite's naive datetimes), and `toDate` in lib/format.ts reads those as UTC too.
  */
 
 export type UnixSeconds = number;
@@ -18,7 +18,10 @@ export type IsoDateTime = string;
 
 export type Role = "finance_admin" | "deal_desk";
 
-/** `GET /auth/me`. `role` is only present once the backend exposes it; the shell hides the role chip otherwise. */
+/**
+ * `GET /auth/me`. The backend sends `role`; it stays optional so a missing one fails safe (R-41): no finance-admin
+ * actions, and the shell hides the role chip.
+ */
 export type Me = { email: string; customer_id: string; role?: Role | null };
 export type LoginResponse = { user: Me };
 

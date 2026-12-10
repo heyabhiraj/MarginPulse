@@ -535,6 +535,10 @@ textarea.input{height:auto;min-height:96px;padding:12px 14px;resize:vertical;lin
 }
 @media (max-width:639px){ .drawer-foot .btn{flex:1 1 100%} }
 @media (max-width:420px){ .chip-mode .mode-text{display:none} }
+/* An open drawer's footer holds its actions (Apply correction, Release, Recheck): toasts sit left of the 480px
+   drawer instead of over it (after the demo-open rule above, so this wins); a full-screen drawer gets them on top. */
+:root:has(.drawer) .toasts{right:calc(480px + 24px);width:min(420px,calc(100vw - 480px - 48px))}
+@media (max-width:767px){ :root:has(.drawer) .toasts{right:16px;left:16px;width:auto;top:16px;bottom:auto} }
 
 /* ---------- presenting mode (UX spec §11): ?present=1 or the P key toggle <html data-present> ---------- */
 html[data-present]{font-size:18px;--fs-12:13px;--fs-14:16px;--fs-16:18px;--fs-20:22px;--fs-24:28px;--fs-32:40px;--fs-40:52px}

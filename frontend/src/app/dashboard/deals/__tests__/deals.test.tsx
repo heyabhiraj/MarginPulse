@@ -350,10 +350,10 @@ describe("Deal Desk (S3)", () => {
     await renderPage("?customer=ec_bluefin&kind=reprice");
 
     const premium = screen.getByRole("radio", { name: /Premium/ });
-    expect(premium.textContent).toContain("first 10,000 min @ $0.18 · next 40,000 @ $0.16 · after @ $0.14");
+    expect(premium.textContent).toContain("first 10,000 min @ $0.180 · next 40,000 min @ $0.160 · after that @ $0.140");
     expect(premium.textContent).toContain("+ $500/month platform fee");
     const standard = screen.getByRole("radio", { name: /Standard/ });
-    expect(standard.textContent).toContain("first 10,000 min @ $0.12 · next 40,000 @ $0.10 · after @ $0.09");
+    expect(standard.textContent).toContain("first 10,000 min @ $0.120 · next 40,000 min @ $0.100 · after that @ $0.090");
     expect(standard.textContent).toContain("Current");
   });
 
@@ -375,7 +375,7 @@ describe("Deal Desk (S3)", () => {
     const names = screen.getAllByRole("radio", { name: /Standard|Premium|Enterprise/ }).map((r) => r.querySelector(".po-name")?.textContent);
     expect(names).toEqual(["Standard", "Enterprise"]);
     expect(screen.getByRole("radio", { name: /Enterprise/ }).textContent).toContain(
-      "first 100,000 min @ $0.11 · after @ $0.08",
+      "first 100,000 min @ $0.110 · after that @ $0.080",
     );
     expect(screen.getByRole("radio", { name: /Enterprise/ }).textContent).toContain("+ $2,500/month platform fee");
     await advance(300);
@@ -500,6 +500,16 @@ describe("Deal Desk (S3)", () => {
     expect(within(history).getByText("AI agent")).toBeTruthy();
     const pending = screen.getByRole("region", { name: "Pending approvals" });
     expect(within(pending).getByText("AI agent")).toBeTruthy();
+  });
+
+  it("M10: the pending count pill pairs its label with an icon", async () => {
+    mockApi(routes({ [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } } }));
+    await renderPage();
+
+    const pending = screen.getByRole("region", { name: "Pending approvals" });
+    const pill = within(pending).getByText("1 waiting").closest(".pill") as HTMLElement;
+    expect(pill.textContent).toBe("1 waiting");
+    expect(pill.querySelector("svg.ic")).toBeTruthy();
   });
 
   it("a failed deal shows a short error line and Retry calls /deals/{id}/retry", async () => {

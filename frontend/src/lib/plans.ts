@@ -2,19 +2,22 @@
  * Plain-language pricing for a plan from `GET /plans` (ruling R-48). Tiers are graduated and `up_to` is the
  * cumulative minute count where a tier ends, so the second tier of 10,000 / 50,000 / ∞ covers the next 40,000.
  */
-import { int, usd } from "./format";
+import { int, usd, usdPerMin } from "./format";
 import type { Plan, PlanTier } from "./types";
 
-/** `"first 10,000 min @ $0.12 · next 40,000 @ $0.10 · after @ $0.09"`. */
+/** Cents per minute → micros per minute, for the 3-decimal per-minute price (UX spec §7, as in MathCard). */
+const CENT_MICROS = 10_000;
+
+/** `"first 10,000 min @ $0.120 · next 40,000 min @ $0.100 · after that @ $0.090"`. */
 export function tierLine(tiers: PlanTier[]): string {
   let previous = 0;
   return tiers
     .map((tier, index) => {
-      const price = usd(tier.unit_amount_cents);
+      const price = usdPerMin(tier.unit_amount_cents * CENT_MICROS);
       let part: string;
-      if (tier.up_to == null) part = index === 0 ? `every min @ ${price}` : `after @ ${price}`;
+      if (tier.up_to == null) part = index === 0 ? `every min @ ${price}` : `after that @ ${price}`;
       else if (index === 0) part = `first ${int(tier.up_to)} min @ ${price}`;
-      else part = `next ${int(tier.up_to - previous)} @ ${price}`;
+      else part = `next ${int(tier.up_to - previous)} min @ ${price}`;
       if (tier.up_to != null) previous = tier.up_to;
       return part;
     })

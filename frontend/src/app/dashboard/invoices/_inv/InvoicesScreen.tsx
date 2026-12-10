@@ -3,13 +3,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
-import { LiveIndicator, useShellUser } from "../../../../components/AppShell";
+import { LiveIndicator } from "../../../../components/AppShell";
 import { EmptyState } from "../../../../components/EmptyState";
 import { Icon } from "../../../../components/Icon";
 import { StatusPill, statusLabel } from "../../../../components/StatusPill";
-import { listInvoices, me } from "../../../../lib/api";
+import { listInvoices } from "../../../../lib/api";
 import { int, pct, signedInt, usd } from "../../../../lib/format";
-import type { Invoice, Me } from "../../../../lib/types";
+import type { Invoice } from "../../../../lib/types";
+import { useCurrentUser } from "../../../../lib/useCurrentUser";
 import { usePoll } from "../../../../lib/usePoll";
 import { InvoiceDrawer, InvoiceStatus } from "./InvoiceDrawer";
 import { STATUS_HELP, customerOf, holdBanner, minuteGap, periodOf, shortId, statusChanges } from "./model";
@@ -17,25 +18,6 @@ import "./invoices.css";
 
 /** UX spec S4: the list polls every 5 s so a held invoice turning Paid shows up without a reload. */
 const POLL_MS = 5000;
-
-/** The signed-in user: the shell's identity, or `/auth/me` when the page renders on its own. */
-function useCurrentUser(): Me | null {
-  const shellUser = useShellUser();
-  const [own, setOwn] = useState<Me | null>(null);
-  useEffect(() => {
-    if (shellUser) return;
-    let live = true;
-    me()
-      .then((user) => {
-        if (live) setOwn(user);
-      })
-      .catch(() => undefined); // gating fails safe: no user → not a finance admin → actions disabled
-    return () => {
-      live = false;
-    };
-  }, [shellUser]);
-  return shellUser ?? own;
-}
 
 const newer = (a: Invoice, b: Invoice) => Date.parse(a.updated_at) > Date.parse(b.updated_at);
 

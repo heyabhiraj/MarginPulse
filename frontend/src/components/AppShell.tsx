@@ -18,7 +18,7 @@ import {
 import { DemoConsole } from "./DemoConsole";
 import { Icon, type IconName } from "./Icon";
 import { Brand } from "./Logomark";
-import { ToastProvider } from "./Toast";
+import { ToastProvider, useToast } from "./Toast";
 import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
 import { ago, periodLabel } from "../lib/format";
 import { usePresentingShortcut } from "../lib/present";
@@ -110,6 +110,29 @@ export function LiveIndicator({ updatedAt, error, className }: { updatedAt?: num
       <span className="live-text">{text}</span>
     </span>
   );
+}
+
+// --- Checkout return ---------------------------------------------------------------------------------------
+
+/**
+ * Stripe Checkout sends the buyer back to `/dashboard?checkout=success` or `/dashboard/setup?checkout=cancelled`
+ * (backend routers/setup.py). Say what happened once, then drop the param so a reload doesn't say it again.
+ */
+function CheckoutReturn() {
+  const toast = useToast();
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const outcome = url.searchParams.get("checkout");
+    if (outcome !== "success" && outcome !== "cancelled") return;
+    if (outcome === "success") {
+      toast.show({ title: "Customer onboarded", body: "They'll appear on Margin Pulse once Stripe confirms." });
+    } else {
+      toast.show({ kind: "info", title: "Checkout cancelled", body: "No customer was added." });
+    }
+    url.searchParams.delete("checkout");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [toast]);
+  return null;
 }
 
 // --- shell -----------------------------------------------------------------------------------------------
@@ -295,6 +318,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   return (
     <ShellContext.Provider value={shellValue}>
       <ToastProvider>
+        <CheckoutReturn />
         <a className="skip" href="#main">
           Skip to content
         </a>
@@ -429,7 +453,8 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                     <span className="mode-text">{mode === "shadow" ? "Shadow" : "Enforcing"}</span>
                   </Link>
                 ) : null}
-                <LiveIndicator updatedAt={margin.updatedAt} error={margin.error} />
+                {/* Margin Pulse (S1) shows its own, for the page's 3 s poll: one indicator per page, never two that disagree. */}
+                {pathname === "/dashboard" ? null : <LiveIndicator updatedAt={margin.updatedAt} error={margin.error} />}
                 {role ? (
                   <span className="chip chip-role">
                     <Icon name="user" />

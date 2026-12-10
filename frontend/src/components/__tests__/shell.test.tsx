@@ -79,6 +79,51 @@ describe("AppShell", () => {
     expect(await screen.findByRole("button", { name: "Demo console" })).toBeTruthy();
   });
 
+  it("M5: leaves the live indicator to Margin Pulse's own hero there, and shows it on other pages", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    nav.pathname = "/dashboard";
+    const { unmount } = render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    await screen.findByText("Enforcing");
+    expect(document.querySelector(".topbar .live")).toBeNull();
+    unmount();
+
+    nav.pathname = "/dashboard/invoices";
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    await screen.findByText("Enforcing");
+    expect(document.querySelector(".topbar .live")).toBeTruthy();
+  });
+
+  it("M6: back from Stripe Checkout, says the customer is onboarded and drops ?checkout from the URL", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    nav.pathname = "/dashboard";
+    window.history.replaceState(null, "", "/dashboard?checkout=success&x=1#top");
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(toasts.textContent).toContain("Customer onboarded"));
+    expect(toasts.textContent).toContain("They'll appear on Margin Pulse once Stripe confirms.");
+    expect(`${window.location.pathname}${window.location.search}${window.location.hash}`).toBe("/dashboard?x=1#top");
+  });
+
+  it("M6: a cancelled Checkout says so once and drops the param", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    nav.pathname = "/dashboard/setup";
+    window.history.replaceState(null, "", "/dashboard/setup?checkout=cancelled");
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(toasts.textContent).toContain("Checkout cancelled"));
+    expect(toasts.querySelectorAll(".toast")).toHaveLength(1);
+    expect(`${window.location.pathname}${window.location.search}`).toBe("/dashboard/setup");
+  });
+
+  it("M6: shows no Checkout toast without the param", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    await screen.findByText("Enforcing");
+    expect(document.querySelector(".toasts")!.textContent).toBe("");
+  });
+
   it("shows a role chip only when the identity carries a role", async () => {
     mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
     const { unmount } = render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);

@@ -141,7 +141,9 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
       toast.show({
         kind: "info",
         title: "Invoice released",
-        body: `${who} is charged${total ? ` ${total}` : ""} as Stripe drafted it.`,
+        body: isChargedOutside(inv)
+          ? `Stripe had already charged ${who}; your reason is on the audit trail.`
+          : `${who} is charged${total ? ` ${total}` : ""} as Stripe drafted it.`,
       });
     } catch (e) {
       setReleaseError(toApiError(e).message);
@@ -360,6 +362,8 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
   const n = reason.trim().length;
   const ok = n >= MIN_REASON;
   const total = inv.invoice_total_cents != null ? usd(inv.invoice_total_cents) : null;
+  // Stripe already charged it (R-21): releasing charges nothing, it records the reason and marks the invoice paid.
+  const charged = isChargedOutside(inv);
 
   const submit = () => {
     if (!ok) {
@@ -396,17 +400,21 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
             onClick={submit}
           >
             {busy ? <Icon name="spinner" spin /> : null}
-            {total ? `Release and charge ${total}` : "Release and charge"}
+            {charged ? "Release and mark paid" : total ? `Release and charge ${total}` : "Release and charge"}
           </button>
         </>
       }
     >
       <div className="strip warn">
         <Icon name="alert" />
-        <p>
-          Charges {total ? <strong className="num">{total}</strong> : "the invoice"} as Stripe drafted it, without matching
-          your call ledger.
-        </p>
+        {charged ? (
+          <p>Stripe already charged this invoice; releasing records your reason and marks it paid.</p>
+        ) : (
+          <p>
+            Charges {total ? <strong className="num">{total}</strong> : "the invoice"} as Stripe drafted it, without
+            matching your call ledger.
+          </p>
+        )}
       </div>
       <div className="field release-field">
         <label htmlFor={`${ids}-reason`}>

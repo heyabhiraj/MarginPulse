@@ -532,6 +532,43 @@ describe("Invoices (S4)", () => {
     }
   });
 
+  it("M7: releasing an invoice Stripe already charged says so — it records the reason and marks it paid, it charges nothing", async () => {
+    const outside: Invoice = {
+      ...heldBluefin,
+      card_last4: "4242",
+      diff_json: {
+        stripe_quantity: 40140,
+        ledger_quantity: 40120,
+        delta_minutes: 20,
+        delta_cents: 200,
+        reason: "charged outside MarginPulse before verification",
+        stripe_status: "paid",
+      },
+    };
+    const api = mockApi({
+      [INVOICES]: list(outside),
+      [ME]: { body: FINANCE },
+      [RELEASE]: { body: { ...outside, status: "paid" } },
+    });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Release without changes" }));
+    const dialog = screen.getByRole("alertdialog");
+
+    expect(within(dialog).getByText("Stripe already charged this invoice; releasing records your reason and marks it paid.")).toBeTruthy();
+    expect(dialog.textContent).not.toContain("as Stripe drafted it");
+    expect(within(dialog).queryByRole("button", { name: /Release and charge/ })).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText(/Reason for releasing/), { target: { value: "Charged by the card on file" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Release and mark paid" }));
+    await flush();
+
+    expect(callsTo(api, RELEASE).map((c) => c.body)).toEqual([{ reason: "Charged by the card on file" }]);
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    expect(toasts.textContent).toContain("Invoice released");
+    expect(toasts.textContent).toContain("Stripe had already charged Bluefin Health; your reason is on the audit trail.");
+    expect(toasts.textContent).not.toContain("as Stripe drafted it");
+  });
+
   it("R-52: Escape, Cancel and the backdrop do nothing while a release is in flight; the reason survives", async () => {
     const pending = deferred();
     const api = mockApi({

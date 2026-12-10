@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import "./deals.css";
-import { ROLE_LABELS, useShellUser } from "../../../../components/AppShell";
+import { ROLE_LABELS } from "../../../../components/AppShell";
 import { EmptyState } from "../../../../components/EmptyState";
 import { Icon } from "../../../../components/Icon";
 import { MathCard } from "../../../../components/MathCard";
@@ -17,7 +17,6 @@ import {
   getMarginCustomers,
   getPlans,
   listDeals,
-  me,
   requestOverride,
   retryDeal,
   submitDeal,
@@ -37,6 +36,7 @@ import type {
   Me,
   Plan,
 } from "../../../../lib/types";
+import { useCurrentUser } from "../../../../lib/useCurrentUser";
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { planName } from "../../_pulse/model";
 import {
@@ -64,25 +64,6 @@ const MARGIN_POLL_MS = 5000;
 const PLANS_POLL_MS = 60_000;
 
 // --- hooks ------------------------------------------------------------------------------------------------
-
-/** The signed-in user: the shell's identity, or `/auth/me` when the page is rendered on its own. */
-function useCurrentUser(): Me | null {
-  const shellUser = useShellUser();
-  const [own, setOwn] = useState<Me | null>(null);
-  useEffect(() => {
-    if (shellUser) return;
-    let live = true;
-    me()
-      .then((user) => {
-        if (live) setOwn(user);
-      })
-      .catch(() => undefined); // gating fails safe: no user → deal desk → approve disabled
-    return () => {
-      live = false;
-    };
-  }, [shellUser]);
-  return shellUser ?? own;
-}
 
 /** `value` once it has stopped changing for `ms`. */
 function useSettled<T>(value: T, ms: number): T {
