@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard/invoices" }));
+const nav = vi.hoisted(() => ({ pathname: "/dashboard/invoices" }));
+vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
 
 import { useState } from "react";
 
@@ -35,6 +36,7 @@ const invoices = { items: [], held_count: 1 };
 const user = { email: "finance@aurva.example", customer_id: "aurva" };
 
 beforeEach(() => {
+  nav.pathname = "/dashboard/invoices";
   window.history.replaceState(null, "", "/dashboard/invoices");
 });
 
@@ -236,5 +238,88 @@ describe("off-canvas nav below 1024px (R-43)", () => {
     await u.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Details" })).toBeNull();
     expect(menu.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("demo console steps aside below 1280px (I2)", () => {
+  afterEach(() => {
+    delete (window as { matchMedia?: unknown }).matchMedia;
+  });
+
+  const admin = { ...user, role: "finance_admin" as const };
+  const demo = () => document.getElementById("demo")!;
+  const DONE = { running: false, calls_done: 31_600, calls_total: 31_600, error: null };
+  const syncRow = (name: string, ref: string, minutes: number) => ({
+    external_ref: ref,
+    name,
+    ledger_minutes: minutes,
+    stripe_minutes: minutes,
+    pending_minutes: 0,
+    injected_minutes: 0,
+    ok: true,
+  });
+  const routes = {
+    "/api/v1/margin/customers": { body: margin },
+    "/api/v1/invoices": { body: invoices },
+    "/api/v1/demo/progress": { body: DONE },
+    "/api/v1/demo/stripe-sync": { body: { customers: [syncRow("Bluefin Health", "cc_bluefin", 40_120)] } },
+    "/api/v1/demo/advance-clock": { body: { advanced_to: 1799582400 } },
+  };
+  const shell = () => (
+    <AppShell user={admin} onSignOut={() => undefined}>
+      <p>content</p>
+    </AppShell>
+  );
+
+  async function openConsole() {
+    const button = await screen.findByRole("button", { name: "Demo console" });
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(demo().hasAttribute("inert")).toBe(false);
+    return button;
+  }
+
+  it("closes the console when the route changes at the presenting viewport (1024px), where it covers the page", async () => {
+    mockViewport(1024);
+    mockApi(routes);
+    const { rerender } = render(shell());
+    const button = await openConsole();
+
+    nav.pathname = "/dashboard/deals";
+    rerender(shell());
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(demo().hasAttribute("inert")).toBe(true);
+    expect(document.querySelector(".shell")!.classList.contains("demo-open")).toBe(false);
+  });
+
+  it("keeps the console open across routes at 1280px and wider, where the page makes room for it", async () => {
+    mockViewport(1280);
+    mockApi(routes);
+    const { rerender } = render(shell());
+    const button = await openConsole();
+
+    nav.pathname = "/dashboard/deals";
+    rerender(shell());
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(demo().hasAttribute("inert")).toBe(false);
+  });
+
+  it("closes the console from Open Invoices, even when Invoices is already the page", async () => {
+    mockViewport(1440);
+    mockApi(routes);
+    render(shell());
+    const button = await openConsole();
+
+    fireEvent.click(within(demo()).getByRole("button", { name: /Check Stripe has every minute/ }));
+    const advance = within(demo()).getByRole("button", { name: /Advance clock to period end/ });
+    await waitFor(() => expect(advance.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(advance);
+    const open = await within(demo()).findByRole("link", { name: "Open Invoices" });
+    open.focus();
+    fireEvent.click(open);
+
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(demo().hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(button);
   });
 });

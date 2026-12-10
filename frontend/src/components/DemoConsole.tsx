@@ -172,8 +172,9 @@ function RowStatus({ row }: { row: DemoStripeSyncRow }) {
  * S7 — Demo console (dev builds, finance admins): drives the live demo in order. 1 stream a month of calls →
  * 2 check Stripe has every minute → 3 inject 20 duplicate minutes on Bluefin → 4 advance the Stripe test clock
  * (only once every customer matches) → 5 onboard a new customer through Checkout. Every number comes from the API.
+ * `onClose` hides the panel (AppShell): "Open Invoices" calls it so the console never covers the invoice it points to.
  */
-export function DemoConsole() {
+export function DemoConsole({ onClose }: { onClose?(): void } = {}) {
   const toast = useToast();
   const ids = useId();
   const present = usePresenting();
@@ -526,7 +527,9 @@ export function DemoConsole() {
           {advancedTo != null ? (
             <p className="dres">
               {`Clock at ${dayYear(advancedTo)} · `}
-              <Link href="/dashboard/invoices">Open Invoices</Link>
+              <Link href="/dashboard/invoices" onClick={() => onClose?.()}>
+                Open Invoices
+              </Link>
             </p>
           ) : null}
           {advanceError ? <ErrorLine>{advanceError}</ErrorLine> : null}

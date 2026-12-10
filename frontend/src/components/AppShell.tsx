@@ -128,6 +128,11 @@ const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),[tabinde
 
 /** Below this width the sidebar is an off-canvas overlay (UX spec §9; matches the 1023px media query in globals.css). */
 const NARROW_QUERY = "(max-width: 1023px)";
+/** Below this width the 380px demo console overlays the page instead of pushing it aside (the 1280px rule in globals.css). */
+const DEMO_OVERLAY_QUERY = "(max-width: 1279px)";
+
+const matchesNow = (query: string) =>
+  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
 
 function subscribeNarrow(onChange: () => void): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => undefined;
@@ -139,8 +144,7 @@ function subscribeNarrow(onChange: () => void): () => void {
   mql.addListener?.(onChange); // Safari < 14
   return () => mql.removeListener?.(onChange);
 }
-const narrowNow = () =>
-  typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+const narrowNow = () => matchesNow(NARROW_QUERY);
 
 /** True while the viewport is below 1024px, i.e. the sidebar is off-canvas. */
 function useNarrowViewport(): boolean {
@@ -162,6 +166,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   const profileRef = useRef<HTMLDivElement>(null);
   const profileBtnRef = useRef<HTMLButtonElement>(null);
   const demoBtnRef = useRef<HTMLButtonElement>(null);
+  const demoRef = useRef<HTMLElement>(null);
 
   const margin = usePoll(getMarginCustomers, SHELL_POLL_MS);
   const invoices = usePoll(listInvoices, SHELL_POLL_MS);
@@ -188,11 +193,19 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
     if (margin.error?.status === 401 || invoices.error?.status === 401) onSessionExpired?.();
   }, [margin.error, invoices.error, onSessionExpired]);
 
-  // Close the off-canvas nav and the profile menu on navigation; keep the tab title in sync.
+  // Hide the demo console; focus goes back to the Demo button if it was inside the panel (now inert).
+  const closeDemo = useCallback(() => {
+    setDemoOpen(false);
+    if (demoRef.current?.contains(document.activeElement)) demoBtnRef.current?.focus();
+  }, []);
+
+  // Close the off-canvas nav and the profile menu on navigation; keep the tab title in sync. Below 1280px the demo
+  // console covers the page, so it steps aside too: the presenter navigated to show that page.
   useEffect(() => {
     setNavOpen(false);
     setMenuOpen(false);
-  }, [pathname]);
+    if (matchesNow(DEMO_OVERLAY_QUERY)) closeDemo();
+  }, [pathname, closeDemo]);
   useEffect(() => {
     document.title = `${crumb ?? current.label} · MarginPulse`;
   }, [crumb, current.label]);
@@ -446,7 +459,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
           </div>
 
           {showDemo ? (
-            <aside className="demo" id="demo" aria-labelledby="demo-title" inert={!demoOpen || navModal}>
+            <aside className="demo" id="demo" aria-labelledby="demo-title" ref={demoRef} inert={!demoOpen || navModal}>
               <div className="demo-head">
                 <div>
                   <h2 id="demo-title">Demo console</h2>
@@ -464,7 +477,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                   <Icon name="x" />
                 </button>
               </div>
-              <div className="demo-body">{demoConsole ?? <DemoConsole />}</div>
+              <div className="demo-body">{demoConsole ?? <DemoConsole onClose={closeDemo} />}</div>
             </aside>
           ) : null}
         </div>
