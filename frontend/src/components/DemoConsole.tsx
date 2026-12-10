@@ -30,6 +30,8 @@ const BLUEFIN_REF = "cc_bluefin";
 const NEW_CUSTOMER = { name: "Harbor Telecare", country: "GB", externalRef: "cc_harbor" };
 
 const ADVANCE_HINT = "Disabled until step 2 shows a ✓ for every customer.";
+/** After a new injection the earlier check is void: Stripe's totals only match again once it counts the duplicate. */
+const RECHECK_HINT = "Check Stripe again first: it can take up to a minute to count the duplicate minutes.";
 
 type Action = "stream" | "check" | "inject" | "advance";
 /** Step 3's outcome: sent by this console just now, or found already in Stripe's window (e.g. after a reload). */
@@ -319,6 +321,9 @@ export function DemoConsole() {
       }
       const result = await demoInjectDuplicate(target.end_customer_id, INJECT_MINUTES);
       setInjection({ name: target.name, minutes: result.minutes, earlier: false });
+      // The last check predates the duplicate: Advance needs a fresh one (ok again once Stripe == ledger + injected).
+      setRows(null);
+      setCheckError(null);
       toast.show({
         kind: "info",
         title: `Injected ${int(result.minutes)} duplicate minutes`,
@@ -515,7 +520,9 @@ export function DemoConsole() {
             />
           }
         >
-          {advancedTo == null && !allClear ? <Reason id={advanceReasonId}>{ADVANCE_HINT}</Reason> : null}
+          {advancedTo == null && !allClear ? (
+            <Reason id={advanceReasonId}>{injection && !injection.earlier ? RECHECK_HINT : ADVANCE_HINT}</Reason>
+          ) : null}
           {advancedTo != null ? (
             <p className="dres">
               {`Clock at ${dayYear(advancedTo)} · `}

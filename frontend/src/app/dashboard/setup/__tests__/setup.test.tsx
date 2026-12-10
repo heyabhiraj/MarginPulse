@@ -593,10 +593,82 @@ describe("Demo console (S7)", () => {
     expect(within(table).getAllByRole("row")[1].textContent).toContain("Waiting");
     expect(within(table).getAllByRole("row")[1].textContent).not.toContain("injected");
     expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByText(ADVANCE_HINT)).toBeTruthy();
+    expect(screen.getByText("Check Stripe again first: it can take up to a minute to count the duplicate minutes.")).toBeTruthy();
     fireEvent.click(button(ADVANCE_BTN));
     await flush();
     expect(callsTo(api, ADVANCE)).toHaveLength(0);
+  });
+
+  it("C1: a new injection needs a fresh Check before Advance — the earlier all-✓ no longer counts", async () => {
+    const injectedRow = (stripe: number) => row("Bluefin Health", "cc_bluefin", 40_120, stripe, 0, 20);
+    const api = mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+      [STRIPE_SYNC]: sequence([
+        { customers: [BLUEFIN_OK, LANTERN_OK, NORTHWIND_OK] }, // step 2: all ✓
+        { customers: [BLUEFIN_OK, LANTERN_OK, NORTHWIND_OK] }, // step 3 asks first: nothing injected yet
+        { customers: [injectedRow(40_120), LANTERN_OK, NORTHWIND_OK] }, // Stripe hasn't counted the duplicate yet
+        { customers: [injectedRow(40_140), LANTERN_OK, NORTHWIND_OK] }, // now it has
+      ]),
+      [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
+      [ADVANCE]: { body: { advanced_to: JAN_10_2027 } },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(CHECK));
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+
+    fireEvent.click(button(INJECT_BTN));
+    await screen.findByText(/Sent 20 duplicate minutes/);
+    // The pre-injection check no longer applies: no table, no ✓ on step 2, Advance waits for a new check.
+    expect(screen.queryByRole("table", { name: "Stripe meter totals vs call ledger" })).toBeNull();
+    expect(screen.queryByText("Stripe has every minute. You can advance the clock.")).toBeNull();
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+    const hint = "Check Stripe again first: it can take up to a minute to count the duplicate minutes.";
+    expect(screen.getByText(hint)).toBeTruthy();
+    expect(button(ADVANCE_BTN).getAttribute("aria-describedby")).toBe(screen.getByText(hint).id);
+    fireEvent.click(button(ADVANCE_BTN));
+    await flush();
+    expect(callsTo(api, ADVANCE)).toHaveLength(0);
+
+    // Stripe hasn't caught up: still disabled.
+    fireEvent.click(button(CHECK));
+    const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    expect(within(table).getAllByRole("row")[1].textContent).toContain("Waiting");
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(hint)).toBeTruthy();
+
+    // Stripe == ledger + 20 injected: the backend says ok, Advance opens.
+    fireEvent.click(button(CHECK));
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+    expect(screen.getByText("Stripe has every ledger minute, plus the injected duplicates. You can advance the clock.")).toBeTruthy();
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.click(button(ADVANCE_BTN));
+    expect(await screen.findByText(/Clock at Jan 10, 2027/)).toBeTruthy();
+    expect(callsTo(api, ADVANCE)).toHaveLength(1);
+  });
+
+  it("C1: a failed check before the injection doesn't linger after it", async () => {
+    // The first check fails; the injection's own sync call succeeds.
+    let syncs = 0;
+    mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+      [STRIPE_SYNC]: () =>
+        syncs++ === 0
+          ? { status: 502, body: { error: { code: "stripe_error", message: "Stripe is unreachable" } } }
+          : { body: { customers: [BLUEFIN_OK, LANTERN_OK, NORTHWIND_OK] } },
+      [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
+    });
+    renderConsole();
+    await flush();
+    fireEvent.click(button(CHECK));
+    expect(await screen.findByText("Stripe is unreachable")).toBeTruthy();
+
+    fireEvent.click(button(INJECT_BTN));
+    await screen.findByText(/Sent 20 duplicate minutes/);
+    expect(screen.queryByText("Stripe is unreachable")).toBeNull();
   });
 
   it("R-53: injected minutes Stripe hasn't counted yet keep the row waiting, and say what Stripe should show", async () => {
