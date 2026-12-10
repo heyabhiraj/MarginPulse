@@ -79,4 +79,23 @@ describe("stacked modal layers (R-45)", () => {
     tab(true);
     expect(document.activeElement).toBe(confirm);
   });
+
+  it("wraps Tab inside a drawer on its own: last control → close button, Shift+Tab from the close button → last (R-49)", () => {
+    render(<Stacked />);
+    fireEvent.click(screen.getByRole("button", { name: "Open drawer" }));
+    const drawer = screen.getByRole("dialog", { name: "Invoice" });
+    const close = within(drawer).getByRole("button", { name: "Close" });
+    const last = within(drawer).getByRole("button", { name: "Release without changes" });
+    expect(document.activeElement).toBe(close);
+
+    last.focus();
+    tab();
+    expect(document.activeElement).toBe(close);
+    tab(true);
+    expect(document.activeElement).toBe(last);
+    // Focus that escaped the drawer is pulled back to its first control.
+    screen.getByRole("button", { name: "Open drawer" }).focus();
+    tab();
+    expect(document.activeElement).toBe(close);
+  });
 });

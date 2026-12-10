@@ -83,7 +83,8 @@ const DEC_27_2026 = 1798372800;
 // --- API stub keyed by "METHOD /path" ---------------------------------------------------------------------
 
 type Reply = { status?: number; body: unknown };
-type Route = Reply | ((body: unknown) => Reply);
+/** A function route may answer later (a Promise), to hold a request in flight. */
+type Route = Reply | ((body: unknown) => Reply | Promise<Reply>);
 
 const LIST = "GET /api/v1/margin/customers";
 const DEALS = "GET /api/v1/deals";
@@ -119,13 +120,31 @@ function mockApi(routes: Record<string, Route>) {
     const path = String(input).replace(/\?.*$/, "");
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const entry = routes[`${method} ${path}`];
-    const reply = typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } };
+    const reply = await (typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } });
     const status = reply.status ?? 200;
     return { ok: status < 400, status, headers: new Headers(), json: async () => reply.body };
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
+
+/** A reply the test resolves when it chooses. */
+function deferred() {
+  let resolve!: (reply: Reply) => void;
+  const promise = new Promise<Reply>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Answer each call to a route with the next of these replies, in order. */
+function inOrder(replies: (Reply | Promise<Reply>)[]): () => Reply | Promise<Reply> {
+  let i = 0;
+  return () => replies[Math.min(i++, replies.length - 1)];
+}
+
+const toastText = () => document.querySelector(".toasts")?.textContent ?? "";
+const fail = (status: number, message: string): Reply => ({ status, body: { error: { code: "http_error", message } } });
 
 function callsTo(fetchMock: ReturnType<typeof mockApi>, key: string): unknown[] {
   const [method, path] = key.split(" ");
@@ -610,6 +629,210 @@ describe("Deal Desk (S3)", () => {
     expect(screen.getByText("Allowed. Bluefin Health would pay $0.150/min, above your minimum of $0.080/min.")).toBeTruthy();
     expect(screen.getByText(note)).toBeTruthy();
     expect(screen.getByText("default cost (not enough call history)")).toBeTruthy();
+  });
+});
+
+// --- R-49: stale responses, 409/422 recovery, focus trap ---------------------------------------------------
+
+const APPROVE = "POST /api/v1/deals/deal_1/approve";
+const RETRY = "POST /api/v1/deals/deal_8/retry";
+
+const bluefinFive: Decision = {
+  ...bluefinTen,
+  allowed: true,
+  price_micros_per_min: 175_000,
+  margin_bps_after: 2857,
+  explanation: "Allowed. Bluefin Health would pay $0.175/min, above your minimum of $0.167/min.",
+};
+
+const failedDeal: Deal = {
+  ...baseDeal,
+  id: "deal_8",
+  end_customer_id: "ec_lantern",
+  customer: "Lantern Retail",
+  params: { percent_off: 30, duration: "forever" },
+  status: "failed",
+  decision: lanternThirty,
+  last_error: "Request req_abc123: No such subscription: 'sub_123'",
+};
+
+describe("Deal Desk hardening (R-49)", () => {
+  it("keeps the newest verdict when an older evaluation answers last", async () => {
+    const older = deferred();
+    const newer = deferred();
+    const api = mockApi(routes({ [EVALUATE]: inOrder([older.promise, newer.promise]) }));
+    await renderPage("?customer=ec_bluefin");
+
+    typePercent("5");
+    await advance(300);
+    typePercent("10");
+    await advance(300);
+    expect(callsTo(api, EVALUATE)).toEqual([
+      { end_customer_id: "ec_bluefin", kind: "discount", percent_off: 5 },
+      { end_customer_id: "ec_bluefin", kind: "discount", percent_off: 10 },
+    ]);
+
+    // B (10%) answers first, then A (5%) arrives late: A must not replace B.
+    await act(async () => newer.resolve({ body: bluefinTen }));
+    await flush();
+    expect(screen.getByRole("heading", { name: "Blocked by margin floor" })).toBeTruthy();
+    await act(async () => older.resolve({ body: bluefinFive }));
+    await flush();
+
+    expect(screen.getByRole("heading", { name: "Blocked by margin floor" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Allowed" })).toBeNull();
+    expect(screen.getByText(BLOCKED_SENTENCE)).toBeTruthy();
+    expect(screen.getByText("Bluefin Health · 10% off · next invoice only")).toBeTruthy();
+    expect(submitButton().textContent).toBe("Request override");
+    expect(submitButton().getAttribute("aria-disabled")).toBeNull();
+    expect(document.getElementById("deal-announcer")?.textContent).toBe("Verdict for Bluefin Health: Blocked by margin floor.");
+  });
+
+  it.each([
+    [409, "Idempotency-Key was already used with a different request"],
+    [422, "percent_off must be an integer between 1 and 100"],
+  ])("submit refused with %i: the backend's message in a toast, one request per click, and the button recovers", async (status, message) => {
+    const pending = deferred();
+    const applied: Deal = { ...baseDeal, id: "deal_7", customer: "Lantern Retail", status: "applied", decision: lanternThirty };
+    const api = mockApi(routes({ [EVALUATE]: { body: lanternThirty }, [SUBMIT]: inOrder([pending.promise, { body: applied }]) }));
+    await renderPage("?customer=ec_lantern");
+    typePercent("30");
+    await advance(300);
+
+    fireEvent.click(submitButton());
+    fireEvent.click(submitButton());
+    await flush();
+    expect(callsTo(api, SUBMIT)).toHaveLength(1);
+    expect(submitButton().className).toContain("is-loading");
+
+    await act(async () => pending.resolve(fail(status, message)));
+    await flush();
+    expect(toastText()).toContain("Couldn't apply the discount");
+    expect(toastText()).toContain(message);
+    expect(submitButton().className).not.toContain("is-loading");
+    expect(submitButton().getAttribute("aria-disabled")).toBeNull();
+    expect(submitButton().textContent).toBe("Apply discount");
+
+    fireEvent.click(submitButton());
+    await flush();
+    expect(callsTo(api, SUBMIT)).toHaveLength(2);
+    expect(toastText()).toContain("Discount applied");
+  });
+
+  it("approve refused with 422: the message stays in the dialog with the reason, one request per click, and Approve once recovers", async () => {
+    const pending = deferred();
+    const api = mockApi(
+      routes({
+        [ME]: { body: FINANCE_2 },
+        [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } },
+        [APPROVE]: inOrder([pending.promise, fail(422, "Reason must be at least 10 characters")]),
+      }),
+    );
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog", { name: "Approve override for Bluefin Health" });
+    const reason = within(dialog).getByLabelText(/Reason/) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "Two-year renewal signed" } });
+    const confirm = within(dialog).getByRole("button", { name: "Approve once" });
+
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await flush();
+    expect(callsTo(api, APPROVE)).toHaveLength(1);
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+
+    await act(async () => pending.resolve(fail(422, "Reason must be at least 10 characters")));
+    await flush();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("alert").textContent).toBe("Reason must be at least 10 characters");
+    expect(reason.value).toBe("Two-year renewal signed");
+    expect(confirm.className).not.toContain("is-loading");
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+
+    fireEvent.click(confirm);
+    await flush();
+    expect(callsTo(api, APPROVE)).toEqual([{ reason: "Two-year renewal signed" }, { reason: "Two-year renewal signed" }]);
+  });
+
+  it("approve refused with 409 (someone else handled it): the dialog closes, the toast says why, and focus lands on the list", async () => {
+    const pending = deferred();
+    const api = mockApi(
+      routes({
+        [ME]: { body: FINANCE_2 },
+        [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } },
+        [APPROVE]: () => pending.promise,
+      }),
+    );
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Two-year renewal signed" } });
+    const confirm = within(dialog).getByRole("button", { name: "Approve once" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await flush();
+    expect(callsTo(api, APPROVE)).toHaveLength(1);
+
+    await act(async () => pending.resolve(fail(409, "Deal is not awaiting override approval")));
+    await flush();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(toastText()).toContain("Couldn't approve the override");
+    expect(toastText()).toContain("Deal is not awaiting override approval");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Pending approvals" }));
+    // The list's Approve once is usable again (the next poll drops the request if it was handled).
+    expect(screen.getByRole("button", { name: /^Approve once/ }).getAttribute("aria-disabled")).toBeNull();
+    expect(callsTo(api, APPROVE)).toHaveLength(1);
+  });
+
+  it.each([
+    [409, "Only failed or interrupted changes can be retried"],
+    [422, "duration must be 'once' or 'forever'"],
+  ])("Retry refused with %i: the backend's message in a toast, one request per click, and Retry recovers", async (status, message) => {
+    const pending = deferred();
+    const api = mockApi(routes({ [DEALS]: { body: { items: [failedDeal], pending: [] } }, [RETRY]: () => pending.promise }));
+    await renderPage();
+    const history = screen.getByRole("table", { name: "Request history" });
+    const retry = () => within(history).getByRole("button", { name: /^(Retry|Retrying…)/ });
+
+    fireEvent.click(retry());
+    fireEvent.click(retry());
+    await flush();
+    expect(callsTo(api, RETRY)).toHaveLength(1);
+    expect(retry().getAttribute("aria-disabled")).toBe("true");
+    expect(retry().textContent).toContain("Retrying…");
+
+    await act(async () => pending.resolve(fail(status, message)));
+    await flush();
+    expect(toastText()).toContain("Couldn't retry the change");
+    expect(toastText()).toContain(message);
+    expect(retry().getAttribute("aria-disabled")).toBeNull();
+    expect(retry().textContent).toContain("Retry");
+    expect(retry().textContent).not.toContain("Retrying…");
+
+    fireEvent.click(retry());
+    await flush();
+    expect(callsTo(api, RETRY)).toHaveLength(2);
+  });
+
+  it("the approve dialog wraps Tab from its last control to its first, and Shift+Tab from the first to the last", async () => {
+    mockApi(routes({ [ME]: { body: FINANCE_2 }, [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } } }));
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog");
+    const reason = within(dialog).getByLabelText(/Reason/);
+    const approveBtn = within(dialog).getByRole("button", { name: "Approve once" });
+    const tab = (shiftKey = false) => fireEvent.keyDown(document.activeElement as Element, { key: "Tab", shiftKey });
+    expect(document.activeElement).toBe(reason);
+
+    approveBtn.focus();
+    tab();
+    expect(document.activeElement).toBe(reason);
+    tab(true);
+    expect(document.activeElement).toBe(approveBtn);
+    // Focus that escaped the dialog is pulled back in.
+    screen.getByRole("heading", { name: "Pending approvals" }).focus();
+    tab();
+    expect(document.activeElement).toBe(reason);
   });
 });
 
