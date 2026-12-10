@@ -184,8 +184,11 @@ def inject_duplicate(db: Session, gateway: StripeGateway, *, tenant_id: str, end
     if ec is None or ec.tenant_id != tenant_id:
         raise HTTPException(status_code=404, detail="End customer not found")
     identifier = f"mp-inject-{uuid.uuid4().hex}"
+    # A test-clock customer's meter events must carry clock time (Stripe rejects anything past the clock + 300 s).
+    timestamp = (gateway.customer_now(ec.stripe_customer_id) if ec.stripe_clock_id
+                 else int(time.time()) if now is None else now)
     gateway.send_meter_event(event_name=settings.voice_meter_event_name, stripe_customer_id=ec.stripe_customer_id,
-                             value=minutes, identifier=identifier, timestamp=int(time.time()) if now is None else now)
+                             value=minutes, identifier=identifier, timestamp=timestamp)
     record_audit(db, tenant_id=tenant_id, actor=actor, actor_kind="user", action="demo.injected_duplicate",
                  subject_type="end_customer", subject_id=ec.id, details={"minutes": minutes, "identifier": identifier})
     db.commit()

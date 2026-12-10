@@ -227,3 +227,14 @@ def test_rerun_after_ten_minutes_is_all_duplicates(db_engine, db, tenant):
     second = _run(factory, datetime.fromtimestamp(ps + 5000, timezone.utc))
     db.expire_all()
     assert second.error is None and db.query(Call).count() == n
+
+
+def test_inject_duplicate_uses_the_test_clock_time(db, tenant, fake_stripe):
+    """Stripe rejects a test-clock customer's meter event stamped later than the clock + 300 s."""
+    tenant.customers["bluefin"].stripe_clock_id = "clock_demo"
+    db.commit()
+    fake_stripe.now = 5_000
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id, now=90_000)
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["lantern"].id, now=90_000)
+    sent = {k["stripe_customer_id"]: k["timestamp"] for n, k in fake_stripe.calls if n == "send_meter_event"}
+    assert sent == {"cus_bluefin": 5_000, "cus_lantern": 90_000}

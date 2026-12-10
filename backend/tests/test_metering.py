@@ -172,3 +172,33 @@ def test_dead_batch_calls_never_reclaimed(db, tenant, fake_stripe):
     assert "send_meter_event" not in [n for n, _ in fake_stripe.calls]
     assert {c.meter_batch_id for c in db.query(Call)} == {dead_id}
     assert db.query(MeterBatch).one().status == "dead"
+
+
+def test_test_clock_customers_are_stamped_with_clock_time(db, tenant, fake_stripe):
+    """Stripe rejects a meter event later than the customer's test clock + 300 s ("The event timestamp cannot be in
+    future"), and bills usage by clock time: a clocked customer's batch carries the clock's frozen time, read once
+    per clock per claim; everyone else keeps wall time."""
+    for name in ("bluefin", "northwind"):
+        tenant.customers[name].stripe_clock_id = "clock_demo"
+    db.commit()
+    for name in ("bluefin", "lantern", "northwind"):
+        add_calls(db, tenant.customers[name], minutes=10, cost_micros_per_min=45_000, calls=2)
+    fake_stripe.now = 5_000  # the test clock, frozen well behind wall time
+    assert run_metering_tick(db, fake_stripe, now=90_000).sent == 3
+    sent = {k["stripe_customer_id"]: k["timestamp"] for n, k in fake_stripe.calls if n == "send_meter_event"}
+    assert sent == {"cus_bluefin": 5_000, "cus_lantern": 90_000, "cus_northwind": 5_000}
+    assert {b.stripe_customer_id: (b.meter_timestamp, b.next_attempt_at) for b in db.query(MeterBatch)} == {
+        "cus_bluefin": (5_000, 90_000), "cus_lantern": (90_000, 90_000), "cus_northwind": (5_000, 90_000)}
+    assert [n for n, _ in fake_stripe.calls].count("customer_now") == 1
+
+
+def test_clock_lookup_failure_leaves_calls_unclaimed(db, tenant, fake_stripe):
+    tenant.customers["bluefin"].stripe_clock_id = "clock_demo"
+    db.commit()
+    add_calls(db, tenant.customers["bluefin"], minutes=10, cost_micros_per_min=45_000, calls=2)
+    fake_stripe.fail_next["customer_now"] = RuntimeError("network down")
+    with pytest.raises(RuntimeError):
+        claim_batches(db, now=1000, clock_time=fake_stripe.customer_now)
+    db.rollback()
+    assert db.query(MeterBatch).count() == 0 and db.query(Call).filter(Call.meter_batch_id.is_(None)).count() == 2
+    assert [b.meter_timestamp for b in claim_batches(db, now=1000, clock_time=fake_stripe.customer_now)] == [fake_stripe.now]
