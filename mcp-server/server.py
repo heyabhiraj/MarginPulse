@@ -137,7 +137,7 @@ def get_margin(customer_ref: str, api_key: str | None = None) -> dict:
 
 def _propose(api_key: str | None, customer_ref: str, **request) -> dict:
     tenant_id = _tenant(api_key)
-    principal = Principal(tenant_id, "api", "agent:mcp", "integration")
+    principal = Principal(tenant_id, "agent", "agent:mcp", "integration")
     try:
         gateway = _gateway()
     except HTTPException as exc:

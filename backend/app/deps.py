@@ -14,7 +14,7 @@ from app.security import session_user_id, verify_dashboard_session
 @dataclass(frozen=True)
 class Principal:
     tenant_id: str
-    kind: Literal["user", "api"]
+    kind: Literal["user", "api", "agent"]  # agent: the MCP server; it can only propose (require_session)
     actor: str
     role: Literal["finance_admin", "deal_desk", "integration"]
 

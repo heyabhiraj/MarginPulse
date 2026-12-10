@@ -108,6 +108,17 @@ def test_propose_discount_below_floor_is_blocked_and_marked_agent(desk):
     assert not [n for n, _ in fake.calls if n in ("create_coupon", "apply_coupon")]
 
 
+def test_mcp_acts_as_an_agent_in_the_audit(desk):
+    from app.models import AuditEvent
+    module, tenant, fake, sf = desk
+    blocked = module.propose_discount("cc_bluefin", 10, api_key=tenant.api_key)
+    applied = module.propose_reprice("cc_bluefin", "premium", api_key=tenant.api_key)
+    with sf() as s:
+        events = {e.subject_id: e for e in s.query(AuditEvent).filter(AuditEvent.subject_type == "deal")}
+    for deal_id in (blocked["deal_id"], applied["deal_id"]):
+        assert (events[deal_id].actor, events[deal_id].actor_kind) == ("agent:mcp", "agent")
+
+
 def test_propose_reprice_applies_with_effective_date(desk):
     module, tenant, fake, sf = desk
     result = module.propose_reprice("cc_bluefin", "premium", api_key=tenant.api_key)
