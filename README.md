@@ -22,6 +22,13 @@ The webhook signing secret is never written to disk: `make dev` fetches it from 
 
 Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites; frontend tests use a Node ≥ 24.15, preferring `/opt/homebrew/bin/node`, and are skipped with a message otherwise), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
 
+### Showcase checklist
+
+1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.
+2. Dry run: `make stop && make demo-reset && make dev`, then `make rehearse` (expects `REHEARSAL OK`).
+3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then start the frontend.
+4. If an invoice stays "Verifying" after the clock advance, a webhook was missed (`stripe listen` does not retry a failed delivery, e.g. after a Wi-Fi drop): find the `invoice.created` event id in `.superpowers/run/stripe-listen.log` and run `stripe events resend <evt_id>`, or reset with step 3 and run the demo again.
+
 ### Integration
 
 - Send one record per finished call to `POST /api/v1/calls`; copy-paste Python and Node SDK snippets (zero dependencies) and cURL are in [`sdk/README.md`](sdk/README.md). Run in shadow mode first (decisions are recorded as `would_block`, nothing is blocked), then switch to enforce.
