@@ -9,6 +9,12 @@ const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 /**
+ * Open modal layers, bottom to top (ruling R-45: a Dialog may open over a Drawer). Only the topmost layer handles
+ * Escape and Tab, so one Escape closes one layer and the drawer's focus trap never pulls focus out of the dialog.
+ */
+const layerStack: object[] = [];
+
+/**
  * Modal focus handling shared by Drawer and Dialog: focus the first control (or `[autofocus]`) on open, keep Tab
  * inside the panel, close on Escape, and on close return focus to the element that opened it — or to
  * `returnFocus()` when the opener may have been re-rendered (e.g. a polled table row).
@@ -28,6 +34,8 @@ function useModalFocus(
 
   useEffect(() => {
     if (!open) return;
+    const layer = {};
+    layerStack.push(layer);
     const opener = document.activeElement as HTMLElement | null;
     const el = panel.current;
     const first = el?.querySelector<HTMLElement>("[autofocus]") ?? el?.querySelector<HTMLElement>(FOCUSABLE) ?? el;
@@ -35,7 +43,7 @@ function useModalFocus(
 
     const onKey = (e: KeyboardEvent) => {
       const node = panel.current;
-      if (!node) return;
+      if (!node || layerStack[layerStack.length - 1] !== layer) return; // a layer above handles it
       if (e.key === "Escape") {
         e.preventDefault();
         onCloseRef.current();
@@ -69,6 +77,8 @@ function useModalFocus(
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      const at = layerStack.indexOf(layer);
+      if (at >= 0) layerStack.splice(at, 1);
       const target = returnRef.current?.() ?? opener;
       if (target && target.isConnected) target.focus();
     };

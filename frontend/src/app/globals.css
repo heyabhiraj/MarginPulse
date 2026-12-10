@@ -322,6 +322,8 @@ textarea.input{height:auto;min-height:96px;padding:12px 14px;resize:vertical;lin
 .t-body code{color:var(--text-primary)}
 
 /* ---------- layers: dialog, drawer, popover ---------- */
+/* Each portalled layer is its own stacking context, so a Dialog opened over a Drawer (R-45) dims the drawer too. */
+.layer{position:relative;z-index:70}
 .backdrop{position:fixed;inset:0;background:rgba(10,25,22,.42);z-index:70;animation:fadeIn var(--t-base) var(--ease)}
 .dialog{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(540px,calc(100vw - 32px));max-height:calc(100vh - 32px);overflow:auto;background:var(--surface);border-radius:var(--r-xl);box-shadow:var(--shadow-float);z-index:71;padding:28px;animation:dialogIn var(--t-base) var(--ease)}
 .dialog h2{font-size:var(--fs-20);margin-bottom:12px}
