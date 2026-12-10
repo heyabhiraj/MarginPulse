@@ -1,0 +1,106 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+
+import { EmptyState } from "../../components/EmptyState";
+import { Icon } from "../../components/Icon";
+import { getMarginCustomers } from "../../lib/api";
+import type { MarginList, MarginStatus } from "../../lib/types";
+import { RETRY_MS, usePoll } from "../../lib/usePoll";
+import { floorCrossings, hasCalls, statusMap } from "./_pulse/model";
+import {
+  CostMixPanel,
+  CustomersTable,
+  CustomersTableSkeleton,
+  FloorAlertStrip,
+  Hero,
+  LatestCalls,
+  PulseTiles,
+} from "./_pulse/overview";
+
+/** UX spec S1: polls every 3 s. */
+const POLL_MS = 3000;
+
+/**
+ * Text for the page's single polite live region: only customers crossing the floor (into or out of
+ * `below_floor`), never every poll (UX spec §8). The first response is the baseline and is not announced.
+ */
+function useFloorAnnouncement(data?: MarginList): string {
+  const previous = useRef<Map<string, MarginStatus> | null>(null);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!data) return;
+    const lines = floorCrossings(previous.current, data.customers, data.policy.floor_bps);
+    previous.current = statusMap(data.customers);
+    if (lines.length) setMessage(lines.join(" "));
+  }, [data]);
+  return message;
+}
+
+/** S1 — Margin Pulse, the home screen. */
+export default function MarginPulsePage() {
+  const { data, error, loading, updatedAt } = usePoll(getMarginCustomers, POLL_MS);
+  const announcement = useFloorAnnouncement(data);
+  const withCalls = data ? hasCalls(data) : false;
+
+  let body;
+  if (loading) {
+    body = (
+      <>
+        <PulseTiles loading />
+        <CustomersTableSkeleton />
+      </>
+    );
+  } else if (!data) {
+    body = (
+      <section className="card">
+        <EmptyState icon="alert" title="Can't load margin data">
+          {error?.message ? `${error.message}. ` : ""}MarginPulse tries again every {RETRY_MS / 1000} seconds.
+        </EmptyState>
+      </section>
+    );
+  } else if (!withCalls) {
+    body = (
+      <>
+        <PulseTiles data={data} loading={false} />
+        <section className="card">
+          <EmptyState
+            icon="phone"
+            title="No calls yet."
+            actions={
+              <Link className="btn btn-primary" href="/dashboard/setup">
+                Open setup
+                <Icon name="arrowR" />
+              </Link>
+            }
+          >
+            Send your first call record and MarginPulse starts tracking margin within seconds.
+          </EmptyState>
+        </section>
+      </>
+    );
+  } else {
+    body = (
+      <>
+        <FloorAlertStrip customers={data.customers} floorBps={data.policy.floor_bps} />
+        <PulseTiles data={data} loading={false} />
+        <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} />
+        <div className="pulse-lower">
+          <CostMixPanel customers={data.customers} />
+          <LatestCalls calls={data.latest_calls} />
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="pulse">
+      <Hero data={data} withCalls={withCalls} loading={loading} error={error} updatedAt={updatedAt} />
+      {body}
+      <div id="pulse-announcer" className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,192 @@
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const push = vi.fn();
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard",
+  useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() }),
+  useParams: () => ({}),
+}));
+
+import MarginPulsePage from "../page";
+import { ToastProvider } from "../../../components/Toast";
+import type { MarginSnapshot } from "../../../lib/types";
+import { bluefin, harbor, lantern, marginList, mockApi, northwind, sequence } from "./fixtures";
+
+const LIST = "/api/v1/margin/customers";
+
+function renderPage(ui: ReactNode = <MarginPulsePage />) {
+  return render(<ToastProvider>{ui}</ToastProvider>);
+}
+
+/** Data rows of the customers table (skips the header row). */
+async function dataRows() {
+  const table = await screen.findByRole("table", { name: /Customers this period/ });
+  return within(table).getAllByRole("row").slice(1);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  push.mockReset();
+});
+
+describe("Margin Pulse (S1)", () => {
+  it("lists customers worst margin first with Bluefin Health below floor", async () => {
+    mockApi({ [LIST]: { body: marginList([lantern, northwind, bluefin]) } });
+    renderPage();
+
+    const rows = await dataRows();
+    expect(rows[0].textContent).toContain("Bluefin Health");
+    expect(rows[0].textContent).toContain("Below floor");
+    expect(rows.map((r) => r.querySelector("th")?.textContent)).toEqual([
+      expect.stringContaining("Bluefin Health"),
+      expect.stringContaining("Lantern Retail"),
+      expect.stringContaining("Northwind Insurance"),
+    ]);
+    const marginHeader = screen.getByRole("columnheader", { name: /Margin/ });
+    expect(marginHeader.getAttribute("aria-sort")).toBe("ascending");
+    expect(screen.getByRole("heading", { level: 1, name: "Margin Pulse" })).toBeTruthy();
+    // Hero and tiles come from the API totals (R-25: nothing hardcoded).
+    expect(screen.getByText("37.0%")).toBeTruthy();
+    expect(screen.getByText("1 of 3")).toBeTruthy();
+  });
+
+  it("shows the below-floor alert strip with a Review link to the customer", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern, northwind]) } });
+    renderPage();
+
+    const strip = await screen.findByRole("group", { name: "Floor alert" });
+    expect(strip.querySelector("p")?.textContent).toBe("Bluefin Health is below your 25% floor (−6.4%).");
+    const review = within(strip).getByRole("link", { name: "Review" });
+    expect(review.getAttribute("href")).toBe("/dashboard/customers/ec_bluefin");
+  });
+
+  it("names the worst below-floor customer and counts the rest", async () => {
+    const worse: MarginSnapshot = { ...lantern, name: "Lantern Retail", margin_bps: -1210, status: "below_floor" };
+    mockApi({ [LIST]: { body: marginList([bluefin, worse, northwind]) } });
+    renderPage();
+
+    const strip = await screen.findByRole("group", { name: "Floor alert" });
+    expect(strip.querySelector("p")?.textContent).toBe("Lantern Retail and 1 more are below your 25% floor (−12.1%).");
+    expect(within(strip).getByRole("link", { name: "Review" }).getAttribute("href")).toBe("/dashboard/customers/ec_lantern");
+  });
+
+  it("shows the empty state with Open setup when there are no calls", async () => {
+    mockApi({ [LIST]: { body: marginList([]) } });
+    renderPage();
+
+    expect(await screen.findByText("No calls yet.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open setup" }).getAttribute("href")).toBe("/dashboard/setup");
+    expect(screen.queryByRole("group", { name: "Floor alert" })).toBeNull();
+  });
+
+  it("shows Paused — retrying in 5s when the API cannot be reached", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    renderPage();
+
+    expect(await screen.findByText("Paused — retrying in 5s")).toBeTruthy();
+  });
+
+  it("R-13: a customer with no usage shows No usage yet, dashes, sorts last and never raises the alert", async () => {
+    mockApi({ [LIST]: { body: marginList([harbor, northwind, lantern]) } });
+    renderPage();
+
+    const rows = await dataRows();
+    const last = rows[rows.length - 1];
+    expect(last.textContent).toContain("Harbor Telecare");
+    expect(last.textContent).toContain("No usage yet");
+    expect(last.textContent).toContain("—");
+    expect(within(last).getByRole("img", { name: "No margin yet, floor 25%" })).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "Floor alert" })).toBeNull();
+
+    // Still last when sorted by name or flipped to descending margin.
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("button", { name: "Customer" }));
+    expect(screen.getByRole("columnheader", { name: /Customer/ }).getAttribute("aria-sort")).toBe("ascending");
+    let names = (await dataRows()).map((r) => r.querySelector("th")?.textContent ?? "");
+    expect(names[0]).toContain("Lantern Retail");
+    expect(names[names.length - 1]).toContain("Harbor Telecare");
+
+    await u.click(screen.getByRole("button", { name: "Margin" }));
+    await u.click(screen.getByRole("button", { name: "Margin" }));
+    expect(screen.getByRole("columnheader", { name: /Margin/ }).getAttribute("aria-sort")).toBe("descending");
+    names = (await dataRows()).map((r) => r.querySelector("th")?.textContent ?? "");
+    expect(names[0]).toContain("Northwind Insurance");
+    expect(names[names.length - 1]).toContain("Harbor Telecare");
+  });
+
+  it("announces a floor crossing once in the polite live region, never on every poll", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const atRisk: MarginSnapshot = { ...bluefin, margin_bps: 2810, status: "at_risk" };
+    const recovered: MarginSnapshot = { ...bluefin, margin_bps: 3020, status: "healthy" };
+    mockApi({
+      [LIST]: sequence([
+        marginList([atRisk, lantern]),
+        marginList([bluefin, lantern]),
+        marginList([bluefin, lantern]),
+        marginList([recovered, lantern]),
+      ]),
+    });
+    renderPage();
+
+    await screen.findByText("At risk");
+    const live = document.getElementById("pulse-announcer")!;
+    expect(live.getAttribute("aria-live")).toBe("polite");
+    expect(live.textContent).toBe("");
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => seen.push(live.textContent ?? ""));
+    observer.observe(live, { childList: true, characterData: true, subtree: true });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await waitFor(() => expect(live.textContent).toBe("Bluefin Health is now below your 25% floor (−6.4%)."));
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); }); // still below floor: nothing new to say
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); }); // back above the floor
+    await waitFor(() => expect(live.textContent).toBe("Bluefin Health is back above your 25% floor (30.2%)."));
+    observer.disconnect();
+
+    const distinct = seen.filter((text, i) => text !== seen[i - 1]);
+    expect(distinct).toEqual([
+      "Bluefin Health is now below your 25% floor (−6.4%).",
+      "Bluefin Health is back above your 25% floor (30.2%).",
+    ]);
+    expect(document.querySelectorAll('[aria-live="polite"]#pulse-announcer').length).toBe(1);
+  });
+
+  it("does not announce a customer that is already below the floor when the page loads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const fetchMock = mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
+    renderPage();
+
+    await screen.findByRole("group", { name: "Floor alert" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(document.getElementById("pulse-announcer")!.textContent).toBe("");
+  });
+
+  it("opens the customer when a row is clicked", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
+    renderPage();
+
+    const rows = await dataRows();
+    await userEvent.setup().click(within(rows[1]).getByText("59.1%"));
+    expect(push).toHaveBeenCalledWith("/dashboard/customers/ec_lantern");
+    expect(within(rows[1]).getByRole("link", { name: "Open Lantern Retail" }).getAttribute("href")).toBe(
+      "/dashboard/customers/ec_lantern",
+    );
+  });
+
+  it("shows the cost mix per customer and the latest calls", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern, northwind, harbor]) } });
+    renderPage();
+
+    expect(await screen.findByRole("img", { name: /^Bluefin Health cost \$0\.125\/min: STT \$0\.010\/min \(8%\)/ })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /^Harbor Telecare cost/ })).toBeNull();
+    const calls = screen.getByRole("list", { name: "Latest calls, newest first" });
+    expect(within(calls).getAllByRole("listitem")[0].textContent).toContain("Bluefin Health");
+  });
+});
