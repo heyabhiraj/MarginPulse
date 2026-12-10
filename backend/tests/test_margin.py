@@ -241,3 +241,27 @@ def test_detail_returns_policy_and_stripe_customer_id(api, tenant):
     body = api.get(f"/api/v1/margin/customers/{tenant.customers['bluefin'].id}").json()
     assert body["policy"] == {"floor_bps": 2500, "at_risk_band_bps": 500, "enforcement_mode": "enforce"}
     assert body["stripe_customer_id"] == "cus_bluefin"
+
+
+def test_plans_endpoint_lists_tenant_plans(api, tenant):
+    api.login("sales@aurva.example")
+    resp = api.get("/api/v1/plans")
+    assert resp.status_code == 200
+    plans = resp.json()["plans"]
+    assert [p["plan_key"] for p in plans] == ["standard", "premium"]
+    std, prem = plans
+    assert std["name"] == "Standard" and std["platform_fee_cents"] == 50_000
+    assert std["tiers"] == [{"up_to": 10_000, "unit_amount_cents": 12},
+                            {"up_to": 50_000, "unit_amount_cents": 10},
+                            {"up_to": None, "unit_amount_cents": 9}]
+    assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]
+    assert "price_" not in resp.text and "stripe" not in resp.text
+
+
+def test_plans_endpoint_is_tenant_scoped(api, tenant, db):
+    db.add(PricingPlan(tenant_id="other", plan_key="enterprise", name="Other", platform_fee_cents=1,
+                       tiers_json=[{"up_to": None, "unit_amount_cents": 1}]))
+    db.commit()
+    api.login("finance@aurva.example")
+    keys = [p["plan_key"] for p in api.get("/api/v1/plans").json()["plans"]]
+    assert keys == ["standard", "premium"]

@@ -92,3 +92,17 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
         ],
         "deals": [deal_item(db, d, {ec.id: ec.name}) for d in deals],
     }
+
+
+_PLAN_ORDER = {"standard": 0, "premium": 1}
+
+
+@router.get("/api/v1/plans")
+def list_plans(principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == principal.tenant_id)).all()
+    plans.sort(key=lambda p: (_PLAN_ORDER.get(p.plan_key, 2), p.plan_key))
+    return {"plans": [
+        {"plan_key": p.plan_key, "name": p.name, "platform_fee_cents": p.platform_fee_cents,
+         "tiers": money.tiers_to_json(money.tiers_from_json(p.tiers_json))}
+        for p in plans
+    ]}
