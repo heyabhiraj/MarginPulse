@@ -74,6 +74,29 @@ describe("Customer detail (S2)", () => {
     ]);
   });
 
+  it("takes the cost table total from the API and keeps the shares summing to 100%", async () => {
+    // 12.5 / 12.5 / 37.5 / 37.5 → plain rounding shows 13 + 13 + 38 + 38 = 102%.
+    const evenMix = {
+      ...bluefin,
+      cost_micros_per_min: 121_000, // the API's per-minute total (its own rounding), not the UI's sum of parts
+      cost_mix_micros_per_min: { stt: 15_000, llm: 15_000, tts: 45_000, telephony: 45_000 },
+    };
+    mockApi({
+      [LIST]: { body: marginList([evenMix]) },
+      [`${LIST}/ec_bluefin`]: { body: marginDetail(evenMix) },
+    });
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: "Cost per minute by component for Bluefin Health" });
+    const rows = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => Array.from(row.querySelectorAll("th,td")).map((c) => c.textContent?.trim() ?? ""));
+    const parts = rows.slice(0, -1);
+    expect(parts.reduce((sum, r) => sum + Number.parseInt(r[2], 10), 0)).toBe(100);
+    expect(rows.at(-1)).toEqual(["Total", "$0.121", "100%"]);
+  });
+
   it("links Request discount and Change plan to the Deal Desk for this customer", async () => {
     mockApi({
       [LIST]: { body: marginList([bluefin]) },

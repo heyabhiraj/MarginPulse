@@ -14,13 +14,14 @@ import { getMarginCustomer, getMarginCustomers } from "../../../lib/api";
 import { clock, day, dayYear, int, timeTitle, usd, usdPerMin } from "../../../lib/format";
 import type { Deal, MarginDetail, MarginList, MarginStatus } from "../../../lib/types";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
-import { countryName, dealHref, duration, microsToCents, mixShare, mixTotal, planName, requestText } from "./model";
+import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
 
 type Loaded = { detail: MarginDetail; policy: MarginList["policy"] };
 
 /** The detail payload has no policy, so the floor comes from the list endpoint's `policy`. */
 async function load(id: string): Promise<Loaded> {
+  // TODO(R-44): read policy from the detail payload once the backend adds it, and drop this list fetch.
   const [detail, list] = await Promise.all([getMarginCustomer(id), getMarginCustomers()]);
   return { detail, policy: list.policy };
 }
@@ -74,6 +75,10 @@ function WhyCard({ detail, floorBps }: { detail: MarginDetail; floorBps: number 
 function CostCard({ detail }: { detail: MarginDetail }) {
   const mix = detail.cost_mix_micros_per_min;
   const total = mixTotal(mix);
+  // Shares by largest remainder so they add up to the 100% in the Total row; the total cost per minute is the
+  // API's own figure (each component is floor-divided on the server, so their sum can be a few micros lower).
+  const shares = mixShares(mix);
+  const totalMicros = detail.cost_micros_per_min ?? total;
   return (
     <section className="card" aria-labelledby="cost-title">
       <div className="card-head">
@@ -107,13 +112,13 @@ function CostCard({ detail }: { detail: MarginDetail }) {
                       {k.label}
                     </th>
                     <td className="r num">{usdPerMin(mix[k.key])}</td>
-                    <td className="r num">{mixShare(mix[k.key], total)}%</td>
+                    <td className="r num">{shares[k.key]}%</td>
                   </tr>
                 ))}
                 <tr className="total">
                   <th scope="row">Total</th>
                   <td className="r num">
-                    <strong>{usdPerMin(total)}</strong>
+                    <strong>{usdPerMin(totalMicros)}</strong>
                   </td>
                   <td className="r num">100%</td>
                 </tr>

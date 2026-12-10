@@ -3,7 +3,7 @@
  * R-25); these functions only sort, word and scale it.
  */
 import { pct, pctCompact } from "../../../lib/format";
-import type { CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
+import type { CostComponent, CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
 
 // --- labels -----------------------------------------------------------------------------------------------
 
@@ -137,8 +137,25 @@ export const statusMap = (customers: MarginSnapshot[]) =>
 
 export const mixTotal = (mix: CostMix) => mix.stt + mix.llm + mix.tts + mix.telephony;
 
-/** Share of the total in whole percent, matching the CostMixBar tooltips. */
-export const mixShare = (value: number, total: number) => (total > 0 ? Math.round((value / total) * 100) : 0);
+const MIX_KEYS: CostComponent[] = ["stt", "llm", "tts", "telephony"];
+
+/**
+ * Whole-percent shares that always add up to exactly 100 (largest remainder), so a table can show a 100% total.
+ * Plain rounding can add up to 99 or 101 (12.5 / 12.5 / 37.5 / 37.5 → 102). Ties go to the earlier component.
+ */
+export function mixShares(mix: CostMix): Record<CostComponent, number> {
+  const total = mixTotal(mix);
+  const exact = MIX_KEYS.map((k) => (total > 0 ? (mix[k] * 100) / total : 0));
+  const shares = exact.map(Math.floor);
+  let left = total > 0 ? 100 - shares.reduce((a, b) => a + b, 0) : 0;
+  const byRemainder = MIX_KEYS.map((_, i) => i).sort((a, b) => exact[b] - shares[b] - (exact[a] - shares[a]) || a - b);
+  for (const i of byRemainder) {
+    if (left <= 0) break;
+    shares[i] += 1;
+    left -= 1;
+  }
+  return { stt: shares[0], llm: shares[1], tts: shares[2], telephony: shares[3] };
+}
 
 /** One shared axis for every customer's bar: the largest cost rounded up to the next $0.02 (4 even ticks). */
 export function mixScale(maxMicros: number): number {
