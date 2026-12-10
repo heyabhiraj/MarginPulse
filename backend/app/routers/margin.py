@@ -1,5 +1,5 @@
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -14,6 +14,11 @@ from app.margin import MarginSnapshot, cost_basis, customer_snapshot
 from app.models import Call, DealRequest, EndCustomer, MarginPolicy, PricingPlan
 
 router = APIRouter()
+
+
+def _iso(value: datetime) -> str:
+    """UTC ISO-8601 with its offset; SQLite hands back naive datetimes, which are stored as UTC."""
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
 
 
 def _policy(db: Session, tenant_id: str) -> MarginPolicy:
@@ -54,7 +59,7 @@ def list_margin(principal: Principal = Depends(current_principal), db: Session =
         "period": {"start": min((e.period_start for e in ecs), default=None),
                    "end": max((e.period_end for e in ecs), default=None)},
         "latest_calls": [
-            {"call_id": c.call_id, "customer": names.get(c.end_customer_id), "started_at": c.started_at.isoformat(),
+            {"call_id": c.call_id, "customer": names.get(c.end_customer_id), "started_at": _iso(c.started_at),
              "billable_minutes": c.billable_minutes, "cost_total_micros": c.cost_total_micros}
             for c in latest
         ],
@@ -86,7 +91,7 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
         "basis": asdict(basis),
         "min_price_micros_per_min": money.min_price_micros(basis.micros_per_min, policy.floor_bps),
         "recent_calls": [
-            {"call_id": c.call_id, "started_at": c.started_at.isoformat(), "duration_seconds": c.duration_seconds,
+            {"call_id": c.call_id, "started_at": _iso(c.started_at), "duration_seconds": c.duration_seconds,
              "billable_minutes": c.billable_minutes, "cost_total_micros": c.cost_total_micros}
             for c in calls
         ],

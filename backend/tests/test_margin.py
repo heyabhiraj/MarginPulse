@@ -265,3 +265,15 @@ def test_plans_endpoint_is_tenant_scoped(api, tenant, db):
     api.login("finance@aurva.example")
     keys = [p["plan_key"] for p in api.get("/api/v1/plans").json()["plans"]]
     assert keys == ["standard", "premium"]
+
+
+def test_call_times_carry_utc(api, tenant, db):
+    # SQLite hands back naive datetimes; the API must still say they are UTC (the dashboard renders local time).
+    started = datetime(2026, 12, 11, 9, 30, tzinfo=timezone.utc)
+    add_calls(db, tenant.customers["bluefin"], minutes=10, cost_micros_per_min=100_000, calls=1, started_at=started)
+    api.login("finance@aurva.example")
+    latest = api.get("/api/v1/margin/customers").json()["latest_calls"][0]["started_at"]
+    recent = api.get(f"/api/v1/margin/customers/{tenant.customers['bluefin'].id}").json()["recent_calls"][0]["started_at"]
+    for stamp in (latest, recent):
+        parsed = datetime.fromisoformat(stamp)
+        assert parsed.utcoffset() == timedelta(0) and parsed == started, stamp
