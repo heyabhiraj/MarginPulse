@@ -59,6 +59,9 @@
 .meta{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--text-secondary);margin-top:8px;align-items:center}
 .meta .sep{color:var(--line-strong)}
 .meta code{color:var(--text-primary)}
+.meta .stripe-link{display:inline-flex;gap:4px;align-items:center;font-weight:600;text-decoration:none;border-radius:4px}
+.meta .stripe-link:hover{text-decoration:underline}
+.meta .stripe-link code{color:inherit}
 .paused-note{display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);font-weight:600}
 .cust{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
 .cust-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;align-items:start}

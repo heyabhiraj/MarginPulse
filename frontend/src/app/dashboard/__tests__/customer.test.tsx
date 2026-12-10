@@ -53,6 +53,33 @@ describe("Customer detail (S2)", () => {
     expect(screen.getByText("trailing 30 days · 40,120 billable min")).toBeTruthy();
   });
 
+  it("R-44: reads the floor from the detail payload and never fetches the customer list", async () => {
+    const api = mockApi({
+      [`${LIST}/ec_bluefin`]: {
+        body: marginDetail(bluefin, { policy: { floor_bps: 3000, at_risk_band_bps: 500, enforcement_mode: "shadow" } }),
+      },
+    });
+    renderPage();
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Bluefin Health" })).toBeTruthy();
+    expect(mathValue("Floor")).toBe("30%");
+    expect(screen.getByRole("img", { name: /floor 30%/ })).toBeTruthy();
+    expect(api.mock.calls.map(([input]) => String(input))).not.toContain(LIST);
+    expect(api.mock.calls.every(([input]) => String(input).startsWith(`${LIST}/`))).toBe(true);
+  });
+
+  it("R-44: links the Stripe customer to the Stripe dashboard in a new tab", async () => {
+    mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin, { stripe_customer_id: "cus_QbAur7Bluefin01" }) } });
+    renderPage();
+
+    const link = await screen.findByRole("link", { name: /cus_QbAu.*opens Stripe/ });
+    expect(link.getAttribute("href")).toBe("https://dashboard.stripe.com/test/customers/cus_QbAur7Bluefin01");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.textContent).toContain("cus_");
+    expect(link.getAttribute("title")).toBe("cus_QbAur7Bluefin01");
+  });
+
   it("shows the cost table as the text equivalent of the cost-mix chart", async () => {
     mockApi({
       [LIST]: { body: marginList([bluefin]) },

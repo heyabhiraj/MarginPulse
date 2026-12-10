@@ -10,21 +10,15 @@ import { Icon } from "../../../components/Icon";
 import { MarginBar } from "../../../components/MarginBar";
 import { MathCard } from "../../../components/MathCard";
 import { StatusPill } from "../../../components/StatusPill";
-import { getMarginCustomer, getMarginCustomers } from "../../../lib/api";
+import { getMarginCustomer } from "../../../lib/api";
 import { clock, day, dayYear, int, timeTitle, usd, usdPerMin } from "../../../lib/format";
-import type { Deal, MarginDetail, MarginList, MarginStatus } from "../../../lib/types";
+import type { Deal, MarginDetail, MarginStatus } from "../../../lib/types";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
 
-type Loaded = { detail: MarginDetail; policy: MarginList["policy"] };
-
-/** The detail payload has no policy, so the floor comes from the list endpoint's `policy`. */
-async function load(id: string): Promise<Loaded> {
-  // TODO(R-44): read policy from the detail payload once the backend adds it, and drop this list fetch.
-  const [detail, list] = await Promise.all([getMarginCustomer(id), getMarginCustomers()]);
-  return { detail, policy: list.policy };
-}
+/** Stripe test-mode dashboard page for a customer (the demo runs in a Stripe sandbox). */
+export const stripeCustomerUrl = (id: string) => `https://dashboard.stripe.com/test/customers/${encodeURIComponent(id)}`;
 
 const WHY: Record<MarginStatus, string> = {
   below_floor: "Why this customer is below floor",
@@ -286,9 +280,10 @@ const placeholderTitle = <h1 className="sr-only">Customer detail</h1>;
 
 /** S2 — Customer detail: the math behind one customer's margin, its costs, calls and deals. */
 export function CustomerDetail({ id }: { id: string }) {
-  const { data, error, loading } = usePoll(() => load(id));
+  // R-44: one request per poll — the detail payload carries the policy (floor) itself.
+  const { data, error, loading } = usePoll(() => getMarginCustomer(id));
   const notFound = error?.status === 404;
-  useCrumb(notFound ? "Customer not found" : data?.detail.name);
+  useCrumb(notFound ? "Customer not found" : data?.name);
 
   if (notFound) {
     return (
@@ -333,8 +328,10 @@ export function CustomerDetail({ id }: { id: string }) {
     );
   }
 
-  const { detail, policy } = data;
+  const detail = data;
+  const { policy } = detail;
   const below = detail.status === "below_floor";
+  const stripeId = detail.stripe_customer_id;
   return (
     <>
       {backLink}
@@ -350,6 +347,22 @@ export function CustomerDetail({ id }: { id: string }) {
             <span>{planName(detail.plan_key)} plan</span>
             <span className="sep" aria-hidden="true">·</span>
             <code title="Your reference for this contact center">{detail.external_ref}</code>
+            {stripeId ? (
+              <>
+                <span className="sep" aria-hidden="true">·</span>
+                <a
+                  className="stripe-link"
+                  href={stripeCustomerUrl(stripeId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={stripeId}
+                >
+                  <code>{stripeId.length > 12 ? `${stripeId.slice(0, 8)}…` : stripeId}</code>
+                  <Icon name="external" />
+                  <span className="sr-only">(opens Stripe)</span>
+                </a>
+              </>
+            ) : null}
             {error ? (
               <>
                 <span className="sep" aria-hidden="true">·</span>
