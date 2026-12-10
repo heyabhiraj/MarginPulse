@@ -132,7 +132,18 @@ export function canRetry(deal: Deal, user: Me | null | undefined): Gate {
   return { ok: true };
 }
 
-export const canRetryStatus = (deal: Deal) => deal.status === "failed" || deal.status === "applying";
+/** `applying` is the normal write-ahead state while Stripe answers; only after this long is a deal interrupted. */
+export const STUCK_APPLYING_MS = 30_000;
+
+/**
+ * Retry is offered for a failed deal, and for one stuck in `applying` for over 30 s. The API sends no status
+ * timestamp (`created_at` predates an override's approval), so `applyingSince` is when this page first saw the deal
+ * applying, in ms; until then it is simply applying.
+ */
+export function canRetryStatus(deal: Deal, applyingSince: number | undefined, now: number): boolean {
+  if (deal.status === "failed") return true;
+  return deal.status === "applying" && applyingSince != null && now - applyingSince > STUCK_APPLYING_MS;
+}
 
 /**
  * `POST /deals/{id}/override-request` takes any signed-in user, whatever the role (backend `require_session`), so

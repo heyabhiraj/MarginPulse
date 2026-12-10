@@ -535,11 +535,61 @@ describe("Deal Desk (S3)", () => {
     const applying: Deal = { ...pendingDeal, id: "deal_5", status: "applying", approver: FINANCE.email };
     mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));
     await renderPage();
+    await advance(31_000);
 
     const history = screen.getByRole("table", { name: "Request history" });
     expect(within(history).getByText("Applying…")).toBeTruthy();
     const retry = within(history).getByRole("button", { name: /^Retry/ });
     expect(retry.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("I4: a deal that is applying right now shows only the Applying… pill, no Interrupted line or Retry", async () => {
+    const applying: Deal = { ...baseDeal, id: "deal_6", status: "applying", decision: lanternThirty };
+    mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));
+    await renderPage();
+
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("Applying…")).toBeTruthy();
+    expect(within(history).queryByText("Interrupted before Stripe confirmed.")).toBeNull();
+    expect(within(history).queryByRole("button", { name: /^Retry/ })).toBeNull();
+
+    // Still applying 29 s later (polls keep answering applying): still no Retry.
+    await advance(29_000);
+    expect(within(history).queryByRole("button", { name: /^Retry/ })).toBeNull();
+  });
+
+  it("I4: a deal still applying after 30 s is interrupted and offers Retry", async () => {
+    const applying: Deal = { ...baseDeal, id: "deal_6", status: "applying", decision: lanternThirty };
+    const api = mockApi(
+      routes({
+        [DEALS]: { body: { items: [applying], pending: [] } },
+        "POST /api/v1/deals/deal_6/retry": { body: { ...applying, status: "applied", stripe_object_id: "coupon_LR30" } },
+      }),
+    );
+    await renderPage();
+    await advance(31_000);
+
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("Applying…")).toBeTruthy();
+    expect(within(history).getByText("Interrupted before Stripe confirmed.")).toBeTruthy();
+    const retry = within(history).getByRole("button", { name: /^Retry/ });
+    expect(retry.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(retry);
+    await flush();
+    expect(callsTo(api, "POST /api/v1/deals/deal_6/retry")).toHaveLength(1);
+  });
+
+  it("I4: Retry shows up at 30 s even without a new poll answer to re-render the row", async () => {
+    const applying: Deal = { ...baseDeal, id: "deal_6", status: "applying", decision: lanternThirty };
+    mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));
+    await renderPage();
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).queryByRole("button", { name: /^Retry/ })).toBeNull();
+
+    // From now on every request hangs: nothing answers, so only the page's own timer can reveal Retry.
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => undefined)));
+    await advance(30_500);
+    expect(within(history).getByRole("button", { name: /^Retry/ })).toBeTruthy();
   });
 
   it("announces the verdict politely once per change, not on every evaluation", async () => {

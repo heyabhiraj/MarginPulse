@@ -14,6 +14,7 @@ import {
   canApprove,
   canRequestOverride,
   canRetry,
+  STUCK_APPLYING_MS,
   canRetryStatus,
   reasonProgress,
   shortError,
@@ -138,8 +139,41 @@ type HistoryProps = {
   onRequestOverride(deal: Deal): void;
 };
 
+/**
+ * When this page first saw each deal in `applying` (ms). Re-renders as the next one passes STUCK_APPLYING_MS, so its
+ * Retry appears on time even if no poll answers in between.
+ */
+function useApplyingSince(deals: Deal[]): ReadonlyMap<string, number> {
+  const [since, setSince] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const applyingIds = deals
+    .filter((d) => d.status === "applying")
+    .map((d) => d.id)
+    .join(" ");
+  useEffect(() => {
+    setSince((prev) => {
+      const now = Date.now();
+      const ids = applyingIds ? applyingIds.split(" ") : [];
+      const next = new Map(ids.map((id) => [id, prev.get(id) ?? now] as const));
+      const same = next.size === prev.size && ids.every((id) => prev.get(id) === next.get(id));
+      return same ? prev : next;
+    });
+  }, [applyingIds]);
+
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const waits = [...since.values()].map((t) => t + STUCK_APPLYING_MS - now).filter((ms) => ms >= 0);
+    if (!waits.length) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(...waits) + 1);
+    return () => clearTimeout(timer);
+  }, [since]);
+  return since;
+}
+
 export function RequestHistory({ deals, user, loading, errorText, busy, onRetry, onRequestOverride }: HistoryProps) {
   const list = deals ?? [];
+  const applyingSince = useApplyingSince(list);
+  const now = Date.now();
   let body: ReactNode;
   if (loading) body = <p className="card-body muted">Loading requests…</p>;
   else if (errorText) body = <p className="card-body muted">{errorText}</p>;
@@ -165,6 +199,7 @@ export function RequestHistory({ deals, user, loading, errorText, busy, onRetry,
               <HistoryRow
                 key={deal.id}
                 deal={deal}
+                retryable={canRetryStatus(deal, applyingSince.get(deal.id), now)}
                 user={user}
                 busy={busy.has(deal.id)}
                 onRetry={onRetry}
@@ -191,12 +226,15 @@ export function RequestHistory({ deals, user, loading, errorText, busy, onRetry,
 
 function HistoryRow({
   deal,
+  retryable,
   user,
   busy,
   onRetry,
   onRequestOverride,
 }: {
   deal: Deal;
+  /** Failed, or stuck in `applying` for over 30 s (I4): a deal applying right now shows only its pill. */
+  retryable: boolean;
   user: Me | null;
   busy: boolean;
   onRetry(deal: Deal): void;
@@ -204,7 +242,6 @@ function HistoryRow({
 }) {
   const gateId = useId();
   const scheduled = deal.kind === "reprice" && deal.status === "applied" && deal.effective_at != null;
-  const retryable = canRetryStatus(deal);
   const gate = canRetry(deal, user);
   const what = `${requestText(deal)} for ${customerOf(deal)}`;
   return (
