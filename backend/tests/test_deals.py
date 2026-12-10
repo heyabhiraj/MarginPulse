@@ -201,3 +201,43 @@ def test_margin_detail_deal_timestamps_are_unix_ints(api, tenant, db, fake_strip
     entry = api.get(f"/api/v1/margin/customers/{ec.id}").json()["deals"][0]
     assert entry["effective_at"] == ts("2027-01-10") and entry["notice_due_at"] == ts("2026-12-27")
     assert isinstance(entry["created_at"], str)
+
+
+def _blocked_via_api_key_then_override_requested_by_finance(api, tenant, db):
+    """R3 loophole: an API-key (or MCP) request is `requested_by` api:<key>, not the person behind it."""
+    seed(db, tenant)
+    db.add(DashboardUser(customer_id=tenant.tenant_id, email="finance2@aurva.example", role="finance_admin",
+                         password_hash=hash_password(TEST_PASSWORD)))
+    db.commit()
+    deal = api.post("/api/v1/deals", headers={"X-API-Key": tenant.api_key}, json={
+        "end_customer_id": tenant.customers["bluefin"].id, "kind": "discount", "percent_off": 10,
+        "duration": "once"}).json()
+    assert deal["status"] == "blocked" and deal["requested_by"] == "api:Test key"
+    api.login("finance@aurva.example")
+    assert api.post(f"/api/v1/deals/{deal['id']}/override-request").json()["status"] == "override_pending"
+    return deal
+
+
+def test_the_override_requester_cannot_approve_it(api, tenant, db, fake_stripe):
+    deal = _blocked_via_api_key_then_override_requested_by_finance(api, tenant, db)
+    r = api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"})
+    assert r.status_code == 403 and r.json()["error"]["message"] == "Another finance admin must approve this."
+    db.expire_all()
+    assert db.get(DealRequest, deal["id"]).status == "override_pending"
+    assert not [n for n, _ in fake_stripe.calls if n in ("create_coupon", "apply_coupon")]
+
+
+def test_another_finance_admin_approves_an_override_requested_by_a_colleague(api, tenant, db, fake_stripe):
+    deal = _blocked_via_api_key_then_override_requested_by_finance(api, tenant, db)
+    api.login("finance2@aurva.example")
+    r = api.post(f"/api/v1/deals/{deal['id']}/approve", json={"reason": "Strategic renewal"})
+    assert r.status_code == 200 and r.json()["status"] == "overridden"
+    assert r.json()["approver"] == "finance2@aurva.example"
+    assert any(n == "apply_coupon" for n, _ in fake_stripe.calls)
+
+
+def test_override_request_records_who_asked(api, tenant, db):
+    deal = _blocked_via_api_key_then_override_requested_by_finance(api, tenant, db)
+    db.expire_all()
+    assert db.get(DealRequest, deal["id"]).decision_json["override_requested_by"] == "finance@aurva.example"
+    assert _audits(db, deal["id"], "deal.override_requested")[0]["status"] == "override_pending"

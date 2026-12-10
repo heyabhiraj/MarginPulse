@@ -22,6 +22,7 @@ from app.money import tiers_from_json
 from app.stripe_gateway import StripeGateway
 
 Kind = Literal["discount", "reprice"]
+OVERRIDE_REQUESTED_BY = "override_requested_by"  # kept in decision_json, next to last_error
 
 
 def _to_dt(value: int) -> datetime:
@@ -207,6 +208,8 @@ def request_override(db: Session, *, principal: Principal, deal_id: str) -> Deal
     if deal.kind != "discount" or deal.status != "blocked":
         raise HTTPException(status_code=409, detail="Only blocked discounts can be overridden")
     deal.status = "override_pending"
+    # R3 needs a second person: remember who asked, since `requested_by` may be an API key or the MCP agent.
+    deal.decision_json = {**(deal.decision_json or {}), OVERRIDE_REQUESTED_BY: principal.actor}
     _audit(db, principal, deal, "deal.override_requested")
     db.commit()
     return deal
@@ -215,7 +218,7 @@ def request_override(db: Session, *, principal: Principal, deal_id: str) -> Deal
 def approve_override(db: Session, gateway: StripeGateway, *, principal: Principal, deal_id: str,
                      reason: str) -> DealRequest:
     deal = _get_deal(db, principal.tenant_id, deal_id, lock=True)
-    if principal.actor == deal.requested_by:
+    if principal.actor in (deal.requested_by, (deal.decision_json or {}).get(OVERRIDE_REQUESTED_BY)):
         db.rollback()
         raise HTTPException(status_code=403, detail="Another finance admin must approve this.")
     reason = reason.strip()
