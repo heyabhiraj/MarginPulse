@@ -192,13 +192,59 @@ def test_test_clock_customers_are_stamped_with_clock_time(db, tenant, fake_strip
     assert [n for n, _ in fake_stripe.calls].count("customer_now") == 1
 
 
-def test_clock_lookup_failure_leaves_calls_unclaimed(db, tenant, fake_stripe):
-    tenant.customers["bluefin"].stripe_clock_id = "clock_demo"
+def test_failing_clock_lookup_does_not_block_other_customers(db, tenant, fake_stripe, caplog):
+    tenant.customers["bluefin"].stripe_clock_id = "clock_gone"
+    tenant.customers["northwind"].stripe_clock_id = "clock_ok"
     db.commit()
-    add_calls(db, tenant.customers["bluefin"], minutes=10, cost_micros_per_min=45_000, calls=2)
-    fake_stripe.fail_next["customer_now"] = RuntimeError("network down")
-    with pytest.raises(RuntimeError):
-        claim_batches(db, now=1000, clock_time=fake_stripe.customer_now)
-    db.rollback()
-    assert db.query(MeterBatch).count() == 0 and db.query(Call).filter(Call.meter_batch_id.is_(None)).count() == 2
-    assert [b.meter_timestamp for b in claim_batches(db, now=1000, clock_time=fake_stripe.customer_now)] == [fake_stripe.now]
+    for name in ("bluefin", "lantern", "northwind"):
+        add_calls(db, tenant.customers[name], minutes=10, cost_micros_per_min=45_000, calls=2)
+    real = fake_stripe.customer_now
+
+    def flaky(stripe_customer_id):
+        if stripe_customer_id == "cus_bluefin":
+            raise RuntimeError("sk_test_SECRET boom")
+        return real(stripe_customer_id)
+    fake_stripe.customer_now = flaky
+    fake_stripe.now = 5_000
+    with caplog.at_level("WARNING"):
+        assert run_metering_tick(db, fake_stripe, now=90_000).sent == 2
+    assert "clock_gone" in caplog.text and "RuntimeError" in caplog.text and "SECRET" not in caplog.text
+    assert {e["stripe_customer_id"] for e in fake_stripe.meter_events} == {"cus_lantern", "cus_northwind"}
+    unclaimed = db.query(Call).filter(Call.meter_batch_id.is_(None)).all()
+    assert len(unclaimed) == 2 and {c.end_customer_id for c in unclaimed} == {tenant.customers["bluefin"].id}
+
+    fake_stripe.customer_now = real  # lookup fixed: next tick claims and sends them
+    assert run_metering_tick(db, fake_stripe, now=90_060).sent == 1
+    assert db.query(Call).filter(Call.meter_batch_id.is_(None)).count() == 0
+    assert {e["stripe_customer_id"]: e["timestamp"] for e in fake_stripe.meter_events}["cus_bluefin"] == 5_000
+    assert len(fake_stripe.meter_events) == 3
+
+
+def test_clock_time_resolved_once_per_clock_outside_lock(db, tenant, fake_stripe, monkeypatch):
+    for name in ("bluefin", "northwind"):
+        tenant.customers[name].stripe_clock_id = "clock_demo"
+    tenant.customers["lantern"].stripe_clock_id = "clock_other"
+    db.commit()
+    for name in ("bluefin", "lantern", "northwind"):
+        add_calls(db, tenant.customers[name], minutes=10, cost_micros_per_min=45_000, calls=2)
+    import app.metering as metering
+    state = {"in_claim": False}
+    real_claim = metering.claim_batches
+
+    def spy_claim(*a, **k):
+        state["in_claim"] = True
+        try:
+            return real_claim(*a, **k)
+        finally:
+            state["in_claim"] = False
+    monkeypatch.setattr(metering, "claim_batches", spy_claim)
+    real = fake_stripe.customer_now
+    seen = []
+
+    def watched(cid):
+        seen.append(state["in_claim"])
+        return real(cid)
+    fake_stripe.customer_now = watched
+    assert run_metering_tick(db, fake_stripe, now=90_000).sent == 3
+    assert seen == [False, False]  # one lookup per distinct clock, none inside the claim
+    assert [n for n, _ in fake_stripe.calls].count("customer_now") == 2

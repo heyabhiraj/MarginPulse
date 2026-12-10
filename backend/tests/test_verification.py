@@ -318,3 +318,22 @@ def test_two_metered_prices_on_one_invoice_stay_held(db, tenant, fake_stripe):
     v = on_invoice_created(db, fake_stripe, invoice_id="in_n", now=P1 + 600)
     assert v.status == "held" and v.diff_json == {"reason": "more than one usage price or period on invoice"}
     assert not any(n == "finalize_and_pay" for n, _ in fake_stripe.calls)
+
+
+def test_same_price_different_periods_is_held(db, tenant, fake_stripe):
+    from app.stripe_gateway import InvoiceLine
+    sent(db, tenant, "northwind", 18_010)
+    other = InvoiceLine(id="il_other", price_id="price_std", quantity=10, amount_cents=100, period_start=P1,
+                        period_end=P1 + 31 * 86400, metadata={})
+    _tiered_draft(fake_stripe, "in_p", "cus_northwind", [(10_000, 120_000), (8_000, 80_000)], extra=[other])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_p", now=P1 + 600)
+    assert v.status == "held" and v.diff_json == {"reason": "more than one usage price or period on invoice"}
+    assert not any(n == "finalize_and_pay" for n, _ in fake_stripe.calls)
+
+
+def test_zero_quantity_tier_line_is_harmless(db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    _tiered_draft(fake_stripe, "in_z", "cus_lantern",
+                  [(10_000, 120_000), (40_000, 400_000), (10_050, 90_450), (0, 0)])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_z", now=P1 + 600)
+    assert (v.status, v.stripe_quantity, v.stripe_amount_cents) == ("paid", 60_050, 610_450)

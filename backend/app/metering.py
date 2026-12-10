@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
@@ -43,35 +42,64 @@ class SendReport:
         return SendReport(self.sent + other.sent, self.failed + other.failed, self.dead + other.dead)
 
 
+def _unclaimed_calls():
+    return (Call.meter_batch_id.is_(None), Call.billable_minutes > 0,
+            EndCustomer.stripe_customer_id.is_not(None), EndCustomer.stripe_customer_id != "")
+
+
+def resolve_clock_times(db: Session, gateway: StripeGateway) -> dict[str, int]:
+    """Read each distinct test clock's frozen time, before any row lock is taken (ruling R-51).
+
+    Only clocks of customers with unclaimed billable calls are read, once each. A clock whose lookup fails is logged
+    (clock id and exception type only) and left out of the map: `claim_batches` then leaves that clock's customers
+    unclaimed for this tick and still claims everyone else.
+    """
+    clocks = db.execute(
+        select(EndCustomer.stripe_clock_id, func.min(EndCustomer.stripe_customer_id))
+        .join(Call, Call.end_customer_id == EndCustomer.id)
+        .where(*_unclaimed_calls(), EndCustomer.stripe_clock_id.is_not(None), EndCustomer.stripe_clock_id != "")
+        .group_by(EndCustomer.stripe_clock_id).order_by(EndCustomer.stripe_clock_id)).all()
+    db.rollback()  # end the read transaction: no Stripe call happens while a transaction is open
+    times: dict[str, int] = {}
+    for clock_id, stripe_customer_id in clocks:
+        try:
+            times[clock_id] = int(gateway.customer_now(stripe_customer_id))
+        except Exception as exc:
+            log.warning("Test clock %s: time lookup failed (%s); its customers are skipped this tick",
+                        clock_id, type(exc).__name__)
+    return times
+
+
 def claim_batches(db: Session, *, now: int, limit: int = CLAIM_LIMIT,
-                  clock_time: Callable[[str], int] | None = None) -> list[MeterBatch]:
+                  clock_times: dict[str, int] | None = None) -> list[MeterBatch]:
     """Batch every unbatched call with billable minutes, one batch per end customer; commits.
 
     A customer on a Stripe test clock lives in clock time: Stripe rejects its meter event when stamped later than
-    the clock's frozen time + 300 s and bills it by that time. Its batch is stamped `clock_time(stripe_customer_id)`
-    (read once per clock per claim; a failing read raises before anything is claimed); everyone else gets `now`.
+    the clock's frozen time + 300 s and bills it by that time. With `clock_times` (from `resolve_clock_times`,
+    read outside this transaction) its batch is stamped `clock_times[clock_id]`; customers whose clock is missing
+    from the map are skipped and stay unclaimed. Everyone else gets `now`. Without `clock_times` all get `now`.
 
     `FOR UPDATE OF calls SKIP LOCKED` (PostgreSQL; ignored by SQLite) keeps concurrent workers from claiming the
     same calls.
     """
+    where = list(_unclaimed_calls())
+    if clock_times is not None:
+        where.append(or_(EndCustomer.stripe_clock_id.is_(None), EndCustomer.stripe_clock_id == "",
+                         EndCustomer.stripe_clock_id.in_(list(clock_times))))
     rows = db.execute(
         select(Call.id, Call.tenant_id, Call.end_customer_id, Call.billable_minutes, EndCustomer.stripe_customer_id,
                EndCustomer.stripe_clock_id)
         .join(EndCustomer, EndCustomer.id == Call.end_customer_id)
-        .where(Call.meter_batch_id.is_(None), Call.billable_minutes > 0,
-               EndCustomer.stripe_customer_id.is_not(None), EndCustomer.stripe_customer_id != "")
+        .where(*where)
         .order_by(Call.id).limit(limit)
         .with_for_update(of=Call, skip_locked=True)).all()
 
-    clock_now: dict[str, int] = {}
     groups: dict[str, tuple[MeterBatch, list[int]]] = {}
     for call_id, tenant_id, end_customer_id, minutes, stripe_customer_id, clock_id in rows:
         if end_customer_id not in groups:
             stamp = now
-            if clock_id and clock_time is not None:
-                if clock_id not in clock_now:
-                    clock_now[clock_id] = int(clock_time(stripe_customer_id))
-                stamp = clock_now[clock_id]
+            if clock_id and clock_times is not None:
+                stamp = clock_times[clock_id]
             batch_id = str(uuid.uuid4())
             groups[end_customer_id] = (MeterBatch(
                 id=batch_id, identifier=f"mpb_{batch_id}", tenant_id=tenant_id, end_customer_id=end_customer_id,
@@ -178,5 +206,5 @@ def run_metering_tick(db: Session, gateway: StripeGateway, *, now: int) -> SendR
     """Retry due batches first (a crash may have left claimed, unsent ones), then claim new calls and send them."""
     event_name = settings.voice_meter_event_name
     report = send_due_batches(db, gateway, event_name=event_name, now=now)
-    claim_batches(db, now=now, clock_time=gateway.customer_now)
+    claim_batches(db, now=now, clock_times=resolve_clock_times(db, gateway))
     return report + send_due_batches(db, gateway, event_name=event_name, now=now)
