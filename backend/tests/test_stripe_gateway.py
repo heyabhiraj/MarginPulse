@@ -181,11 +181,11 @@ def test_hold_and_invoice_item(client, gw):
     gw.hold_invoice("in_1")
     client.v1.invoices.update.assert_called_once_with("in_1", {"auto_advance": False})
     item = gw.add_invoice_item(customer="cus_1", invoice_id="in_1", amount_cents=-100, description="Correction",
-                               metadata={"marginpulse_verification": "in_1"})
+                               metadata={"marginpulse_verification": "in_1"}, idempotency_key="in_1:0:-100")
     assert item == "ii_9"
     client.v1.invoice_items.create.assert_called_once_with({
         "customer": "cus_1", "invoice": "in_1", "amount": -100, "currency": "usd", "description": "Correction",
-        "metadata": {"marginpulse_verification": "in_1"}})
+        "metadata": {"marginpulse_verification": "in_1"}}, {"idempotency_key": "mp-correction-in_1:0:-100"})
 
 
 def test_create_customer_sends_name_and_address_and_attaches_the_card(client, gw):

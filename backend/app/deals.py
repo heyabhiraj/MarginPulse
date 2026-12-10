@@ -103,6 +103,8 @@ def _audit(db: Session, principal: Principal, deal: DealRequest, action: str, **
     details = {"kind": deal.kind, "params": deal.params_json, "status": deal.status,
                "allowed": decision.get("allowed"), "explanation": decision.get("explanation"),
                "approver": deal.approver, "stripe_object_id": deal.stripe_object_id, **extra}
+    if deal.effective_at is not None:  # R2: when the reprice takes effect and when the customer must be told
+        details.update(effective_at=_to_ts(deal.effective_at), notice_due_at=_to_ts(deal.notice_due_at))
     record_audit(db, tenant_id=deal.tenant_id, actor=principal.actor, actor_kind=principal.kind, action=action,
                  subject_type="deal", subject_id=deal.id, details=details)
 

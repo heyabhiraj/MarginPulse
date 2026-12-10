@@ -17,6 +17,7 @@ class FakeStripeGateway:
         self.meters: dict[str, str] = {}
         self.prices: dict[str, str] = {}
         self.held: set[str] = set()
+        self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
         self._n: dict[str, int] = {}
 
     def _next(self, prefix: str) -> str:
@@ -131,15 +132,21 @@ class FakeStripeGateway:
         self._record("hold_invoice", invoice_id=invoice_id)
         self.held.add(invoice_id)
 
-    def add_invoice_item(self, *, customer, invoice_id, amount_cents, description, metadata) -> str:
+    def add_invoice_item(self, *, customer, invoice_id, amount_cents, description, metadata,
+                         idempotency_key=None) -> str:
         self._record("add_invoice_item", customer=customer, invoice_id=invoice_id,
-                     amount_cents=amount_cents, description=description, metadata=metadata)
+                     amount_cents=amount_cents, description=description, metadata=metadata,
+                     idempotency_key=idempotency_key)
+        if idempotency_key in self.idempotent_items:  # Stripe replays the first response, creates nothing
+            return self.idempotent_items[idempotency_key]
         inv = self.invoices[invoice_id]
         item_id = self._next("ii")
         line = InvoiceLine(id=item_id, price_id=None, quantity=1, amount_cents=amount_cents,
                            period_start=inv.lines[0].period_start if inv.lines else 0,
                            period_end=inv.lines[0].period_end if inv.lines else 0, metadata=dict(metadata))
         self.invoices[invoice_id] = replace(inv, lines=(*inv.lines, line), total_cents=inv.total_cents + amount_cents)
+        if idempotency_key is not None:
+            self.idempotent_items[idempotency_key] = item_id
         return item_id
 
     def finalize_and_pay(self, invoice_id) -> InvoiceInfo:

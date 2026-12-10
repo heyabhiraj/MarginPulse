@@ -425,16 +425,19 @@ def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principa
             raise ValueError(f"This invoice cannot be corrected: {reason}")
         needed = cmp.expected_amount_cents - (cmp.stripe_amount_cents + cmp.correction_cents)
         if needed != 0:
-            minutes = abs(cmp.stripe_quantity - cmp.ledger_quantity)
-            if cmp.stripe_quantity > cmp.ledger_quantity:
-                description = f"Correction: {minutes} unverified minutes removed (MarginPulse)"
-            elif cmp.stripe_quantity == cmp.ledger_quantity:
+            extra_minutes = cmp.stripe_quantity - cmp.ledger_quantity
+            if needed < 0 and extra_minutes > 0:
+                description = f"Correction: {extra_minutes} unverified minutes removed (MarginPulse)"
+            elif needed > 0 and extra_minutes < 0:
+                description = f"Correction: {-extra_minutes} unbilled minutes added (MarginPulse)"
+            else:  # same minutes, or minutes that point the other way from the amount
                 description = "Correction: amount adjusted to match the call ledger (MarginPulse)"
-            else:
-                description = f"Correction: {minutes} unbilled minutes added (MarginPulse)"
+            # Same invoice, same corrections already on it, same amount needed → Stripe replays the first item, so
+            # two requests that read the invoice before either item landed add it once.
             item_id = gateway.add_invoice_item(
                 customer=inv.customer, invoice_id=invoice_id, amount_cents=needed, description=description,
-                metadata={CORRECTION_KEY: invoice_id})
+                metadata={CORRECTION_KEY: invoice_id},
+                idempotency_key=f"{invoice_id}:{cmp.correction_cents}:{needed}")
             row.updated_at = _dt(now)
             _audit(db, row, "invoice.corrected", actor=(principal.actor, principal.kind), details={
                 "amount_cents": needed, "description": description, "invoice_item_id": item_id,

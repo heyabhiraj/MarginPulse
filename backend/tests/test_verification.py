@@ -383,3 +383,57 @@ def test_a_lone_zero_usage_line_is_still_verified_against_the_ledger(db, tenant,
     _tiered_draft(fake_stripe, "in_n", "cus_northwind", [(0, 0)])
     v = on_invoice_created(db, fake_stripe, invoice_id="in_n", now=P1 + 600)
     assert v.status == "held" and v.diff_json["delta_minutes"] == -100
+
+
+# --- M1: corrections are idempotent at Stripe and described by the amount's sign ------------------------------
+
+def test_correction_carries_an_idempotency_key_from_the_invoice_state(db, tenant, fake_stripe, finance_principal):
+    held_bluefin(db, tenant, fake_stripe)
+    apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
+    item = [k for n, k in fake_stripe.calls if n == "add_invoice_item"][0]
+    assert item["idempotency_key"] == "in_b:0:-200"  # invoice, corrections already on it, amount needed
+
+
+def test_two_corrections_from_the_same_invoice_read_add_one_item(db, tenant, fake_stripe, finance_principal):
+    # Two requests (a double click, a retry after a lost response) read the invoice before either item landed.
+    held_bluefin(db, tenant, fake_stripe)
+    stale = fake_stripe.invoices["in_b"]
+    real_get = fake_stripe.get_invoice
+    reads = {"n": 0}
+
+    def lagging_get(invoice_id):
+        reads["n"] += 1
+        return stale if reads["n"] <= 3 else real_get(invoice_id)  # both requests' reads miss the first item
+
+    fake_stripe.get_invoice = lagging_get
+    assert apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900).status == "held"
+    v = apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 950)
+    keys = [k["idempotency_key"] for n, k in fake_stripe.calls if n == "add_invoice_item"]
+    assert keys == ["in_b:0:-200", "in_b:0:-200"]
+    corrections = [ln for ln in fake_stripe.invoices["in_b"].lines if ln.metadata.get("marginpulse_verification")]
+    assert len(corrections) == 1 and v.status == "paid" and fake_stripe.invoices["in_b"].total_cents == 421_200
+
+
+@pytest.mark.parametrize("stripe_qty, stripe_cents, needed", [
+    (40_140, 421_000, 200),   # more minutes than the ledger, yet priced too low: nothing is "removed"
+    (40_100, 421_500, -300),  # fewer minutes than the ledger, yet priced too high: nothing is "added"
+])
+def test_correction_wording_follows_the_amount_when_minutes_point_the_other_way(
+        db, tenant, fake_stripe, finance_principal, stripe_qty, stripe_cents, needed):
+    sent(db, tenant, "bluefin", 40_120)  # the ledger prices 40,120 min at 421,200 cents
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", stripe_qty, stripe_cents, P0, P1)
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600).status == "held"
+    v = apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
+    item = [k for n, k in fake_stripe.calls if n == "add_invoice_item"][0]
+    assert item["amount_cents"] == needed
+    assert item["description"] == "Correction: amount adjusted to match the call ledger (MarginPulse)"
+    assert v.status == "paid"
+
+
+def test_unbilled_minutes_are_added(db, tenant, fake_stripe, finance_principal):
+    sent(db, tenant, "bluefin", 40_120)
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", 40_100, 421_000, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
+    item = [k for n, k in fake_stripe.calls if n == "add_invoice_item"][0]
+    assert item["amount_cents"] == 200 and item["description"] == "Correction: 20 unbilled minutes added (MarginPulse)"

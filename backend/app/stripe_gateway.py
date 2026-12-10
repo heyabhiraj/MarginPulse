@@ -73,7 +73,7 @@ class StripeGateway(Protocol):
     def schedule_plan_change(self, *, subscription_id: str, new_price_ids: list[str], effective_at: int, idempotency_key: str) -> str: ...
     def get_invoice(self, invoice_id: str) -> InvoiceInfo: ...
     def hold_invoice(self, invoice_id: str) -> None: ...
-    def add_invoice_item(self, *, customer: str, invoice_id: str, amount_cents: int, description: str, metadata: dict) -> str: ...
+    def add_invoice_item(self, *, customer: str, invoice_id: str, amount_cents: int, description: str, metadata: dict, idempotency_key: str) -> str: ...
     def finalize_and_pay(self, invoice_id: str) -> InvoiceInfo: ...
     def create_checkout_session(self, *, price_ids: list[str], metered_price_ids: list[str], success_url: str, cancel_url: str, metadata: dict) -> str: ...
 
@@ -327,10 +327,12 @@ class LiveStripeGateway:
         self._v1.invoices.update(invoice_id, {"auto_advance": False})
 
     def add_invoice_item(self, *, customer: str, invoice_id: str, amount_cents: int, description: str,
-                         metadata: dict) -> str:
+                         metadata: dict, idempotency_key: str) -> str:
+        """Stripe returns the first item again for a repeated key (24 h), so a duplicate request adds nothing."""
         return self._v1.invoice_items.create({
             "customer": customer, "invoice": invoice_id, "amount": amount_cents, "currency": "usd",
-            "description": description, "metadata": metadata})["id"]
+            "description": description, "metadata": metadata},
+            {"idempotency_key": f"mp-correction-{idempotency_key}"})["id"]
 
     def finalize_and_pay(self, invoice_id: str) -> InvoiceInfo:
         """Finalize only a draft (keeping auto_advance off), pay unless already paid (R-17: tolerate retries)."""

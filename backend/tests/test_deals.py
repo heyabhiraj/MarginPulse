@@ -241,3 +241,17 @@ def test_override_request_records_who_asked(api, tenant, db):
     db.expire_all()
     assert db.get(DealRequest, deal["id"]).decision_json["override_requested_by"] == "finance@aurva.example"
     assert _audits(db, deal["id"], "deal.override_requested")[0]["status"] == "override_pending"
+
+
+def test_applied_reprice_audit_records_the_r2_dates(api, tenant, db, fake_stripe):
+    seed(db, tenant); fake_stripe.now = ts("2026-12-10"); api.login("finance@aurva.example")
+    body = api.post("/api/v1/deals", json={"end_customer_id": tenant.customers["bluefin"].id, "kind": "reprice",
+                                           "plan_key": "premium"}).json()
+    applied = _audits(db, body["id"], "deal.applied")[0]
+    assert applied["effective_at"] == ts("2027-01-10") and applied["notice_due_at"] == ts("2026-12-27")
+
+
+def test_applied_discount_audit_has_no_r2_dates(api, tenant, db):
+    seed(db, tenant); api.login("sales@aurva.example")
+    applied = _audits(db, discount(api, tenant.customers["lantern"], 30).json()["id"], "deal.applied")[0]
+    assert "effective_at" not in applied and "notice_due_at" not in applied
