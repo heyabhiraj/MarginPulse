@@ -167,7 +167,12 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
     for ev in db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant_id,
                                                   AuditEvent.action == "demo.injected_duplicate",
                                                   AuditEvent.subject_type == "end_customer")):
-        details = json.loads(ev.details_json)
+        try:
+            details = json.loads(ev.details_json)
+        except (TypeError, ValueError):
+            continue  # a malformed audit row must not break the sync
+        if not isinstance(details, dict):
+            continue
         if isinstance(details.get("timestamp"), int) and isinstance(details.get("minutes"), int):
             injected_events.setdefault(ev.subject_id, []).append((details["timestamp"], details["minutes"]))
     out = []
@@ -180,7 +185,10 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
             .where(Call.end_customer_id == ec.id, (MeterBatch.id.is_(None)) | (MeterBatch.status != "sent"))) or 0)
         stripe = gateway.meter_event_total(meter_id=meter_id, stripe_customer_id=ec.stripe_customer_id,
                                            start=ec.period_start, end=now + 300)
-        injected = sum(m for ts, m in injected_events.get(ec.id, []) if ec.period_start <= ts < now + 300)
+        # Same minute alignment as the live meter_event_total window (floor start, ceil end).
+        win_start = ec.period_start - ec.period_start % 60
+        win_end = now + 300 + (-(now + 300) % 60)
+        injected = sum(m for ts, m in injected_events.get(ec.id, []) if win_start <= ts < win_end)
         out.append({"external_ref": ec.external_ref, "name": ec.name, "ledger_minutes": ledger,
                     "stripe_minutes": stripe, "pending_minutes": pending, "injected_minutes": injected,
                     "ok": stripe == ledger + injected and pending == 0})
