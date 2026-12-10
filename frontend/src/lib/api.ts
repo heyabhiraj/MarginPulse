@@ -1,0 +1,156 @@
+/**
+ * Typed client for the MarginPulse API. Every call goes through `api()`: same-origin `/api/v1` (Next rewrites
+ * it to the backend), the session cookie (`credentials: "include"`), JSON in and out, and the backend's error
+ * envelope `{"error": {"code", "message", "request_id"}}` turned into an `ApiError`.
+ */
+import type {
+  AuditKind,
+  AuditList,
+  AuditVerify,
+  CheckoutLinkBody,
+  Deal,
+  DealList,
+  Decision,
+  DemoProgress,
+  DemoStripeSync,
+  EnforcementMode,
+  EvaluateDealBody,
+  Invoice,
+  InvoiceList,
+  LoginResponse,
+  MarginDetail,
+  MarginList,
+  Me,
+  SetupStatus,
+  SubmitDealBody,
+} from "./types";
+
+export const API_PREFIX = "/api/v1";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly requestId?: string;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, requestId?: string, details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+    this.details = details;
+  }
+}
+
+/** Wrap anything thrown (network failure, bug) as an ApiError so callers handle one shape. */
+export function toApiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error;
+  const message = error instanceof Error && error.message ? error.message : "Could not reach MarginPulse.";
+  return new ApiError(0, "network_error", message);
+}
+
+type ErrorBody = {
+  error?: { code?: unknown; message?: unknown; request_id?: unknown; details?: unknown };
+  detail?: unknown;
+};
+
+function messageOf(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value;
+  return undefined;
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const url = path.startsWith(`${API_PREFIX}/`) ? path : `${API_PREFIX}${path.startsWith("/") ? "" : "/"}${path}`;
+  const headers = new Headers(init.headers);
+  if (!headers.has("Accept")) headers.set("Accept", "application/json");
+  if (typeof init.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+
+  let response: Response;
+  try {
+    response = await fetch(url, { ...init, headers, credentials: "include" });
+  } catch (error) {
+    throw toApiError(error);
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    body = undefined; // empty or non-JSON body
+  }
+
+  if (!response.ok) {
+    const envelope = (body ?? {}) as ErrorBody;
+    const err = envelope.error ?? {};
+    // `?.` because test doubles often stub only `ok` and `json()`.
+    const requestId = messageOf(err.request_id) ?? response.headers?.get?.("X-Request-ID") ?? undefined;
+    // Starlette's own 404/405 (unknown route) skip the envelope and send {"detail": "Not Found"}.
+    const message = messageOf(err.message) ?? messageOf(envelope.detail) ?? (response.statusText || "Request failed");
+    throw new ApiError(response.status ?? 0, messageOf(err.code) ?? "http_error", message, requestId, err.details);
+  }
+  return body as T;
+}
+
+const post = <T>(path: string, body?: unknown) =>
+  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+const put = <T>(path: string, body: unknown) => api<T>(path, { method: "PUT", body: JSON.stringify(body) });
+const id = encodeURIComponent;
+
+// --- auth (legacy routes in backend/app/main.py) ------------------------------------------------------------
+
+export const me = () => api<Me>("/auth/me");
+export const login = (email: string, password: string) => post<LoginResponse>("/auth/login", { email, password });
+export const logout = () => post<{ logged_out: boolean }>("/auth/logout");
+
+// --- margin -----------------------------------------------------------------------------------------------
+
+export const getMarginCustomers = () => api<MarginList>("/margin/customers");
+export const getMarginCustomer = (customerId: string) => api<MarginDetail>(`/margin/customers/${id(customerId)}`);
+
+// --- deals ------------------------------------------------------------------------------------------------
+
+/** Dry run: no record, no Stripe call. */
+export const evaluateDeal = (body: EvaluateDealBody) => post<Decision>("/deals/evaluate", body);
+export const submitDeal = (body: SubmitDealBody) => post<Deal>("/deals", body);
+export const listDeals = () => api<DealList>("/deals");
+export const requestOverride = (dealId: string) => post<Deal>(`/deals/${id(dealId)}/override-request`);
+export const approveOverride = (dealId: string, reason: string) => post<Deal>(`/deals/${id(dealId)}/approve`, { reason });
+/** Ruling R-16: re-run a `failed` deal (idempotent on the Stripe side). */
+export const retryDeal = (dealId: string) => post<Deal>(`/deals/${id(dealId)}/retry`);
+
+// --- invoices ---------------------------------------------------------------------------------------------
+
+export const listInvoices = () => api<InvoiceList>("/invoices");
+export const recheckInvoice = (invoiceId: string) => post<Invoice>(`/invoices/${id(invoiceId)}/recheck`);
+export const correctInvoice = (invoiceId: string) => post<Invoice>(`/invoices/${id(invoiceId)}/correct`);
+export const releaseInvoice = (invoiceId: string, reason: string) =>
+  post<Invoice>(`/invoices/${id(invoiceId)}/release`, { reason });
+
+// --- audit ------------------------------------------------------------------------------------------------
+
+export const listAudit = (opts: { kind?: AuditKind; limit?: number } = {}) => {
+  const qs = new URLSearchParams();
+  if (opts.kind) qs.set("kind", opts.kind);
+  if (opts.limit) qs.set("limit", String(opts.limit));
+  const query = qs.toString();
+  return api<AuditList>(`/audit${query ? `?${query}` : ""}`);
+};
+export const verifyAudit = () => api<AuditVerify>("/audit/verify");
+
+// --- setup --------------------------------------------------------------------------------------------------
+
+export const getSetupStatus = () => api<SetupStatus>("/setup/status");
+export const setMode = (mode: EnforcementMode) => put<{ mode: EnforcementMode }>("/setup/mode", { mode });
+export const createCheckoutLink = (body: CheckoutLinkBody) => post<{ url: string }>("/setup/checkout-link", body);
+export const syncStripe = () => post<{ imported: number }>("/setup/sync-stripe");
+
+// --- demo console (404 unless APP_ENV=development and DEMO_CONSOLE=true; finance admins only) ----------------
+
+/** Starts the month simulation; 409 if one is already running. Returns the progress snapshot. */
+export const demoSimulate = () => post<DemoProgress>("/demo/simulate");
+export const demoProgress = () => api<DemoProgress>("/demo/progress");
+export const demoStripeSync = () => api<DemoStripeSync>("/demo/stripe-sync");
+export const demoInjectDuplicate = (endCustomerId: string, minutes = 20) =>
+  post<{ identifier: string; minutes: number }>("/demo/inject-duplicate", { end_customer_id: endCustomerId, minutes });
+export const demoAdvanceClock = () => post<{ advanced_to: number }>("/demo/advance-clock");

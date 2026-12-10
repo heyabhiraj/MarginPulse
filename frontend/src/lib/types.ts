@@ -1,0 +1,253 @@
+/**
+ * Response shapes for the MarginPulse API (`/api/v1`).
+ *
+ * Typed from backend/app/routers/{calls,margin,deals,invoices,audit}.py and the legacy auth routes in
+ * backend/app/main.py. Setup and demo shapes come from the product spec §9 and the Task 13/14 interfaces
+ * (those routers are not built yet).
+ *
+ * Units (product spec §5): money in integer **cents**, costs in integer **micros** (1 USD = 1,000,000),
+ * margins and floors in **basis points** (2500 = 25%).
+ * Times (ruling R-15): `period_start`, `period_end`, `effective_at`, `notice_due_at` are unix seconds;
+ * `created_at`, `started_at`, `first_seen_at`, `updated_at` are ISO-8601 strings.
+ */
+
+export type UnixSeconds = number;
+export type IsoDateTime = string;
+
+// --- auth -------------------------------------------------------------------------------------------------
+
+export type Role = "finance_admin" | "deal_desk";
+
+/** `GET /auth/me`. `role` is only present once the backend exposes it; the shell hides the role chip otherwise. */
+export type Me = { email: string; customer_id: string; role?: Role | null };
+export type LoginResponse = { user: Me };
+
+// --- margin -----------------------------------------------------------------------------------------------
+
+export type EnforcementMode = "shadow" | "enforce";
+export type MarginStatus = "healthy" | "at_risk" | "below_floor" | "no_usage";
+export type CostComponent = "stt" | "llm" | "tts" | "telephony";
+/** Cost per billable minute by component, in micros. */
+export type CostMix = Record<CostComponent, number>;
+
+/** One customer's snapshot. `no_usage` (ruling R-13) has null price/cost per minute and null margin. */
+export type MarginSnapshot = {
+  end_customer_id: string;
+  external_ref: string;
+  name: string;
+  country: string;
+  plan_key: string;
+  minutes: number;
+  revenue_cents: number;
+  cost_micros: number;
+  price_micros_per_min: number | null;
+  cost_micros_per_min: number | null;
+  margin_bps: number | null;
+  status: MarginStatus;
+  cost_mix_micros_per_min: CostMix;
+};
+
+export type LatestCall = {
+  call_id: string;
+  customer: string | null;
+  started_at: IsoDateTime;
+  billable_minutes: number;
+  cost_total_micros: number;
+};
+
+/** `GET /margin/customers` — sorted worst margin first, `no_usage` last. */
+export type MarginList = {
+  customers: MarginSnapshot[];
+  totals: {
+    minutes: number;
+    revenue_cents: number;
+    cost_micros: number;
+    margin_bps: number | null;
+    below_floor_count: number;
+  };
+  policy: { floor_bps: number; enforcement_mode: EnforcementMode };
+  period: { start: UnixSeconds | null; end: UnixSeconds | null };
+  latest_calls: LatestCall[];
+};
+
+export type CostBasis = { micros_per_min: number; minutes: number; source: "trailing_30d" | "default" };
+
+export type RecentCall = {
+  call_id: string;
+  started_at: IsoDateTime;
+  duration_seconds: number;
+  billable_minutes: number;
+  cost_total_micros: number;
+};
+
+/** `GET /margin/customers/{id}`. */
+export type MarginDetail = MarginSnapshot & {
+  basis: CostBasis;
+  min_price_micros_per_min: number;
+  recent_calls: RecentCall[];
+  deals: Deal[];
+};
+
+// --- deals ------------------------------------------------------------------------------------------------
+
+export type DealKind = "discount" | "reprice";
+export type DiscountDuration = "once" | "forever";
+/** Ruling R-16: `applying` is the write-ahead state, `failed` carries `last_error` and can be retried. */
+export type DealStatus =
+  | "allowed"
+  | "blocked"
+  | "would_block"
+  | "override_pending"
+  | "overridden"
+  | "applying"
+  | "applied"
+  | "failed";
+export type RequesterKind = "user" | "api" | "agent";
+
+/** R1 verdict (`POST /deals/evaluate`, and `decision` on a deal). */
+export type Decision = {
+  allowed: boolean;
+  rule: "R1";
+  cost_micros_per_min: number;
+  min_price_micros_per_min: number;
+  price_micros_per_min: number;
+  margin_bps_after: number | null;
+  volume_minutes: number;
+  basis_source: "trailing_30d" | "default";
+  explanation: string;
+};
+
+export type DealParams =
+  | { percent_off: number; duration: DiscountDuration }
+  | { plan_key: string };
+
+export type Deal = {
+  id: string;
+  end_customer_id: string;
+  customer: string | null;
+  kind: DealKind;
+  params: DealParams;
+  status: DealStatus;
+  requested_by: string;
+  requester_kind: RequesterKind;
+  decision: (Decision & { last_error?: string }) | null;
+  approver: string | null;
+  override_reason: string | null;
+  stripe_object_id: string | null;
+  last_error: string | null;
+  effective_at: UnixSeconds | null;
+  notice_due_at: UnixSeconds | null;
+  created_at: IsoDateTime;
+};
+
+export type DealList = { items: Deal[]; pending: Deal[] };
+
+export type EvaluateDealBody = {
+  end_customer_id: string;
+  kind: DealKind;
+  percent_off?: number;
+  plan_key?: string;
+};
+export type SubmitDealBody = EvaluateDealBody & { duration?: DiscountDuration };
+
+// --- invoices ---------------------------------------------------------------------------------------------
+
+export type InvoiceStatus =
+  | "verifying"
+  | "waiting"
+  | "verified"
+  | "held"
+  | "released"
+  | "paid"
+  | "payment_failed"
+  | "not_checked"
+  | "shadow_match"
+  | "shadow_mismatch";
+
+/** Ruling R-21: a held invoice Stripe charged before MarginPulse verified it carries this reason. */
+export const CHARGED_OUTSIDE_REASON = "charged outside MarginPulse before verification";
+
+/** `diff_json` as written by backend/app/verification.py. Every key is optional; unknown keys pass through. */
+export type InvoiceDiff = {
+  stripe_quantity?: number;
+  ledger_quantity?: number;
+  delta_minutes?: number;
+  delta_cents?: number;
+  reason?: string;
+  pending_batches?: number;
+  stripe_status?: string;
+  card_last4?: string | null;
+  last_error?: string;
+  stripe_payment_failed?: boolean;
+  [key: string]: unknown;
+};
+
+export type Invoice = {
+  stripe_invoice_id: string;
+  end_customer_id: string;
+  customer: string | null;
+  period_start: UnixSeconds | null;
+  period_end: UnixSeconds | null;
+  status: InvoiceStatus;
+  stripe_quantity: number | null;
+  ledger_quantity: number | null;
+  stripe_amount_cents: number | null;
+  expected_amount_cents: number | null;
+  correction_cents: number | null;
+  invoice_total_cents: number | null;
+  ledger_cost_micros: number | null;
+  realized_margin_bps: number | null;
+  card_last4: string | null;
+  diff_json: InvoiceDiff | null;
+  first_seen_at: IsoDateTime;
+  updated_at: IsoDateTime;
+};
+
+export type InvoiceList = { items: Invoice[]; held_count: number };
+
+// --- audit ------------------------------------------------------------------------------------------------
+
+export type AuditKind = "decisions" | "invoices" | "calls" | "settings";
+export type ActorKind = "user" | "api" | "agent" | "system" | string;
+
+export type AuditEvent = {
+  id: number;
+  actor: string;
+  actor_kind: ActorKind;
+  action: string;
+  subject_type: string;
+  subject_id: string;
+  details: Record<string, unknown>;
+  created_at: IsoDateTime;
+};
+
+export type AuditList = { items: AuditEvent[] };
+
+/** Ruling R-9: `ok: false` with `broken_at_id: null` means records are missing (not a tampered row). */
+export type ChainReport = { ok: boolean; length: number; broken_at_id: number | null; reason: string | null };
+export type AuditVerify = { calls: ChainReport; audit: ChainReport };
+
+// --- setup (backend/app/routers/setup.py) -------------------------------------------------------------------
+
+export type SetupCheckKey = "stripe" | "meter" | "plans" | "first_call" | "webhooks" | "meter_delivery";
+export type SetupCheck = { key: SetupCheckKey; ok: boolean; detail: string };
+export type SetupStatus = {
+  checks: SetupCheck[];
+  mode: EnforcementMode;
+  time_to_first_call_seconds: number | null;
+  policy: { floor_bps: number; notice_days: number; default_cost_micros_per_min: number; min_basis_minutes: number };
+};
+export type CheckoutLinkBody = { name: string; country: string; external_ref: string };
+
+// --- demo console (backend/app/routers/demo.py; 404 unless dev + DEMO_CONSOLE, finance admin only) ----------
+
+export type DemoProgress = { running: boolean; calls_done: number; calls_total: number; error: string | null };
+export type DemoStripeSyncRow = {
+  external_ref: string;
+  name: string;
+  ledger_minutes: number;
+  stripe_minutes: number;
+  pending_minutes: number;
+  ok: boolean;
+};
+export type DemoStripeSync = { customers: DemoStripeSyncRow[] };

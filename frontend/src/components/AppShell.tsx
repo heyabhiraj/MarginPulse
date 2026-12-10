@@ -1,0 +1,428 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+
+import { Icon, type IconName } from "./Icon";
+import { Brand } from "./Logomark";
+import { ToastProvider } from "./Toast";
+import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
+import { ago, periodLabel } from "../lib/format";
+import type { EnforcementMode, Me, Role } from "../lib/types";
+import { RETRY_MS, usePoll } from "../lib/usePoll";
+
+// --- navigation -----------------------------------------------------------------------------------------
+
+type NavItem = { id: string; label: string; href: string; icon: IconName };
+
+/** Sidebar order = demo order (UX spec §3). */
+export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: "Margin Guard",
+    items: [
+      { id: "pulse", label: "Margin Pulse", href: "/dashboard", icon: "pulse" },
+      { id: "deals", label: "Deal Desk", href: "/dashboard/deals", icon: "handshake" },
+      { id: "invoices", label: "Invoices", href: "/dashboard/invoices", icon: "receipt" },
+      { id: "audit", label: "Audit", href: "/dashboard/audit", icon: "shield" },
+    ],
+  },
+  {
+    label: "Workspace",
+    items: [
+      { id: "setup", label: "Setup", href: "/dashboard/setup", icon: "plug" },
+      { id: "import", label: "Quick check (CSV)", href: "/dashboard/import", icon: "table" },
+    ],
+  },
+];
+const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+function activeItem(pathname: string): NavItem {
+  const exact = NAV_ITEMS.find((item) => item.href !== "/dashboard" && (pathname === item.href || pathname.startsWith(`${item.href}/`)));
+  return exact ?? NAV_ITEMS[0]; // /dashboard and /dashboard/customers/* belong to Margin Pulse
+}
+
+export const ROLE_LABELS: Record<Role, string> = { finance_admin: "Finance admin", deal_desk: "Deal desk" };
+const roleLabel = (role?: string | null) => (role ? (ROLE_LABELS as Record<string, string>)[role] ?? role : null);
+
+const MODE_TIPS: Record<EnforcementMode, string> = {
+  shadow: "Shadow mode: MarginPulse records what it would block or hold, but doesn't stop anything.",
+  enforce: "Enforcing: blocks discounts below the floor and holds invoices that don't match the call ledger.",
+};
+
+const humanize = (id: string) => id.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+// --- shell context: signed-in user + page breadcrumb ------------------------------------------------------
+
+type ShellContextValue = { user: Me; setCrumb(label: string | null): void };
+const ShellContext = createContext<ShellContextValue | null>(null);
+
+/** The signed-in identity, or null outside the dashboard shell (e.g. a page rendered alone in a test). */
+export function useShellUser(): Me | null {
+  return useContext(ShellContext)?.user ?? null;
+}
+
+/** Let a page name the last breadcrumb, e.g. the customer on `/dashboard/customers/[id]`. No-op outside the shell. */
+export function useCrumb(label: string | null | undefined): void {
+  const ctx = useContext(ShellContext);
+  const setCrumb = ctx?.setCrumb;
+  useEffect(() => {
+    if (!setCrumb) return;
+    setCrumb(label ?? null);
+    return () => setCrumb(null);
+  }, [setCrumb, label]);
+}
+
+// --- live indicator ---------------------------------------------------------------------------------------
+
+/**
+ * "Live · updated 2s ago" / "Paused — retrying in 5s" (UX spec S1). Ticks every second but is deliberately not a
+ * live region: only meaningful changes are announced, never every poll (UX spec §8).
+ */
+export function LiveIndicator({ updatedAt, error, className }: { updatedAt?: number; error?: unknown; className?: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const paused = Boolean(error);
+  const text = paused
+    ? `Paused — retrying in ${RETRY_MS / 1000}s`
+    : updatedAt
+      ? `Live · updated ${ago(now - updatedAt)}`
+      : "Live · connecting…";
+  return (
+    <span className={`live${paused ? " paused" : ""}${className ? ` ${className}` : ""}`}>
+      <span className="live-dot" aria-hidden="true" />
+      <span className="live-text">{text}</span>
+    </span>
+  );
+}
+
+// --- shell -----------------------------------------------------------------------------------------------
+
+type AppShellProps = {
+  user: Me;
+  onSignOut(): void;
+  /** Called when a background poll gets 401 (session expired or revoked). */
+  onSessionExpired?(): void;
+  /** Demo console body (dev builds only; Task 21). */
+  demoConsole?: ReactNode;
+  children: ReactNode;
+};
+
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),[tabindex]:not([tabindex="-1"])';
+// Shell badges refresh a little slower than page data; pages poll their own data every 3 s.
+const SHELL_POLL_MS = 5000;
+
+export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, children }: AppShellProps) {
+  const pathname = usePathname() ?? "/dashboard";
+  const current = activeItem(pathname);
+  const [crumb, setCrumb] = useState<string | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [demoAvailable, setDemoAvailable] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
+  const profileBtnRef = useRef<HTMLButtonElement>(null);
+  const demoBtnRef = useRef<HTMLButtonElement>(null);
+
+  const margin = usePoll(getMarginCustomers, SHELL_POLL_MS);
+  const invoices = usePoll(listInvoices, SHELL_POLL_MS);
+
+  // The Demo button exists only when the dev-only demo console answers (404 everywhere else).
+  useEffect(() => {
+    let cancelled = false;
+    demoProgress()
+      .then(() => !cancelled && setDemoAvailable(true))
+      .catch(() => !cancelled && setDemoAvailable(false));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (margin.error?.status === 401 || invoices.error?.status === 401) onSessionExpired?.();
+  }, [margin.error, invoices.error, onSessionExpired]);
+
+  // Close the off-canvas nav and the profile menu on navigation; keep the tab title in sync.
+  useEffect(() => {
+    setNavOpen(false);
+    setMenuOpen(false);
+  }, [pathname]);
+  useEffect(() => {
+    document.title = `${crumb ?? current.label} · MarginPulse`;
+  }, [crumb, current.label]);
+
+  const closeNav = useCallback((restoreFocus: boolean) => {
+    setNavOpen(false);
+    if (restoreFocus) menuBtnRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (navOpen) sidebarRef.current?.querySelector<HTMLElement>(".nav a")?.focus();
+  }, [navOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!profileRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuOpen]);
+
+  // Escape closes the innermost open surface; Tab stays inside the sidebar while it is an overlay.
+  const onShellKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      if (menuOpen) {
+        setMenuOpen(false);
+        profileBtnRef.current?.focus();
+      } else if (navOpen) closeNav(true);
+      else if (demoOpen) {
+        setDemoOpen(false);
+        demoBtnRef.current?.focus();
+      } else return;
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Tab" && navOpen && sidebarRef.current) {
+      const items = Array.from(sidebarRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  const belowFloor = margin.data?.totals.below_floor_count ?? 0;
+  const held = invoices.data?.held_count ?? 0;
+  const mode = margin.data?.policy.enforcement_mode;
+  const period = margin.data?.period;
+  const role = roleLabel(user.role);
+  const shellValue = useMemo(() => ({ user, setCrumb }), [user]);
+  const domain = user.email.includes("@") ? user.email.split("@")[1] : "";
+
+  const badgeFor = (id: string): { count: number; sr: string } | null => {
+    if (id === "pulse" && belowFloor > 0) return { count: belowFloor, sr: `, ${belowFloor} below floor` };
+    if (id === "invoices" && held > 0) return { count: held, sr: `, ${held} held` };
+    return null;
+  };
+
+  const crumbs: { label: string; href?: string }[] = [{ label: humanize(user.customer_id), href: "/dashboard" }];
+  if (crumb) crumbs.push({ label: current.label, href: current.href }, { label: crumb });
+  else crumbs.push({ label: current.label });
+
+  const shellClass = ["shell", navOpen ? "nav-open" : "", demoOpen ? "demo-open" : ""].filter(Boolean).join(" ");
+
+  return (
+    <ShellContext.Provider value={shellValue}>
+      <ToastProvider>
+        <a className="skip" href="#main">
+          Skip to content
+        </a>
+        <div className={shellClass} onKeyDown={onShellKeyDown}>
+          <aside className="sidebar" id="sidebar" aria-label="Sidebar" ref={sidebarRef}>
+            <Link className="brand" href="/dashboard" aria-label="MarginPulse home">
+              <Brand />
+            </Link>
+            <div className="workspace">
+              <span className="ws-mark">
+                <Icon name="wave" />
+              </span>
+              <span className="ws-text">
+                <strong>{humanize(user.customer_id)}</strong>
+                {domain ? <span>{domain}</span> : null}
+              </span>
+            </div>
+            <nav className="nav" aria-label="Main">
+              {NAV_GROUPS.map((group) => (
+                <div key={group.label}>
+                  <div className="nav-label">{group.label}</div>
+                  <ul>
+                    {group.items.map((item) => {
+                      const badge = badgeFor(item.id);
+                      return (
+                        <li key={item.id}>
+                          <Link
+                            href={item.href}
+                            data-tip={item.label}
+                            aria-current={item.id === current.id ? "page" : undefined}
+                            onClick={() => setNavOpen(false)}
+                          >
+                            <Icon name={item.icon} />
+                            <span className="nav-text">{item.label}</span>
+                            {badge ? (
+                              <span className="nav-badge crit" aria-hidden="true">
+                                {badge.count}
+                              </span>
+                            ) : null}
+                            {badge ? <span className="sr-only">{badge.sr}</span> : null}
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </nav>
+            <div className="side-bottom" ref={profileRef}>
+              {menuOpen ? (
+                <div className="popover" id="profile-menu" role="group" aria-label="Account">
+                  <div className="pop-head">
+                    <strong>{user.email}</strong>
+                    <span className="small muted">{role ? `${role} · ` : ""}{humanize(user.customer_id)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="pop-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onSignOut();
+                    }}
+                  >
+                    <Icon name="logout" />
+                    <span className="pi-text">Sign out</span>
+                  </button>
+                </div>
+              ) : null}
+              <button
+                ref={profileBtnRef}
+                type="button"
+                className="profile-btn"
+                aria-haspopup="true"
+                aria-expanded={menuOpen}
+                aria-controls="profile-menu"
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                <span className={`avatar${user.role === "deal_desk" ? " sales" : ""}`}>
+                  <Icon name="user" />
+                </span>
+                <span className="profile-text">
+                  <strong>{user.email}</strong>
+                  <span>{role ?? "Signed in"}</span>
+                </span>
+                <Icon name="chevU" />
+              </button>
+            </div>
+          </aside>
+          <div className="nav-scrim" onClick={() => closeNav(false)} aria-hidden="true" />
+
+          <div className="main-wrap">
+            <header className="topbar">
+              <button
+                ref={menuBtnRef}
+                type="button"
+                className="icon-btn menu-btn"
+                aria-label="Open navigation"
+                aria-expanded={navOpen}
+                aria-controls="sidebar"
+                onClick={() => setNavOpen((open) => !open)}
+              >
+                <Icon name="menu" />
+              </button>
+              <nav className="crumbs" aria-label="Breadcrumb">
+                <ol>
+                  {crumbs.map((c, i) => (
+                    <li key={`${c.label}-${i}`}>
+                      {i === crumbs.length - 1 ? (
+                        <span aria-current="page">{c.label}</span>
+                      ) : (
+                        <Link href={c.href ?? "/dashboard"}>{c.label}</Link>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </nav>
+              <div className="top-right">
+                {period?.start != null && period?.end != null ? (
+                  <span className="chip chip-period">
+                    <Icon name="calendar" />
+                    <span>Period {periodLabel(period.start, period.end)}</span>
+                  </span>
+                ) : null}
+                {mode ? (
+                  <Link
+                    href="/dashboard/setup"
+                    className={`chip chip-mode mode-${mode} tip-below tip-left`}
+                    data-tip={MODE_TIPS[mode]}
+                    aria-label={`Mode: ${mode === "shadow" ? "Shadow" : "Enforcing"}. Change in Setup.`}
+                  >
+                    <Icon name={mode === "shadow" ? "eye" : "shield"} />
+                    <span className="mode-text">{mode === "shadow" ? "Shadow" : "Enforcing"}</span>
+                  </Link>
+                ) : null}
+                <LiveIndicator updatedAt={margin.updatedAt} error={margin.error} />
+                {role ? (
+                  <span className="chip chip-role">
+                    <Icon name="user" />
+                    <span className="sr-only">Role: </span>
+                    <span className="role-text">{role}</span>
+                  </span>
+                ) : null}
+                {demoAvailable ? (
+                  <button
+                    ref={demoBtnRef}
+                    type="button"
+                    className="btn btn-secondary btn-sm btn-demo"
+                    aria-label="Demo console"
+                    aria-expanded={demoOpen}
+                    aria-controls="demo"
+                    onClick={() => setDemoOpen((open) => !open)}
+                  >
+                    <Icon name="terminal" />
+                    <span className="demo-text">Demo</span>
+                  </button>
+                ) : null}
+              </div>
+            </header>
+            <main id="main" className="page" tabIndex={-1}>
+              {children}
+            </main>
+          </div>
+
+          {demoAvailable ? (
+            <aside className="demo" id="demo" aria-labelledby="demo-title" inert={!demoOpen}>
+              <div className="demo-head">
+                <div>
+                  <h2 id="demo-title">Demo console</h2>
+                  <p>Development builds only. Drives the live demo end to end.</p>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  aria-label="Close demo console"
+                  onClick={() => {
+                    setDemoOpen(false);
+                    demoBtnRef.current?.focus();
+                  }}
+                >
+                  <Icon name="x" />
+                </button>
+              </div>
+              <div className="demo-body">{demoConsole}</div>
+            </aside>
+          ) : null}
+        </div>
+      </ToastProvider>
+    </ShellContext.Provider>
+  );
+}
