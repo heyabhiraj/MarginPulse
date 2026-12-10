@@ -368,7 +368,10 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
     }
     if (!busy) onRelease(reason.trim());
   };
+  // While the release is in flight, Escape, Cancel and the backdrop do nothing: the answer (or its error) lands
+  // in this dialog, with the reason still there to send again.
   const cancel = () => {
+    if (busy) return;
     setReason("");
     onCancel();
   };
@@ -382,7 +385,7 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
       returnFocus={returnFocus}
       footer={
         <>
-          <button type="button" className="btn btn-ghost" onClick={cancel}>
+          <button type="button" className="btn btn-ghost" aria-disabled={busy || undefined} onClick={cancel}>
             Cancel
           </button>
           <button

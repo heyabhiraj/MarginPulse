@@ -76,19 +76,29 @@ export function money(cents: number): string {
 
 /**
  * The one-click correction (F3), or null when it can't help: only a held mismatch with a non-zero amount gap, and
- * never for an invoice Stripe already charged (R-21). The amount comes from `delta_cents`.
+ * never for an invoice Stripe already charged (R-21). The amount, and whether the line is a credit, come from
+ * `delta_cents` (R-52). The line's own minutes wording is quoted only when the minutes point the same way as the
+ * amount; otherwise (equal minutes, or a price-only gap) the footnote speaks of the amount, never "0 minutes".
  */
 export function correctionOf(inv: Invoice): { cents: number; label: string; footnote: string } | null {
   if (inv.status !== "held" || isChargedOutside(inv) || !isMismatch(inv)) return null;
   const d = diffOf(inv);
   const cents = d.delta_cents!;
   if (cents === 0) return null;
+  const amount = usd(Math.abs(cents));
+  const credit = cents > 0; // Stripe charged more than the ledger's price → the correction credits it back
+  const sameWay = Math.sign(d.delta_minutes!) === Math.sign(cents);
   const minutes = int(Math.abs(d.delta_minutes!));
-  const footnote =
-    d.delta_minutes! >= 0
-      ? `A correction adds a credit line to this draft invoice: 'Correction: ${minutes} unverified minutes removed (MarginPulse)'. Your customer sees it on the invoice.`
-      : `A correction adds a line to this draft invoice: 'Correction: ${minutes} unbilled minutes added (MarginPulse)'. Your customer sees it on the invoice.`;
-  return { cents, label: `Apply ${usd(Math.abs(cents))} correction`, footnote };
+  const seen = "Your customer sees it on the invoice.";
+  let footnote: string;
+  if (!sameWay) {
+    footnote = `A correction adds a ${amount} ${credit ? "credit line" : "line"} to this draft invoice, so the usage amount matches your plan's price. ${seen}`;
+  } else if (credit) {
+    footnote = `A correction adds a credit line to this draft invoice: 'Correction: ${minutes} unverified minutes removed (MarginPulse)'. ${seen}`;
+  } else {
+    footnote = `A correction adds a line to this draft invoice: 'Correction: ${minutes} unbilled minutes added (MarginPulse)'. ${seen}`;
+  }
+  return { cents, label: `Apply ${amount} correction`, footnote };
 }
 
 export const canRecheck = (inv: Invoice) => !FINAL.has(inv.status);

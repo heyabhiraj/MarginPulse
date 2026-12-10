@@ -76,7 +76,8 @@ const BANNER_ONE = "1 invoice held — nothing is charged until it matches your 
 // --- API stub keyed by "METHOD /path" ---------------------------------------------------------------------
 
 type Reply = { status?: number; body: unknown };
-type Route = Reply | ((body: unknown) => Reply);
+/** A function route may answer later (a Promise), to hold a request in flight. */
+type Route = Reply | ((body: unknown) => Reply | Promise<Reply>);
 
 const INVOICES = "GET /api/v1/invoices";
 const ME = "GET /api/v1/auth/me";
@@ -92,12 +93,21 @@ function mockApi(routes: Record<string, Route>) {
     const path = String(input).replace(/\?.*$/, "");
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const entry = routes[`${method} ${path}`];
-    const reply = typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } };
+    const reply = await (typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } });
     const status = reply.status ?? 200;
     return { ok: status < 400, status, headers: new Headers(), json: async () => reply.body };
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** A reply the test resolves when it chooses. */
+function deferred() {
+  let resolve!: (reply: Reply) => void;
+  const promise = new Promise<Reply>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 /** Request bodies (and full URLs) sent to `METHOD /path`, query string ignored for matching. */
@@ -387,6 +397,179 @@ describe("Invoices (S4)", () => {
     expect(within(drawer()).getByRole("alert").textContent).toContain(
       "The invoice is no longer a draft at Stripe; recheck it",
     );
+  });
+
+  it("R-52: when only the amount differs, the correction footnote follows the amount, never '0 minutes'", async () => {
+    const priceOnly: Invoice = {
+      ...heldBluefin,
+      stripe_quantity: 40120,
+      diff_json: { stripe_quantity: 40120, ledger_quantity: 40120, delta_minutes: 0, delta_cents: 200 },
+    };
+    mockApi({ [INVOICES]: list(priceOnly), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+
+    expect(within(panel).getByRole("button", { name: "Apply $2.00 correction" })).toBeTruthy();
+    expect(within(panel).getByText("The minutes match, but Stripe's usage amount is +$2.00 off your plan's price.")).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        "A correction adds a $2.00 credit line to this draft invoice, so the usage amount matches your plan's price. Your customer sees it on the invoice.",
+      ),
+    ).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/\b0 (unverified |unbilled )?minutes/);
+  });
+
+  it("R-52: the correction's sign comes from delta_cents — an amount Stripe under-billed adds a line, not a credit", async () => {
+    const underPriced: Invoice = {
+      ...heldBluefin,
+      stripe_quantity: 40120,
+      stripe_amount_cents: 421050,
+      diff_json: { stripe_quantity: 40120, ledger_quantity: 40120, delta_minutes: 0, delta_cents: -150 },
+    };
+    mockApi({ [INVOICES]: list(underPriced), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+
+    expect(within(panel).getByRole("button", { name: "Apply $1.50 correction" })).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        "A correction adds a $1.50 line to this draft invoice, so the usage amount matches your plan's price. Your customer sees it on the invoice.",
+      ),
+    ).toBeTruthy();
+    expect(panel.textContent).not.toContain("credit line");
+    expect(panel.textContent).not.toMatch(/\b0 (unverified |unbilled )?minutes/);
+  });
+
+  it("R-52: when minutes and amount disagree in sign, the footnote follows the amount and quotes no minutes", async () => {
+    // Stripe has 20 more minutes but charged $2.00 less (e.g. a wrong tier): the correction is a charge, not a credit.
+    const mixed: Invoice = {
+      ...heldBluefin,
+      stripe_amount_cents: 421000,
+      diff_json: { stripe_quantity: 40140, ledger_quantity: 40120, delta_minutes: 20, delta_cents: -200 },
+    };
+    mockApi({ [INVOICES]: list(mixed), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+
+    expect(within(panel).getByRole("button", { name: "Apply $2.00 correction" })).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        "A correction adds a $2.00 line to this draft invoice, so the usage amount matches your plan's price. Your customer sees it on the invoice.",
+      ),
+    ).toBeTruthy();
+    expect(panel.textContent).not.toContain("unverified minutes removed");
+    expect(panel.textContent).not.toContain("credit line");
+  });
+
+  it.each([
+    [403, "Only finance admins can do this"],
+    [409, "Only held invoices can be corrected or released"],
+  ])("R-52: a release refused with %i shows the backend's message in the dialog and keeps the reason", async (status, message) => {
+    const api = mockApi({
+      [INVOICES]: list(heldBluefin),
+      [ME]: { body: FINANCE },
+      [RELEASE]: { status, body: { error: { code: status === 403 ? "forbidden" : "conflict", message } } },
+    });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Release without changes" }));
+    const dialog = screen.getByRole("alertdialog", { name: "Release Bluefin Health's invoice without changes?" });
+    const reason = within(dialog).getByLabelText(/Reason for releasing/) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "Customer confirmed usage" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Release and charge $4,714.00" }));
+    await flush();
+
+    expect(callsTo(api, RELEASE).map((c) => c.body)).toEqual([{ reason: "Customer confirmed usage" }]);
+    expect(screen.getByRole("alertdialog")).toBe(dialog);
+    expect(within(dialog).getByRole("alert").textContent).toBe(message);
+    expect(reason.value).toBe("Customer confirmed usage");
+    expect(reason.getAttribute("aria-invalid")).toBe("true");
+    const confirm = within(dialog).getByRole("button", { name: "Release and charge $4,714.00" });
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.queryByText("Invoice released")).toBeNull();
+  });
+
+  it.each([
+    ["a finance admin", FINANCE, true],
+    ["sales@ (deal desk)", SALES, false],
+    ["a user with no role (fail safe)", NO_ROLE, false],
+  ])("R-52: a held invoice charged outside MarginPulse offers no correction to %s; release follows the role", async (_label, user, canRelease) => {
+    const outside: Invoice = {
+      ...heldBluefin,
+      card_last4: "4242",
+      diff_json: {
+        stripe_quantity: 40140,
+        ledger_quantity: 40120,
+        delta_minutes: 20,
+        delta_cents: 200,
+        reason: "charged outside MarginPulse before verification",
+        stripe_status: "paid",
+      },
+    };
+    const api = mockApi({ [INVOICES]: list(outside), [ME]: { body: user } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+
+    expect(within(panel).queryByRole("button", { name: /^Apply .* correction$/ })).toBeNull();
+    expect(within(panel).queryByText(/A correction adds/)).toBeNull();
+    expect(within(panel).queryByText("Only finance admins can apply corrections.")).toBeNull();
+    const release = within(panel).getByRole("button", { name: "Release without changes" });
+    if (canRelease) {
+      expect(release.getAttribute("aria-disabled")).toBeNull();
+      expect(within(panel).queryByText("Only finance admins can release invoices.")).toBeNull();
+    } else {
+      expect(release.getAttribute("aria-disabled")).toBe("true");
+      const why = within(panel).getByText("Only finance admins can release invoices.");
+      expect(release.getAttribute("aria-describedby")).toBe(why.id);
+      fireEvent.click(release);
+      await flush();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(callsTo(api, RELEASE)).toHaveLength(0);
+    }
+  });
+
+  it("R-52: Escape, Cancel and the backdrop do nothing while a release is in flight; the reason survives", async () => {
+    const pending = deferred();
+    const api = mockApi({
+      [INVOICES]: list(heldBluefin),
+      [ME]: { body: FINANCE },
+      [RELEASE]: () => pending.promise,
+    });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    fireEvent.click(within(drawer()).getByRole("button", { name: "Release without changes" }));
+    const dialog = screen.getByRole("alertdialog");
+    const reason = within(dialog).getByLabelText(/Reason for releasing/) as HTMLTextAreaElement;
+    fireEvent.change(reason, { target: { value: "Customer confirmed usage" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Release and charge $4,714.00" }));
+    await flush();
+    expect(callsTo(api, RELEASE)).toHaveLength(1);
+
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel.getAttribute("aria-disabled")).toBe("true");
+    escape();
+    fireEvent.click(cancel);
+    fireEvent.click(dialog.parentElement!.querySelector(".backdrop")!);
+    await flush();
+    expect(screen.getByRole("alertdialog")).toBe(dialog);
+    expect(reason.value).toBe("Customer confirmed usage");
+    expect(drawer()).toBeTruthy();
+
+    // The refusal lands in the still-open dialog, with the reason ready to send again; Cancel works again.
+    await act(async () => {
+      pending.resolve({ status: 409, body: { error: { code: "conflict", message: "Only held invoices can be corrected or released" } } });
+    });
+    await flush();
+    expect(within(dialog).getByRole("alert").textContent).toBe("Only held invoices can be corrected or released");
+    expect(reason.value).toBe("Customer confirmed usage");
+    expect(cancel.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(callsTo(api, RELEASE)).toHaveLength(1);
   });
 
   it("shows an empty state when there are no invoices", async () => {
