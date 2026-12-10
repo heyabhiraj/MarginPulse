@@ -2,6 +2,7 @@
  * Pure helpers for S5 Audit (UX spec §5 S5): readable sentences for each recorded action, day grouping, and the
  * tamper-evident chain badge (ruling R-9). Event shapes come from the backend's `record_audit` call sites.
  */
+import { isAgentActor } from "../../../../components/Actor";
 import { statusLabel } from "../../../../components/StatusPill";
 import { dayYear, int, signedInt, usd } from "../../../../lib/format";
 import type { AuditEvent, AuditKind, AuditVerify, ChainReport } from "../../../../lib/types";
@@ -31,9 +32,14 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const plural = (n: number, one: string, many: string) => `${int(n)} ${n === 1 ? one : many}`;
 const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 9)}…` : id);
 
+/** The kind the timeline shows: MCP acts as `actor_kind: "api"`, `actor: "agent:mcp"` — that is the AI agent. */
+export function actorKindOf(e: AuditEvent): AuditEvent["actor_kind"] {
+  return isAgentActor(e.actor_kind, e.actor) ? "agent" : e.actor_kind;
+}
+
 /** Short actor for sentences: `finance@`, `AI agent`, `API key ops`, `Stripe`, `System`. */
 export function whoOf(e: AuditEvent): string {
-  if (e.actor_kind === "agent") return "AI agent";
+  if (actorKindOf(e) === "agent") return "AI agent";
   if (e.actor_kind === "user") return e.actor.includes("@") ? `${e.actor.split("@")[0]}@` : e.actor;
   if (e.actor_kind === "api") return e.actor.startsWith("api:") ? `API key ${e.actor.slice(4)}` : e.actor;
   if (e.actor === "stripe") return "Stripe";
@@ -43,7 +49,7 @@ export function whoOf(e: AuditEvent): string {
 
 /** Full actor for the meta line and details. */
 export function actorLong(e: AuditEvent): string {
-  if (e.actor_kind === "agent") return `AI agent (MCP) · ${e.actor}`;
+  if (actorKindOf(e) === "agent") return `AI agent (MCP) · ${e.actor}`;
   return e.actor_kind === "user" ? e.actor : whoOf(e);
 }
 

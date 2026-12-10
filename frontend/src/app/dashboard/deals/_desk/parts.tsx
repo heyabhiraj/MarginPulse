@@ -2,6 +2,7 @@
 
 import { forwardRef, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { Actor } from "../../../../components/Actor";
 import { Dialog } from "../../../../components/Drawer";
 import { Icon } from "../../../../components/Icon";
 import { StatusPill } from "../../../../components/StatusPill";
@@ -21,35 +22,6 @@ import {
 
 /** The reason's progress is spoken once typing has paused this long, never per keystroke (UX spec §8). */
 const REASON_SETTLE_MS = 1000;
-
-// --- actor chip ---------------------------------------------------------------------------------------------
-
-/** Who asked: "AI agent" (robot) for MCP requests, "API · key" for API keys, `sales@` for people. */
-export function Actor({ deal }: { deal: Deal }) {
-  if (deal.requester_kind === "agent") {
-    return (
-      <span className="actor agent" title={deal.requested_by}>
-        <Icon name="robot" />
-        AI agent
-      </span>
-    );
-  }
-  if (deal.requester_kind === "api") {
-    return (
-      <span className="actor">
-        <Icon name="plug" />
-        API · {deal.requested_by.replace(/^api:/, "")}
-      </span>
-    );
-  }
-  const who = deal.requested_by.includes("@") ? `${deal.requested_by.split("@")[0]}@` : deal.requested_by;
-  return (
-    <span className="actor" title={deal.requested_by}>
-      <Icon name="user" />
-      {who}
-    </span>
-  );
-}
 
 const shortUser = (email: string) => (email.includes("@") ? `${email.split("@")[0]}@` : email);
 const customerOf = (deal: Deal) => deal.customer ?? "Unknown customer";

@@ -123,7 +123,7 @@ export const scheduledDeal: Deal = {
   params: { plan_key: "premium" },
   status: "applied",
   requester_kind: "agent",
-  requested_by: "mcp-agent",
+  requested_by: "agent:mcp",
   stripe_object_id: "sub_sched_123",
   effective_at: 1799712000,
   notice_due_at: 1798502400,

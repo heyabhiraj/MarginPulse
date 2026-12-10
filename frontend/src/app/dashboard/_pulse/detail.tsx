@@ -3,6 +3,7 @@
 import Link from "next/link";
 
 import "./pulse.css";
+import { Actor } from "../../../components/Actor";
 import { useCrumb } from "../../../components/AppShell";
 import { COST_COMPONENTS, CostMixBar } from "../../../components/CostMixBar";
 import { EmptyState } from "../../../components/EmptyState";
@@ -12,7 +13,7 @@ import { MathCard } from "../../../components/MathCard";
 import { StatusPill } from "../../../components/StatusPill";
 import { getMarginCustomer } from "../../../lib/api";
 import { clock, day, dayYear, int, timeTitle, usd, usdPerMin } from "../../../lib/format";
-import type { Deal, MarginDetail, MarginStatus } from "../../../lib/types";
+import type { MarginDetail, MarginStatus } from "../../../lib/types";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
@@ -171,32 +172,6 @@ function RecentCalls({ detail }: { detail: MarginDetail }) {
         <p className="card-body muted">No calls yet for this customer.</p>
       )}
     </section>
-  );
-}
-
-function Actor({ deal }: { deal: Deal }) {
-  if (deal.requester_kind === "agent") {
-    return (
-      <span className="actor agent">
-        <Icon name="robot" />
-        AI agent
-      </span>
-    );
-  }
-  if (deal.requester_kind === "api") {
-    return (
-      <span className="actor">
-        <Icon name="plug" />
-        API · {deal.requested_by}
-      </span>
-    );
-  }
-  const who = deal.requested_by.includes("@") ? `${deal.requested_by.split("@")[0]}@` : deal.requested_by;
-  return (
-    <span className="actor" title={deal.requested_by}>
-      <Icon name="user" />
-      {who}
-    </span>
   );
 }
 

@@ -11,7 +11,7 @@ vi.mock("next/navigation", () => ({
 import CustomerPage from "../customers/[id]/page";
 import { ToastProvider } from "../../../components/Toast";
 import { clock, day } from "../../../lib/format";
-import { bluefin, harbor, lantern, marginDetail, marginList, mockApi, northwind } from "./fixtures";
+import { blockedDeal, bluefin, harbor, lantern, marginDetail, marginList, mockApi, northwind, scheduledDeal } from "./fixtures";
 
 const LIST = "/api/v1/margin/customers";
 
@@ -163,6 +163,22 @@ describe("Customer detail (S2)", () => {
     expect(items[1].textContent).toContain("Change plan → Premium");
     expect(items[1].textContent).toContain("Scheduled");
     expect(items[1].textContent).toContain("AI agent");
+  });
+
+  it("M2: shows who asked the way Deal Desk does — API key without its prefix, the MCP agent as the AI agent", async () => {
+    const apiDeal = { ...blockedDeal, id: "deal_3", requester_kind: "api" as const, requested_by: "api:ops" };
+    mockApi({
+      [LIST]: { body: marginList([bluefin]) },
+      [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin, { deals: [apiDeal, scheduledDeal] }) },
+    });
+    renderPage();
+
+    const history = await screen.findByRole("list", { name: "Deal history" });
+    const [api, agent] = within(history).getAllByRole("listitem").map((li) => li.querySelector(".actor")!);
+    expect(api.textContent).toBe("API · ops");
+    expect(agent.textContent).toBe("AI agent");
+    expect(agent.classList.contains("agent")).toBe(true);
+    expect(agent.getAttribute("title")).toBe("agent:mcp");
   });
 
   it("explains a default cost basis with the exact copy", async () => {

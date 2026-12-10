@@ -600,8 +600,9 @@ const events: AuditEvent[] = [
   },
   {
     id: 7,
-    actor: "api:mcp-agent",
-    actor_kind: "agent",
+    // The real MCP shape (mcp-server/server.py, app/deals.py): an API principal whose actor is `agent:mcp`.
+    actor: "agent:mcp",
+    actor_kind: "api",
     action: "deal.blocked",
     subject_type: "deal",
     subject_id: "deal_1",
@@ -641,6 +642,15 @@ describe("Audit (S5)", () => {
     expect(screen.getByText("Held invoice in_b — minutes differ by +20")).toBeTruthy();
     expect(screen.getByText("AI agent requested a 10% discount (next invoice) — Blocked (R1)")).toBeTruthy();
     expect(screen.getByText("finance@ switched enforcement from Shadow to Enforce")).toBeTruthy();
+  });
+
+  it("I3: names the MCP agent (actor agent:mcp, kind api) as the AI agent with the robot icon", async () => {
+    mockApi({ [AUDIT]: { body: { items: events } }, [VERIFY]: { body: chain({}, {}) } });
+    await renderAudit();
+    const row = screen.getByText("AI agent requested a 10% discount (next invoice) — Blocked (R1)").closest("li")!;
+    expect(row.querySelector(".ev-ic")!.classList.contains("agent")).toBe(true);
+    expect(row.querySelector(".ev-ic")!.classList.contains("api")).toBe(false);
+    expect(row.querySelector(".ev-meta")!.textContent).toBe("AI agent (MCP) · agent:mcp · Decisions");
   });
 
   it("R-9: names the broken record and shows the reason", async () => {

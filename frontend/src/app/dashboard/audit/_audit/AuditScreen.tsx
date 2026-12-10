@@ -11,6 +11,7 @@ import type { AuditEvent, AuditKind, AuditVerify } from "../../../../lib/types";
 import { usePoll } from "../../../../lib/usePoll";
 import {
   FILTERS,
+  actorKindOf,
   actorLong,
   categoryOf,
   chainBadge,
@@ -328,6 +329,7 @@ type EventRowProps = {
 function EventRow({ e, open, raw, gap, onToggle, onRaw }: EventRowProps) {
   const detailsId = `evd-${e.id}`;
   const category = categoryOf(e.action);
+  const kind = actorKindOf(e);
   return (
     <>
       {gap ? (
@@ -340,8 +342,8 @@ function EventRow({ e, open, raw, gap, onToggle, onRaw }: EventRowProps) {
         <time dateTime={e.created_at} title={timeTitle(e.created_at)}>
           {clock(e.created_at)}
         </time>
-        <span className={`ev-ic ${e.actor_kind}`} aria-hidden="true">
-          <Icon name={ACTOR_ICON[e.actor_kind] ?? "cog"} />
+        <span className={`ev-ic ${kind}`} aria-hidden="true">
+          <Icon name={ACTOR_ICON[kind] ?? "cog"} />
         </span>
         <div>
           <p className="ev-text">{describeEvent(e)}</p>
