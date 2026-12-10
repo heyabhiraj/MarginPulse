@@ -1,0 +1,560 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard/setup",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() }),
+}));
+
+import SetupPage from "../page";
+import { SNIPPETS } from "../_setup/snippets";
+import { DemoConsole } from "../../../../components/DemoConsole";
+import { ToastProvider } from "../../../../components/Toast";
+import type { DemoProgress, DemoStripeSyncRow, Me, PlanList, SetupCheck, SetupStatus } from "../../../../lib/types";
+import { bluefin, lantern, marginList, northwind, sequence } from "../../__tests__/fixtures";
+
+// --- API stub keyed by "METHOD /path" ---------------------------------------------------------------------
+
+type Reply = { status?: number; body: unknown };
+type Route = Reply | ((body: unknown) => Reply);
+
+const ME = "GET /api/v1/auth/me";
+const STATUS = "GET /api/v1/setup/status";
+const PLANS = "GET /api/v1/plans";
+const MODE = "PUT /api/v1/setup/mode";
+const CHECKOUT = "POST /api/v1/setup/checkout-link";
+const SYNC_STRIPE = "POST /api/v1/setup/sync-stripe";
+const PROGRESS = "GET /api/v1/demo/progress";
+const SIMULATE = "POST /api/v1/demo/simulate";
+const STRIPE_SYNC = "GET /api/v1/demo/stripe-sync";
+const INJECT = "POST /api/v1/demo/inject-duplicate";
+const ADVANCE = "POST /api/v1/demo/advance-clock";
+const LIST = "GET /api/v1/margin/customers";
+
+function mockApi(routes: Record<string, Route>) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const path = String(input).replace(/\?.*$/, "");
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const entry = routes[`${method} ${path}`];
+    const reply = typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } };
+    const status = reply.status ?? 200;
+    return { ok: status < 400, status, headers: new Headers(), json: async () => reply.body };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function callsTo(fetchMock: ReturnType<typeof mockApi>, key: string): unknown[] {
+  const [method, path] = key.split(" ");
+  return fetchMock.mock.calls
+    .filter(([input, init]) => String(input).replace(/\?.*$/, "") === path && (init?.method ?? "GET").toUpperCase() === method)
+    .map(([, init]) => (typeof init?.body === "string" ? JSON.parse(init.body) : undefined));
+}
+
+/** Let pending fetches and state updates settle. */
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  });
+}
+
+// --- fixtures ---------------------------------------------------------------------------------------------
+
+const FINANCE: Me = { email: "finance@aurva.example", customer_id: "aurva", role: "finance_admin" };
+const SALES: Me = { email: "sales@aurva.example", customer_id: "aurva", role: "deal_desk" };
+
+const CHECKS: SetupCheck[] = [
+  { key: "stripe", ok: true, detail: "Test mode · acct_1Q7aUrVx" },
+  { key: "meter", ok: true, detail: "Meter voice_minutes connected" },
+  { key: "plans", ok: true, detail: "Standard, Premium synced" },
+  { key: "first_call", ok: false, detail: "Waiting for your first call…" },
+  { key: "webhooks", ok: false, detail: "No Stripe events yet — run make webhooks" },
+  { key: "meter_delivery", ok: true, detail: "All usage delivered to Stripe" },
+];
+
+function setupStatus(overrides: Partial<SetupStatus> = {}, check: Partial<Record<SetupCheck["key"], Partial<SetupCheck>>> = {}): SetupStatus {
+  return {
+    checks: CHECKS.map((c) => ({ ...c, ...check[c.key] })),
+    mode: "shadow",
+    time_to_first_call_seconds: null,
+    policy: { floor_bps: 2500, notice_days: 14, default_cost_micros_per_min: 60_000, min_basis_minutes: 500 },
+    ...overrides,
+  };
+}
+
+const PLAN_LIST: PlanList = {
+  plans: [
+    {
+      plan_key: "standard",
+      name: "Standard",
+      platform_fee_cents: 50_000,
+      tiers: [
+        { up_to: 10_000, unit_amount_cents: 12 },
+        { up_to: 50_000, unit_amount_cents: 10 },
+        { up_to: null, unit_amount_cents: 9 },
+      ],
+    },
+    {
+      plan_key: "premium",
+      name: "Premium",
+      platform_fee_cents: 50_000,
+      tiers: [
+        { up_to: 10_000, unit_amount_cents: 18 },
+        { up_to: 50_000, unit_amount_cents: 16 },
+        { up_to: null, unit_amount_cents: 14 },
+      ],
+    },
+  ],
+};
+
+function setupRoutes(overrides: Record<string, Route> = {}): Record<string, Route> {
+  return {
+    [ME]: { body: FINANCE },
+    [STATUS]: { body: setupStatus() },
+    [PLANS]: { body: PLAN_LIST },
+    ...overrides,
+  };
+}
+
+function renderSetup() {
+  return render(
+    <ToastProvider>
+      <SetupPage />
+    </ToastProvider>,
+  );
+}
+
+function setClipboard(writeText: (text: string) => Promise<void>) {
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  delete (navigator as { clipboard?: unknown }).clipboard;
+  window.getSelection()?.removeAllRanges();
+});
+
+// --- S6 Setup ---------------------------------------------------------------------------------------------
+
+describe("Setup (S6)", () => {
+  it("shows every live check verbatim with an icon and a word, and a spinner while waiting for the first call", async () => {
+    mockApi(setupRoutes());
+    renderSetup();
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Get MarginPulse running in 4 steps" })).toBeTruthy();
+    const waiting = await screen.findByText("Waiting for your first call…");
+    expect(waiting.closest("li")?.querySelector(".ic-spin")).toBeTruthy();
+    for (const check of CHECKS) expect(screen.getByText(check.detail)).toBeTruthy();
+
+    // ✓ / ✗ always come with words, never colour alone.
+    const failed = screen.getByText("No Stripe events yet — run make webhooks").closest("li")!;
+    expect(failed.textContent).toContain("Needs attention");
+    expect(failed.querySelector("svg")).toBeTruthy();
+    const passed = screen.getByText("Meter voice_minutes connected").closest("li")!;
+    expect(passed.textContent).toContain("Done");
+
+    expect(screen.getByRole("heading", { name: /^3\. Send your first call, not done yet$/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /^1\. Stripe connected, done$/ })).toBeTruthy();
+    expect(screen.queryByText(/Time to first call/)).toBeNull();
+    expect(screen.getByText("floor 25% · notice 14 days · default cost $0.060/min · min history 500 min")).toBeTruthy();
+  });
+
+  it("shows the first call, the time to first call and a link to Margin Pulse once it arrives", async () => {
+    mockApi(
+      setupRoutes({
+        [STATUS]: {
+          body: setupStatus({ time_to_first_call_seconds: 372 }, { first_call: { ok: true, detail: "First call received 12s ago" } }),
+        },
+      }),
+    );
+    renderSetup();
+
+    expect(await screen.findByText("First call received 12s ago")).toBeTruthy();
+    expect(screen.getByText("Time to first call: 6 min")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /See it on Margin Pulse/ }).getAttribute("href")).toBe("/dashboard");
+    expect(screen.getByRole("heading", { name: /^3\. Send your first call, done$/ })).toBeTruthy();
+    expect(screen.queryByText("Waiting for your first call…")).toBeNull();
+  });
+
+  it("shows each plan's tiers and platform fee from /plans", async () => {
+    mockApi(setupRoutes());
+    renderSetup();
+
+    expect(await screen.findByText("first 10,000 min @ $0.12 · next 40,000 @ $0.10 · after @ $0.09")).toBeTruthy();
+    expect(screen.getByText("first 10,000 min @ $0.18 · next 40,000 @ $0.16 · after @ $0.14")).toBeTruthy();
+    expect(screen.getAllByText("+ $500/month platform fee")).toHaveLength(2);
+  });
+
+  it("copies the Python snippet and confirms with Copied", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    setClipboard(writeText);
+    mockApi(setupRoutes());
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    const tabs = screen.getByRole("tablist", { name: "Snippet language" });
+    expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["cURL", "Python", "Node"]);
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Python" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0][0]).toContain("mp.record_calls(");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+  });
+
+  it("selects the snippet and says Press ⌘C to copy when the clipboard is blocked", async () => {
+    setClipboard(async () => {
+      throw new Error("NotAllowedError");
+    });
+    const execCommand = vi.fn(() => false);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand });
+    mockApi(setupRoutes());
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    fireEvent.click(screen.getByRole("tab", { name: "Node" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+    expect(await screen.findByRole("button", { name: "Press ⌘C to copy" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+    expect(window.getSelection()?.toString()).toContain("await mp.recordCalls(");
+    delete (document as { execCommand?: unknown }).execCommand;
+  });
+
+  it("keeps the cURL, Python and Node snippets identical to sdk/README.md", () => {
+    const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8");
+    expect(SNIPPETS.map((s) => s.label)).toEqual(["cURL", "Python", "Node"]);
+    for (const snippet of SNIPPETS) expect(readme).toContain(snippet.code);
+    expect(SNIPPETS[1].code).toContain("mp.record_calls(");
+    expect(SNIPPETS[2].code).toContain("await mp.recordCalls(");
+  });
+
+  it("lets a finance admin switch to Enforce", async () => {
+    let mode: SetupStatus["mode"] = "shadow";
+    const api = mockApi(
+      setupRoutes({
+        [STATUS]: () => ({ body: setupStatus({ mode }) }),
+        [MODE]: (body) => {
+          mode = (body as { mode: SetupStatus["mode"] }).mode;
+          return { body: { mode } };
+        },
+      }),
+    );
+    renderSetup();
+
+    const enforce = await screen.findByRole("radio", { name: /Enforce: block & hold/ });
+    await waitFor(() => expect(enforce.getAttribute("aria-disabled")).toBeNull());
+    expect(screen.getByText(/^Currently/).textContent).toBe("Currently Shadow");
+    fireEvent.click(enforce);
+
+    await waitFor(() => expect(callsTo(api, MODE)).toEqual([{ mode: "enforce" }]));
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(toasts.textContent).toContain("Enforcing"));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Enforce: block & hold/ }).getAttribute("aria-checked")).toBe("true"));
+    expect(screen.getByText(/^Currently/).textContent).toBe("Currently Enforcing");
+  });
+
+  it("R-41: a deal-desk user can't change the mode or import subscriptions", async () => {
+    const api = mockApi(setupRoutes({ [ME]: { body: SALES } }));
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    await waitFor(() => expect(callsTo(api, ME)).toHaveLength(1));
+    await flush();
+
+    for (const radio of screen.getAllByRole("radio")) expect(radio.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Only finance admins can change the mode.")).toBeTruthy();
+    const importBtn = screen.getByRole("button", { name: "Import existing subscriptions" });
+    expect(importBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Only finance admins can import subscriptions.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Enforce: block & hold/ }));
+    fireEvent.click(importBtn);
+    await flush();
+    expect(callsTo(api, MODE)).toHaveLength(0);
+    expect(callsTo(api, SYNC_STRIPE)).toHaveLength(0);
+  });
+
+  it("imports existing subscriptions for a finance admin", async () => {
+    const api = mockApi(setupRoutes({ [SYNC_STRIPE]: { body: { imported: 2 } } }));
+    renderSetup();
+
+    const importBtn = await screen.findByRole("button", { name: "Import existing subscriptions" });
+    await waitFor(() => expect(importBtn.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(importBtn);
+
+    await waitFor(() => expect(callsTo(api, SYNC_STRIPE)).toHaveLength(1));
+    const toasts = document.querySelector(".toasts")!;
+    await waitFor(() => expect(toasts.textContent).toContain("Subscriptions imported"));
+    expect(toasts.textContent).toContain("2 subscriptions linked to contact centers.");
+  });
+
+  it("creates a Checkout link and offers to open it in a new tab", async () => {
+    const url = "https://checkout.stripe.com/c/pay/cs_test_a1B2c3";
+    const api = mockApi(setupRoutes({ [CHECKOUT]: { body: { url } } }));
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Harbor Telecare" } });
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "gb" } });
+    fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "cc_harbor" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
+
+    await waitFor(() =>
+      expect(callsTo(api, CHECKOUT)).toEqual([{ name: "Harbor Telecare", country: "GB", external_ref: "cc_harbor" }]),
+    );
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(toasts.textContent).toContain("Checkout link created"));
+    expect(toasts.textContent).toContain(url);
+    const open = within(toasts).getByRole("link", { name: /Open/ });
+    expect(open.getAttribute("href")).toBe(url);
+    expect(open.getAttribute("target")).toBe("_blank");
+    expect(open.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("checks the Checkout form before sending it", async () => {
+    const api = mockApi(setupRoutes());
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Harbor Telecare" } });
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "United Kingdom" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
+    await flush();
+
+    expect(callsTo(api, CHECKOUT)).toHaveLength(0);
+    expect(screen.getByText("Use the two-letter country code, e.g. US or GB.")).toBeTruthy();
+    expect(screen.getByText("Enter your reference for this customer.")).toBeTruthy();
+  });
+
+  it("explains a duplicate customer reference (409) and shows Stripe's failure (502) as the backend says it", async () => {
+    const replies = [
+      { status: 409, body: { error: { code: "conflict", message: "A customer with this external reference already exists" } } },
+      { status: 502, body: { error: { code: "bad_gateway", message: "Stripe could not create the Checkout session" } } },
+    ];
+    let n = 0;
+    mockApi(setupRoutes({ [CHECKOUT]: () => replies[Math.min(n++, replies.length - 1)] }));
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Bluefin Health" } });
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "US" } });
+    fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "cc_bluefin" } });
+    const create = screen.getByRole("button", { name: "Create Checkout link" });
+
+    fireEvent.click(create);
+    expect(await screen.findByText("That customer reference already exists.")).toBeTruthy();
+    expect(screen.getByLabelText("Your reference").getAttribute("aria-invalid")).toBe("true");
+
+    fireEvent.click(create);
+    expect(await screen.findByText("Stripe could not create the Checkout session")).toBeTruthy();
+    expect(screen.queryByText("That customer reference already exists.")).toBeNull();
+  });
+});
+
+// --- S7 Demo console --------------------------------------------------------------------------------------
+
+const IDLE: DemoProgress = { running: false, calls_done: 0, calls_total: 0, error: null };
+const DONE: DemoProgress = { running: false, calls_done: 31_600, calls_total: 31_600, error: null };
+// Noon UTC, so the calendar day is the same in every test-runner time zone from UTC−11 to UTC+11.
+const JAN_10_2027 = 1799582400;
+
+function row(name: string, ref: string, ledger: number, stripe: number, pending = 0): DemoStripeSyncRow {
+  return { external_ref: ref, name, ledger_minutes: ledger, stripe_minutes: stripe, pending_minutes: pending, ok: ledger === stripe && pending === 0 };
+}
+const BLUEFIN_OK = row("Bluefin Health", "cc_bluefin", 40_120, 40_120);
+const LANTERN_OK = row("Lantern Retail", "cc_lantern", 60_050, 60_050);
+const LANTERN_WAITING = row("Lantern Retail", "cc_lantern", 60_050, 59_800, 250);
+const NORTHWIND_OK = row("Northwind Insurance", "cc_northwind", 18_010, 18_010);
+
+function renderConsole() {
+  return render(
+    <ToastProvider>
+      <DemoConsole />
+    </ToastProvider>,
+  );
+}
+
+const button = (name: RegExp) => screen.getByRole("button", { name });
+const STREAM = /Stream a month of calls/;
+const CHECK = /Check Stripe has every minute/;
+const INJECT_BTN = /Inject 20 duplicate minutes/;
+const ADVANCE_BTN = /Advance clock to period end/;
+const ADVANCE_HINT = "Disabled until step 2 shows a ✓ for every customer.";
+
+describe("Demo console (S7)", () => {
+  it("keeps Advance clock disabled until every Stripe row is ok", async () => {
+    const api = mockApi({
+      [PROGRESS]: { body: DONE },
+      [STRIPE_SYNC]: sequence([{ customers: [BLUEFIN_OK, LANTERN_WAITING] }, { customers: [BLUEFIN_OK, LANTERN_OK] }]),
+      [ADVANCE]: { body: { advanced_to: JAN_10_2027 } },
+    });
+    renderConsole();
+    await flush();
+
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(ADVANCE_HINT)).toBeTruthy();
+
+    fireEvent.click(button(CHECK));
+    const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows[0].textContent).toContain("Bluefin Health");
+    expect(rows[0].textContent).toContain("40,120");
+    expect(rows[0].textContent).toContain("Match");
+    expect(rows[1].textContent).toContain("Waiting");
+    expect(rows[1].textContent).toContain("250 min on the way");
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(ADVANCE_HINT)).toBeTruthy();
+
+    fireEvent.click(button(ADVANCE_BTN));
+    await flush();
+    expect(callsTo(api, ADVANCE)).toHaveLength(0);
+
+    fireEvent.click(button(CHECK));
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+    expect(screen.queryByText(ADVANCE_HINT)).toBeNull();
+
+    fireEvent.click(button(ADVANCE_BTN));
+    expect(await screen.findByText(/Clock at Jan 10, 2027/)).toBeTruthy();
+    expect(callsTo(api, ADVANCE)).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Open Invoices" }).getAttribute("href")).toBe("/dashboard/invoices");
+  });
+
+  it("enables Advance clock as soon as every row is ok", async () => {
+    mockApi({
+      [PROGRESS]: { body: DONE },
+      [STRIPE_SYNC]: { body: { customers: [BLUEFIN_OK, LANTERN_OK, NORTHWIND_OK] } },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(CHECK));
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+    expect(screen.getByText("Stripe has every minute. You can advance the clock.")).toBeTruthy();
+  });
+
+  it("shows the runbook hint for a missed webhook under step 4 (R-50)", async () => {
+    mockApi({ [PROGRESS]: { body: IDLE } });
+    renderConsole();
+    await flush();
+
+    const note = screen.getByText(/If an invoice stays 'Verifying'/);
+    expect(note.textContent).toBe(
+      "If an invoice stays 'Verifying', a webhook was missed — run stripe events resend <id> or reset the demo.",
+    );
+    expect(note.querySelector("code")?.textContent).toBe("stripe events resend <id>");
+  });
+
+  it("streams a month of calls, polling progress every second while it runs", async () => {
+    vi.useFakeTimers();
+    const api = mockApi({
+      [PROGRESS]: sequence([IDLE, { running: true, calls_done: 21_400, calls_total: 31_600, error: null }, DONE]),
+      [SIMULATE]: { body: { running: true, calls_done: 0, calls_total: 0, error: null } },
+    });
+    renderConsole();
+    await flush();
+    expect(callsTo(api, PROGRESS)).toHaveLength(1);
+
+    fireEvent.click(button(STREAM));
+    await flush();
+    expect(callsTo(api, SIMULATE)).toHaveLength(1);
+    expect(button(STREAM).getAttribute("aria-disabled")).toBe("true");
+    // Stripe checks wait for the stream.
+    expect(button(CHECK).getAttribute("aria-disabled")).toBe("true");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await flush();
+    expect(callsTo(api, PROGRESS)).toHaveLength(2);
+    const bar = screen.getByRole("progressbar", { name: "Calls streamed" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("68");
+    expect(screen.getByText("21,400 / 31,600 calls")).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await flush();
+    expect(callsTo(api, PROGRESS)).toHaveLength(3);
+    expect(screen.getByText("31,600 / 31,600 calls")).toBeTruthy();
+    expect(button(CHECK).getAttribute("aria-disabled")).toBeNull();
+
+    // Finished: no more polling.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await flush();
+    expect(callsTo(api, PROGRESS)).toHaveLength(3);
+  });
+
+  it("shows the simulation's error", async () => {
+    mockApi({ [PROGRESS]: { body: { ...IDLE, error: "Billing period for cc_bluefin hasn't started yet" } } });
+    renderConsole();
+
+    expect(await screen.findByText("Billing period for cc_bluefin hasn't started yet")).toBeTruthy();
+  });
+
+  it("injects 20 duplicate minutes on Bluefin, found by its cc_bluefin reference", async () => {
+    const api = mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([lantern, bluefin, northwind]) },
+      [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
+    });
+    renderConsole();
+    await flush();
+
+    const inject = button(INJECT_BTN);
+    expect(inject.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(inject);
+
+    expect(await screen.findByText(/Sent 20 duplicate minutes to Stripe for Bluefin Health/)).toBeTruthy();
+    expect(callsTo(api, INJECT)).toEqual([{ end_customer_id: "ec_bluefin", minutes: 20 }]);
+  });
+
+  it("needs a streamed month before it injects", async () => {
+    mockApi({ [PROGRESS]: { body: IDLE } });
+    renderConsole();
+    await flush();
+
+    expect(button(INJECT_BTN).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Stream calls first.")).toBeTruthy();
+  });
+
+  it("after the injection, Bluefin's extra Stripe minutes don't hold up the clock", async () => {
+    mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+      [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
+      [STRIPE_SYNC]: { body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_140), LANTERN_OK, NORTHWIND_OK] } },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(INJECT_BTN));
+    await screen.findByText(/Sent 20 duplicate minutes/);
+    fireEvent.click(button(CHECK));
+
+    const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    expect(within(table).getAllByRole("row")[1].textContent).toContain("+20 injected");
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it("onboards a new customer through Checkout from step 5", async () => {
+    const url = "https://checkout.stripe.com/c/pay/cs_test_harbor";
+    const api = mockApi({ [PROGRESS]: { body: IDLE }, [CHECKOUT]: { body: { url } } });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
+    await waitFor(() =>
+      expect(callsTo(api, CHECKOUT)).toEqual([{ name: "Harbor Telecare", country: "GB", external_ref: "cc_harbor" }]),
+    );
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(within(toasts).getByRole("link", { name: /Open/ }).getAttribute("href")).toBe(url));
+  });
+});

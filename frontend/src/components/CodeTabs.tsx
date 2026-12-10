@@ -26,13 +26,14 @@ function highlight(code: string): ReactNode[] {
   return out;
 }
 
-async function copyText(text: string): Promise<void> {
+/** Clipboard API first, then the legacy `execCommand("copy")`. Resolves false when neither copied the text. */
+async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
-      return;
+      return true;
     } catch {
-      /* fall back below (e.g. insecure context) */
+      /* blocked (permissions, insecure context): try the legacy path */
     }
   }
   const area = document.createElement("textarea");
@@ -43,11 +44,33 @@ async function copyText(text: string): Promise<void> {
   document.body.appendChild(area);
   area.select();
   try {
-    document.execCommand("copy");
+    return typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+  } catch {
+    return false;
   } finally {
     area.remove();
   }
 }
+
+/** "⌘C" on Apple keyboards (and when the platform is unknown), "Ctrl+C" elsewhere. */
+function copyShortcut(): string {
+  const platform = typeof navigator !== "undefined" ? navigator.platform ?? "" : "";
+  return /Win|Linux|CrOS|X11/i.test(platform) ? "Ctrl+C" : "⌘C";
+}
+
+/** Select the snippet so the user can copy it by hand. */
+function selectContents(node: HTMLElement | null) {
+  const selection = typeof window !== "undefined" ? window.getSelection() : null;
+  if (!node || !selection) return;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+const COPIED_MS = 2000;
+/** The manual-copy hint stays up longer: the user still has to press the keys. */
+const MANUAL_MS = 8000;
 
 type CodeTabsProps = {
   snippets: Snippet[];
@@ -63,8 +86,10 @@ type CodeTabsProps = {
  */
 export function CodeTabs({ snippets, label = "Snippet language", initial, onCopy }: CodeTabsProps) {
   const [active, setActive] = useState(initial ?? snippets[0]?.id);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pre = useRef<HTMLPreElement>(null);
+  const codeEl = useRef<HTMLElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const base = useId();
   const current = snippets.find((s) => s.id === active) ?? snippets[0];
@@ -77,7 +102,8 @@ export function CodeTabs({ snippets, label = "Snippet language", initial, onCopy
     if (!snippet) return;
     tabs.current[index]?.focus();
     setActive(snippet.id);
-    setCopied(false);
+    clearTimeout(timer.current);
+    setCopyState("idle");
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -93,12 +119,22 @@ export function CodeTabs({ snippets, label = "Snippet language", initial, onCopy
   };
 
   const copy = async () => {
-    await copyText(current.code);
-    setCopied(true);
-    onCopy?.(current);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), 2000);
+    const ok = await copyText(current.code);
+    if (ok) {
+      setCopyState("copied");
+      onCopy?.(current);
+    } else {
+      // Clipboard blocked: select the snippet so ⌘C / Ctrl+C copies it.
+      pre.current?.focus();
+      selectContents(codeEl.current);
+      setCopyState("manual");
+    }
+    timer.current = setTimeout(() => setCopyState("idle"), ok ? COPIED_MS : MANUAL_MS);
   };
+  const shortcut = copyShortcut();
+  const copied = copyState === "copied";
+  const manual = copyState === "manual";
 
   const panelId = `${base}-panel`;
   return (
@@ -124,18 +160,26 @@ export function CodeTabs({ snippets, label = "Snippet language", initial, onCopy
             </button>
           ))}
         </div>
-        <button type="button" className={`btn btn-secondary btn-sm copy-btn${copied ? " copied" : ""}`} onClick={copy}>
+        <button
+          type="button"
+          className={`btn btn-secondary btn-sm copy-btn${copied ? " copied" : ""}${manual ? " manual" : ""}`}
+          onClick={copy}
+        >
           <Icon name={copied ? "check" : "copy"} />
-          {copied ? "Copied" : "Copy"}
+          {copied ? "Copied" : manual ? `Press ${shortcut} to copy` : "Copy"}
         </button>
       </div>
       <div className="code" role="tabpanel" id={panelId} aria-labelledby={`${base}-tab-${current.id}`}>
-        <pre tabIndex={0}>
-          <code>{highlight(current.code)}</code>
+        <pre tabIndex={0} ref={pre}>
+          <code ref={codeEl}>{highlight(current.code)}</code>
         </pre>
       </div>
       <span className="sr-only" role="status">
-        {copied ? `${current.label} snippet copied to clipboard` : ""}
+        {copied
+          ? `${current.label} snippet copied to clipboard`
+          : manual
+            ? `Couldn't copy automatically. The ${current.label} snippet is selected; press ${shortcut} to copy it.`
+            : ""}
       </span>
     </div>
   );

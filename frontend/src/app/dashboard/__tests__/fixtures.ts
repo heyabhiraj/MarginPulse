@@ -131,6 +131,9 @@ export const scheduledDeal: Deal = {
 export function marginDetail(snapshot: MarginSnapshot, overrides: Partial<MarginDetail> = {}): MarginDetail {
   return {
     ...snapshot,
+    // Ruling R-44: the detail payload carries the policy and the Stripe customer id.
+    stripe_customer_id: `cus_Qb7${snapshot.external_ref.replace(/^cc_/, "")}`,
+    policy: { floor_bps: 2500, at_risk_band_bps: 500, enforcement_mode: "enforce" },
     basis: { micros_per_min: 125_000, minutes: 40120, source: "trailing_30d" },
     min_price_micros_per_min: 166_667,
     recent_calls: [

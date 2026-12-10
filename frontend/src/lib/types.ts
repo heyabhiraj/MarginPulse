@@ -80,13 +80,24 @@ export type RecentCall = {
   cost_total_micros: number;
 };
 
-/** `GET /margin/customers/{id}`. */
+/** The tenant's margin policy as the customer detail returns it (ruling R-44). */
+export type MarginPolicy = { floor_bps: number; at_risk_band_bps: number; enforcement_mode: EnforcementMode };
+
+/** `GET /margin/customers/{id}`. R-44: carries the policy and the Stripe customer id. */
 export type MarginDetail = MarginSnapshot & {
+  stripe_customer_id: string | null;
+  policy: MarginPolicy;
   basis: CostBasis;
   min_price_micros_per_min: number;
   recent_calls: RecentCall[];
   deals: Deal[];
 };
+
+/** Graduated tier: `up_to` is the cumulative minute count where the tier ends (`null` = no end). */
+export type PlanTier = { up_to: number | null; unit_amount_cents: number };
+export type Plan = { plan_key: string; name: string; platform_fee_cents: number; tiers: PlanTier[] };
+/** `GET /plans` (ruling R-48): standard and premium first, then the rest alphabetically. */
+export type PlanList = { plans: Plan[] };
 
 // --- deals ------------------------------------------------------------------------------------------------
 

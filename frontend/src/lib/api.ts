@@ -21,6 +21,7 @@ import type {
   MarginDetail,
   MarginList,
   Me,
+  PlanList,
   SetupStatus,
   SubmitDealBody,
 } from "./types";
@@ -107,6 +108,8 @@ export const logout = () => post<{ logged_out: boolean }>("/auth/logout");
 
 export const getMarginCustomers = () => api<MarginList>("/margin/customers");
 export const getMarginCustomer = (customerId: string) => api<MarginDetail>(`/margin/customers/${id(customerId)}`);
+/** Ruling R-48: the tenant's pricing plans with their graduated tiers and platform fee. */
+export const getPlans = () => api<PlanList>("/plans");
 
 // --- deals ------------------------------------------------------------------------------------------------
 

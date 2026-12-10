@@ -15,11 +15,13 @@ import {
   type ReactNode,
 } from "react";
 
+import { DemoConsole } from "./DemoConsole";
 import { Icon, type IconName } from "./Icon";
 import { Brand } from "./Logomark";
 import { ToastProvider } from "./Toast";
 import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
 import { ago, periodLabel } from "../lib/format";
+import { usePresentingShortcut } from "../lib/present";
 import type { EnforcementMode, Me, Role } from "../lib/types";
 import { RETRY_MS, usePoll } from "../lib/usePoll";
 
@@ -117,7 +119,7 @@ type AppShellProps = {
   onSignOut(): void;
   /** Called when a background poll gets 401 (session expired or revoked). */
   onSessionExpired?(): void;
-  /** Demo console body (dev builds only; Task 21). */
+  /** Demo console body; defaults to the S7 `DemoConsole` (dev builds, finance admins only). */
   demoConsole?: ReactNode;
   children: ReactNode;
 };
@@ -164,8 +166,11 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   const margin = usePoll(getMarginCustomers, SHELL_POLL_MS);
   const invoices = usePoll(listInvoices, SHELL_POLL_MS);
 
-  // The Demo button exists only when the dev-only demo console answers (404 everywhere else).
+  // The Demo button exists only for finance admins (R-41; a missing role fails safe) and only when the dev-only
+  // demo console answers (404 outside development, 403 for anyone else).
+  const financeAdmin = user.role === "finance_admin";
   useEffect(() => {
+    if (!financeAdmin) return;
     let cancelled = false;
     demoProgress()
       .then(() => !cancelled && setDemoAvailable(true))
@@ -173,7 +178,11 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [financeAdmin]);
+  const showDemo = financeAdmin && demoAvailable;
+
+  // Presenting mode (UX spec §11): `?present=1` or the P key.
+  usePresentingShortcut();
 
   useEffect(() => {
     if (margin.error?.status === 401 || invoices.error?.status === 401) onSessionExpired?.();
@@ -268,7 +277,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   if (crumb) crumbs.push({ label: current.label, href: current.href }, { label: crumb });
   else crumbs.push({ label: current.label });
 
-  const shellClass = ["shell", navOpen ? "nav-open" : "", demoOpen ? "demo-open" : ""].filter(Boolean).join(" ");
+  const shellClass = ["shell", navOpen ? "nav-open" : "", demoOpen && showDemo ? "demo-open" : ""].filter(Boolean).join(" ");
 
   return (
     <ShellContext.Provider value={shellValue}>
@@ -415,7 +424,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                     <span className="role-text">{role}</span>
                   </span>
                 ) : null}
-                {demoAvailable ? (
+                {showDemo ? (
                   <button
                     ref={demoBtnRef}
                     type="button"
@@ -436,7 +445,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
             </main>
           </div>
 
-          {demoAvailable ? (
+          {showDemo ? (
             <aside className="demo" id="demo" aria-labelledby="demo-title" inert={!demoOpen || navModal}>
               <div className="demo-head">
                 <div>
@@ -455,7 +464,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                   <Icon name="x" />
                 </button>
               </div>
-              <div className="demo-body">{demoConsole}</div>
+              <div className="demo-body">{demoConsole ?? <DemoConsole />}</div>
             </aside>
           ) : null}
         </div>

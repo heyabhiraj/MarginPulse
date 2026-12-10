@@ -72,7 +72,8 @@ describe("AppShell", () => {
       "/api/v1/invoices": { body: invoices },
       "/api/v1/demo/progress": { body: { running: false, calls_done: 0, calls_total: 0 } },
     });
-    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    // R-41: the console is for finance admins only.
+    render(<AppShell user={{ ...user, role: "finance_admin" }} onSignOut={() => undefined}><p>x</p></AppShell>);
     expect(await screen.findByRole("button", { name: "Demo console" })).toBeTruthy();
   });
 

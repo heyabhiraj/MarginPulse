@@ -1,39 +1,43 @@
 const faqs = [
   {
-    question: "What does MarginPulse help me understand?",
-    answer: "MarginPulse brings customer revenue, usage, and variable costs together so you can see contribution margin and spot accounts that may need a closer look.",
+    question: "What does MarginPulse check?",
+    answer: "Two rules. No minute is sold below cost plus your margin floor: every discount or plan change is checked against the customer's real cost per minute first. And no usage invoice is charged until Stripe's numbers match your call ledger to the minute and the cent.",
   },
   {
-    question: "Can I use my own customer data?",
-    answer: "Yes. Sign in to the dashboard and upload a CSV with the required customer, revenue, cost, and usage columns. The dashboard shows validation issues before you interpret the results.",
+    question: "Do I have to change how I bill in Stripe?",
+    answer: "No. MarginPulse works with your Stripe meters, tiered prices and subscriptions. Import the subscriptions you already have from the Setup screen, or onboard new contact centers with a Stripe Checkout link.",
   },
   {
-    question: "Does the pricing simulator predict churn?",
-    answer: "No. It estimates the effect of a price change while holding usage and costs constant. It does not model churn, demand elasticity, or customer behavior.",
+    question: "What happens in shadow mode?",
+    answer: "MarginPulse records what it would block or hold, but doesn't stop anything. Switch to enforce in Setup once you trust the numbers.",
   },
   {
-    question: "Is the sample data real?",
-    answer: "No. The example figures are illustrative only. Connect your own data to explore your actual customer economics.",
+    question: "Can I still run a quick check from a CSV?",
+    answer: "Yes. The original CSV margin check is under Quick check (CSV) in the dashboard. It estimates margins from the file you upload and does not touch Stripe.",
+  },
+  {
+    question: "Is the demo data real?",
+    answer: "No. Aurva Voice and its contact centers are fictional, the figures on this page are illustrative, and the demo runs in a Stripe sandbox.",
   },
 ];
 
 const capabilities = [
   {
     number: "01",
-    title: "See margin by customer",
-    description: "Bring revenue and variable costs into one view, with contribution margin and per-usage unit economics.",
+    title: "Watch margin per customer",
+    description: "Cost per minute from speech-to-text, LLM, text-to-speech and telephony, against the price each contact center pays, worst margin first.",
     icon: "↗",
   },
   {
     number: "02",
-    title: "Find where costs add up",
-    description: "Surface negative margins, high cost-to-revenue accounts, and the categories behind your spend.",
+    title: "Stop deals that sell below cost",
+    description: "Discounts and plan changes are checked against the customer's last 30 days of cost before they reach Stripe. A blocked request needs a second finance admin.",
     icon: "⌁",
   },
   {
     number: "03",
-    title: "Explore pricing scenarios",
-    description: "Model a price adjustment against current usage and costs, with assumptions kept clear.",
+    title: "Charge only verified invoices",
+    description: "Every renewal draft is compared with your call ledger. A match is charged; a mismatch is held with the difference until someone fixes it.",
     icon: "＋",
   },
 ];
@@ -56,55 +60,55 @@ export default function Home() {
 
       <section className="home-hero" id="top">
         <div className="hero-copy">
-          <span className="home-eyebrow"><i /> PROFITABILITY, IN FOCUS</span>
-          <h1>Know what every customer <em>actually earns.</em></h1>
+          <span className="home-eyebrow"><i /> MARGIN GUARD FOR VOICE AI</span>
+          <h1>Your voice agents are priced per minute. <em>Your costs aren&apos;t.</em></h1>
           <p className="hero-description">
-            Connect revenue, usage, and delivery costs to understand customer-level margins—and make your next pricing decision with more clarity.
+            MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.
           </p>
           <div className="hero-actions">
             <a className="home-button home-button-dark" href="/dashboard">Explore the dashboard <span aria-hidden="true">→</span></a>
             <a className="hero-secondary" href="#platform">See how it works <span aria-hidden="true">↓</span></a>
           </div>
-          <p className="hero-note"><span aria-hidden="true">✳</span> Start with a sample view. Bring your own customer CSV when you’re ready.</p>
+          <p className="hero-note"><span aria-hidden="true">✳</span> Built for vendors that bill US and UK contact centers per minute through Stripe.</p>
         </div>
 
-        <div className="hero-visual" aria-label="Illustrative customer margin dashboard preview">
+        <div className="hero-visual" aria-label="Illustrative Margin Pulse preview">
           <div className="visual-orbit orbit-one" />
           <div className="visual-orbit orbit-two" />
           <div className="preview-card">
             <div className="preview-top">
-              <div><span className="preview-kicker">CUSTOMER ECONOMICS</span><strong>Margin overview</strong></div>
+              <div><span className="preview-kicker">MARGIN PULSE</span><strong>Margin by contact center</strong></div>
               <span className="preview-menu">···</span>
             </div>
             <div className="preview-metrics">
-              <div><span>Revenue</span><strong>$43,600</strong><small>Across 5 customers</small></div>
-              <div><span>Contribution margin</span><strong className="preview-green">$21,850</strong><small>Illustrative sample</small></div>
+              <div><span>Blended margin</span><strong className="preview-green">37%</strong><small>Floor 25%</small></div>
+              <div><span>Below floor</span><strong>1 of 3</strong><small>Illustrative sample</small></div>
             </div>
             <div className="preview-chart">
-              <div className="chart-label"><span>Margin by customer</span><span>Sample data</span></div>
+              <div className="chart-label"><span>Margin vs floor</span><span>Sample data</span></div>
               <div className="chart-bars" aria-hidden="true">
-                <i style={{ height: "55%" }} /><i style={{ height: "73%" }} /><i className="bar-highlight" style={{ height: "34%" }} /><i style={{ height: "88%" }} /><i style={{ height: "68%" }} />
+                <i className="bar-highlight" style={{ height: "18%" }} /><i style={{ height: "82%" }} /><i style={{ height: "64%" }} />
               </div>
-              <div className="chart-axis"><span>Northstar</span><span>Orbit</span><span>Acme</span><span>Beacon</span><span>Cloud</span></div>
+              <div className="chart-axis"><span>Bluefin</span><span>Lantern</span><span>Northwind</span></div>
             </div>
-            <div className="preview-insight"><span className="insight-mark">↗</span><span><strong>One account needs a closer look</strong><small>Illustrative margin signal · explore your data</small></span><span className="insight-arrow">→</span></div>
+            <div className="preview-insight"><span className="insight-mark">↗</span><span><strong>Bluefin Health is below your floor</strong><small>Illustrative · review it on Margin Pulse</small></span><span className="insight-arrow">→</span></div>
           </div>
-          <div className="visual-caption"><span className="caption-dot" /> A clearer view of customer profitability</div>
+          <div className="visual-caption"><span className="caption-dot" /> Every minute priced above cost</div>
         </div>
       </section>
 
       <section className="home-proof" aria-label="Product principles">
-        <span>BUILT FOR USAGE-BASED BUSINESSES</span>
-        <div><i>◈</i> Customer-level economics</div>
-        <div><i>⌁</i> Transparent assumptions</div>
-        <div><i>◎</i> Your data, your decisions</div>
+        <span>BUILT ON STRIPE USAGE BILLING</span>
+        <div><i>◈</i> Margin floor on every deal</div>
+        <div><i>⌁</i> Invoices verified before they charge</div>
+        <div><i>◎</i> Tamper-evident audit trail</div>
       </section>
 
       <section className="home-platform" id="platform">
         <div className="section-intro">
-          <span className="home-eyebrow">A BETTER VIEW OF THE BUSINESS</span>
-          <h2>Revenue tells you what came in.<br /><em>Margin tells you what stayed.</em></h2>
-          <p>Get a practical, customer-by-customer view of the costs behind your growth.</p>
+          <span className="home-eyebrow">TWO RULES, ENFORCED</span>
+          <h2>Price every minute above cost.<br /><em>Charge only what you can prove.</em></h2>
+          <p>MarginPulse sits on your Stripe usage billing and checks the two places margin leaks: deals and invoices.</p>
         </div>
         <div className="capability-grid">
           {capabilities.map((item) => (
@@ -119,15 +123,15 @@ export default function Home() {
 
       <section className="home-workflow" id="how-it-works">
         <div className="workflow-copy">
-          <span className="home-eyebrow">SIMPLE BY DESIGN</span>
-          <h2>From customer data<br />to a clearer next step.</h2>
-          <p>Start with the numbers you already have. MarginPulse organizes the basics into a view your team can use.</p>
-          <a className="workflow-link" href="/dashboard">Go to the dashboard <span aria-hidden="true">→</span></a>
+          <span className="home-eyebrow">EASY TO INTEGRATE</span>
+          <h2>From your first call<br />to a verified invoice.</h2>
+          <p>One endpoint, two copy-paste SDKs, and a shadow mode so you can watch before you enforce.</p>
+          <a className="workflow-link" href="/dashboard/setup">Open setup <span aria-hidden="true">→</span></a>
         </div>
         <div className="workflow-steps">
-          <article><span>1</span><div><h3>Bring in your data</h3><p>Upload a customer CSV with revenue, usage, and cost categories.</p></div></article>
-          <article><span>2</span><div><h3>Understand the picture</h3><p>Review contribution margins, unit economics, and cost signals.</p></div></article>
-          <article><span>3</span><div><h3>Explore what could change</h3><p>Try a pricing scenario and see the assumptions behind the estimate.</p></div></article>
+          <article><span>1</span><div><h3>Send call records</h3><p>One record per finished call, with its cost by component. Resending the same call is safe.</p></div></article>
+          <article><span>2</span><div><h3>Start in shadow mode</h3><p>See which discounts would be blocked and which invoices would be held, without stopping anything.</p></div></article>
+          <article><span>3</span><div><h3>Switch to enforce</h3><p>Deals below your floor need an override, and invoices that don&apos;t match your ledger wait for a fix.</p></div></article>
         </div>
       </section>
 
@@ -135,7 +139,7 @@ export default function Home() {
         <div className="faq-heading">
           <span className="home-eyebrow">GOOD QUESTIONS</span>
           <h2 id="faq-title">Before you dive in.</h2>
-          <p>A few helpful details about the numbers and the product.</p>
+          <p>A few helpful details about the rules, the numbers and the demo.</p>
         </div>
         <div className="faq-list">
           {faqs.map((item) => (
@@ -148,14 +152,14 @@ export default function Home() {
       </section>
 
       <section className="home-cta">
-        <div><span className="home-eyebrow">MAKE MARGIN VISIBLE</span><h2>Start with a clearer picture.</h2><p>Explore the sample dashboard, then bring in your own customer data.</p></div>
+        <div><span className="home-eyebrow">MAKE EVERY MINUTE COUNT</span><h2>Start in shadow mode.</h2><p>Connect Stripe, send your first call, and see every customer&apos;s margin within minutes.</p></div>
         <a className="home-button home-button-light" href="/dashboard">Open MarginPulse <span aria-hidden="true">→</span></a>
         <span className="cta-decoration" aria-hidden="true">M</span>
       </section>
 
       <footer className="home-footer">
         <a className="home-brand" href="#top"><span className="home-brand-mark" aria-hidden="true">M</span><span>MarginPulse</span></a>
-        <span>Customer profitability, made clearer.</span>
+        <span>Margin Guard for per-minute voice AI billing.</span>
         <a href="#top">Back to top ↑</a>
       </footer>
     </main>
