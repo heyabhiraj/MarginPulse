@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models import AuditEvent, Call, ChainHead
@@ -28,11 +28,21 @@ def _hash(prev_hash: str, payload: dict) -> str:
 
 
 def append_link(db: Session, *, tenant_id: str, chain: Literal["calls", "audit"], payload: dict) -> tuple[str, str]:
-    """Extend the tenant's chain head; returns (prev_hash, row_hash). Does not commit."""
+    """Extend the tenant's chain head; returns (prev_hash, row_hash). Does not commit.
+
+    Appends to a chain are serialized. On SQLite `with_for_update()` is a no-op and pysqlite only opens a
+    transaction at the first write, so a plain SELECT lets two writers read the same head and fork the chain. A
+    no-op UPDATE of the head first takes SQLite's write lock (it is held to commit; a second writer waits on the
+    busy timeout, even when the head row does not exist yet), then the head is read fresh: `populate_existing`
+    because sessions keep objects across commits. PostgreSQL keeps its row lock via FOR UPDATE.
+    """
     if chain not in _CHAINS:
         raise ValueError(f"unknown chain: {chain}")
+    where = (ChainHead.tenant_id == tenant_id, ChainHead.chain == chain)
+    db.execute(update(ChainHead).where(*where).values(length=ChainHead.length)
+               .execution_options(synchronize_session=False))
     head = db.execute(
-        select(ChainHead).where(ChainHead.tenant_id == tenant_id, ChainHead.chain == chain).with_for_update()
+        select(ChainHead).where(*where).with_for_update().execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if head is None:
         head = ChainHead(tenant_id=tenant_id, chain=chain, last_hash=GENESIS, length=0)

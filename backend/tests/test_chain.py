@@ -92,3 +92,102 @@ def test_calls_chain_round_trips_through_sqlite(db, tenant):
     db.commit()
     db.expire_all()
     assert verify_chain(db, tenant_id=tenant.tenant_id, chain="calls") == ChainReport(ok=True, length=2, broken_at_id=None)
+
+
+# --- R5 under concurrent writers (SQLite: with_for_update() is a no-op) ---------------------------------------
+
+def _append(session_factory, name, tenant_id="aurva"):
+    with session_factory() as s:
+        record_audit(s, tenant_id=tenant_id, actor=name, actor_kind="system", action="race",
+                     subject_type="test", subject_id=name, details={"who": name})
+        s.commit()
+
+
+@pytest.fixture()
+def file_db(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    # A real file, as on stage: two connections, SQLite's own locking, a busy timeout longer than the barrier below.
+    engine = create_engine(f"sqlite:///{tmp_path / 'chain.db'}", connect_args={"check_same_thread": False, "timeout": 15})
+    Base.metadata.create_all(engine)
+    yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)  # the app's session settings
+    engine.dispose()
+
+
+@pytest.mark.parametrize("existing_head", [True, False])
+def test_two_concurrent_writers_never_fork_the_chain(file_db, monkeypatch, existing_head):
+    import threading
+    from app import chain
+    if existing_head:
+        _append(file_db, "seed")
+    # Both writers are held right after reading the head (inside append_link, before hashing) until the other one
+    # arrives too, or 1 s passes. Without a write lock taken before the read, both read the same head and fork.
+    barrier = threading.Barrier(2, timeout=1)
+    real_hash = chain._hash
+
+    def held_hash(prev, payload):
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            pass  # the other writer is blocked on the write lock: expected once appends are serialized
+        return real_hash(prev, payload)
+
+    monkeypatch.setattr(chain, "_hash", held_hash)
+    errors = []
+
+    def writer(name):
+        try:
+            _append(file_db, name)
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    monkeypatch.setattr(chain, "_hash", real_hash)
+    assert errors == []
+    with file_db() as s:
+        report = verify_chain(s, tenant_id="aurva", chain="audit")
+        prevs = [e.prev_hash for e in s.query(AuditEvent).order_by(AuditEvent.id)]
+    assert report == ChainReport(ok=True, length=3 if existing_head else 2, broken_at_id=None)
+    assert len(set(prevs)) == len(prevs)  # no two events extend the same head
+
+
+def test_a_long_lived_session_reads_the_current_head(file_db):
+    # Sessions keep objects after commit (expire_on_commit=False): a writer that appended before must not reuse
+    # its cached head after another session moved it (e.g. a webhook's audit between two commits of a request).
+    with file_db() as first:
+        record_audit(first, tenant_id="aurva", actor="first", actor_kind="system", action="one",
+                     subject_type="test", subject_id="1", details={})
+        first.commit()
+        cached = first.get(ChainHead, ("aurva", "audit"))  # still in this session's identity map  # noqa: F841
+        _append(file_db, "second")
+        record_audit(first, tenant_id="aurva", actor="first", actor_kind="system", action="two",
+                     subject_type="test", subject_id="2", details={})
+        first.commit()
+    with file_db() as s:
+        assert verify_chain(s, tenant_id="aurva", chain="audit") == ChainReport(ok=True, length=3, broken_at_id=None)
+
+
+def test_call_ingest_and_its_audit_both_extend_their_chains(file_db):
+    from app.calls import ingest_calls
+    from app.models import EndCustomer
+    with file_db() as s:
+        s.add(EndCustomer(tenant_id="aurva", external_ref="cc_x", name="X", country="US", plan_key="standard",
+                          stripe_customer_id="cus_x", stripe_subscription_id="sub_x", period_start=0, period_end=1))
+        s.commit()
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    record = {"call_id": "c1", "customer": "cc_x", "started_at": "2026-12-19T10:00:00Z", "duration_seconds": 90,
+              "costs": {"stt": "0.01", "llm": "0.02", "tts": "0.01", "telephony": "0.01"}}
+    with file_db() as s:
+        ingest_calls(s, tenant_id="aurva", records=[record], now=now)
+        s.commit()
+    _append(file_db, "after-ingest")
+    with file_db() as s:
+        ingest_calls(s, tenant_id="aurva", records=[{**record, "call_id": "c2"}], now=now)
+        s.commit()
+        assert verify_chain(s, tenant_id="aurva", chain="calls").ok
+        assert verify_chain(s, tenant_id="aurva", chain="audit").ok
