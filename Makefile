@@ -1,28 +1,50 @@
 # MarginPulse Margin Guard: local (no Docker) and Docker targets.
 # Recipes are prefixed with @ and never echo environment values; secrets stay in .env / process memory.
+# The Stripe CLI reads its key from STRIPE_API_KEY (never --api-key, which would show in `ps`), and every
+# background log is piped through REDACT so a webhook secret or API key never reaches disk.
 SHELL := /bin/bash
 PY := $(CURDIR)/.venv/bin/python
 RUN := .superpowers/run
 STRIPE ?= $(shell command -v stripe 2>/dev/null || echo /opt/homebrew/bin/stripe)
 LOAD_ENV := set -a; [ -f .env ] && . ./.env; set +a
+WEBHOOK_URL := localhost:8000/api/v1/billing/webhook
+# Stripe CLI >= 1.5x requires an explicit event list for `listen --forward-to`; these are the events the API handles.
+WEBHOOK_EVENTS := invoice.created,invoice.paid,invoice.payment_succeeded,invoice.payment_failed,checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted
+REDACT := sed -u -E 's/whsec_[A-Za-z0-9]+/[redacted-webhook-secret]/g; s/(sk|rk)_(test|live)_[A-Za-z0-9]+/[redacted-stripe-key]/g'
 
-STOP_CMD := for n in stripe-listen api worker; do if [ -f $(RUN)/$$n.pid ]; then kill $$(cat $(RUN)/$$n.pid) 2>/dev/null || true; rm -f $(RUN)/$$n.pid; fi; done
+# name:command-regex pairs. A PID from a pid file is killed only while its command still matches (PIDs get reused);
+# stop then waits up to 5 s for it to exit so port 8000 is free for the next `make dev`.
+SERVICES := stripe-listen:stripe.listen api:uvicorn.app.main worker:python.-m.app.worker
+STOP_CMD := for s in $(SERVICES); do n=$${s%%:*}; pat=$${s\#*:}; f=$(CURDIR)/$(RUN)/$$n.pid; \
+	if [ -f $$f ]; then pid=$$(cat $$f); \
+	if ps -p $$pid -o command= 2>/dev/null | grep -Eq -e "$$pat"; then kill $$pid 2>/dev/null || true; \
+	for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; fi; \
+	rm -f $$f; fi; done
 
 .PHONY: dev stop demo-reset stripe-bootstrap webhooks test rehearse up docker-demo-reset
 
-## Local: stripe listen + API (demo console on) + worker, in the background. Logs and PIDs in $(RUN)/.
+## Local: stripe listen + API (demo console on) + worker, in the background. Logs (redacted) and PIDs in $(RUN)/.
+## Waits up to 30 s for API health and the listener; on failure it stops everything and exits 1.
 dev:
 	@mkdir -p $(RUN)
 	@$(LOAD_ENV); \
 	if [ -z "$$STRIPE_SECRET_KEY" ]; then echo "STRIPE_SECRET_KEY missing in .env"; exit 1; fi; \
 	$(STOP_CMD); \
-	secret=$$($(STRIPE) listen --api-key "$$STRIPE_SECRET_KEY" --print-secret) || { echo "could not get webhook secret from Stripe CLI"; exit 1; }; \
-	nohup $(STRIPE) listen --api-key "$$STRIPE_SECRET_KEY" --forward-to localhost:8000/api/v1/billing/webhook >$(RUN)/stripe-listen.log 2>&1 & echo $$! >$(RUN)/stripe-listen.pid; \
+	secret=$$(STRIPE_API_KEY="$$STRIPE_SECRET_KEY" $(STRIPE) listen --print-secret 2>/dev/null); \
+	case "$$secret" in whsec_*) ;; *) echo "could not get webhook secret from Stripe CLI"; exit 1;; esac; \
+	STRIPE_API_KEY="$$STRIPE_SECRET_KEY" nohup $(STRIPE) listen --events $(WEBHOOK_EVENTS) --forward-to $(WEBHOOK_URL) \
+		> >($(REDACT) >$(RUN)/stripe-listen.log) 2>&1 & echo $$! >$(RUN)/stripe-listen.pid; \
 	cd backend; \
-	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m uvicorn app.main:app --port 8000 >../$(RUN)/api.log 2>&1 & echo $$! >../$(RUN)/api.pid; \
-	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m app.worker >../$(RUN)/worker.log 2>&1 & echo $$! >../$(RUN)/worker.pid; \
-	unset secret; \
-	echo "started: API http://localhost:8000, worker, stripe listen. Logs in $(RUN)/. Stop with: make stop"
+	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m uvicorn app.main:app --port 8000 \
+		> >($(REDACT) >../$(RUN)/api.log) 2>&1 & echo $$! >../$(RUN)/api.pid; \
+	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m app.worker \
+		> >($(REDACT) >../$(RUN)/worker.log) 2>&1 & echo $$! >../$(RUN)/worker.pid; \
+	unset secret; cd $(CURDIR); \
+	ready=""; for i in $$(seq 1 30); do \
+		if curl -sf http://localhost:8000/health >/dev/null && grep -q "Ready!" $(RUN)/stripe-listen.log 2>/dev/null; then ready=1; break; fi; \
+		sleep 1; done; \
+	if [ -z "$$ready" ]; then echo "dev stack not ready after 30 s (API health or stripe listen); see $(RUN)/*.log"; $(STOP_CMD); exit 1; fi; \
+	echo "MarginPulse dev stack ready: API http://localhost:8000, worker, stripe listen. Logs in $(RUN)/. Stop with: make stop"
 
 stop:
 	@$(STOP_CMD); echo "stopped local services"
@@ -37,11 +59,16 @@ stripe-bootstrap:
 
 ## Foreground webhook forwarding (Docker path: set STRIPE_WEBHOOK_SECRET in .env from the printed secret).
 webhooks:
-	@$(LOAD_ENV); $(STRIPE) listen --api-key "$$STRIPE_SECRET_KEY" --forward-to localhost:8000/api/v1/billing/webhook
+	@$(LOAD_ENV); STRIPE_API_KEY="$$STRIPE_SECRET_KEY" $(STRIPE) listen --events $(WEBHOOK_EVENTS) --forward-to $(WEBHOOK_URL)
 
+## Frontend tests need Node >= 24.15 (jsdom); Homebrew's node is preferred when present.
 test:
 	@cd backend && $(PY) -m pytest -q
-	@if [ -d frontend/node_modules ]; then cd frontend && npm test --silent; else echo "skip frontend tests (frontend/node_modules missing)"; fi
+	@node=""; for c in /opt/homebrew/bin/node "$$(command -v node)"; do \
+		if [ -x "$$c" ] && "$$c" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>24||(a===24&&b>=15)?0:1)'; then node=$$c; break; fi; done; \
+	if [ ! -d frontend/node_modules ]; then echo "skip frontend tests (frontend/node_modules missing)"; \
+	elif [ -z "$$node" ]; then echo "skip frontend tests: they need Node >= 24.15 (e.g. brew install node)"; \
+	else cd frontend && PATH="$$(dirname "$$node"):$$PATH" npm test --silent; fi
 	@node --test sdk/node/marginpulse.test.mjs
 	@$(PY) -m pytest sdk/python -q
 

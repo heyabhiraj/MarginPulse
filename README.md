@@ -6,7 +6,7 @@ Margin Guard sits on a voice-AI vendor's Stripe usage billing. It records the co
 
 ## Margin Guard quickstart
 
-Prerequisites: Python 3.12 virtualenv at `.venv` with `backend/requirements.txt` installed, Node 20, the Stripe CLI (`brew install stripe/stripe-cli/stripe`), and a Stripe **sandbox** key (`sk_test_...`) in `.env` (`cp .env.example .env`, then set `STRIPE_SECRET_KEY`). Docker is not required.
+Prerequisites: Python 3.12 virtualenv at `.venv` with `backend/requirements.txt` installed, Node ≥ 22 to run the frontend; Node ≥ 24.15 to run its tests (jsdom) — e.g. Homebrew's node, the Stripe CLI (`brew install stripe/stripe-cli/stripe`), and a Stripe **sandbox** key (`sk_test_...`) in `.env` (`cp .env.example .env`, then set `STRIPE_SECRET_KEY`). Docker is not required.
 
 ```sh
 make demo-reset     # fresh SQLite DB, migrations, Stripe catalog + demo world (enforce mode)
@@ -18,9 +18,9 @@ cd frontend && npm install && npm run dev     # in another terminal
 2. Run the **Demo console** (simulate a month, inject duplicate minutes, advance the clock), or run the scripted rehearsal in a terminal: `make rehearse` (expects `REHEARSAL OK`).
 3. `make stop` shuts down the background processes (logs are in `.superpowers/run/`).
 
-The webhook signing secret is never written to disk: `make dev` fetches it from the Stripe CLI and hands it only to the API and worker processes.
+The webhook signing secret is never written to disk: `make dev` fetches it from the Stripe CLI and hands it only to the API and worker processes; the Stripe CLI gets the key through `STRIPE_API_KEY` (not the command line), every background log is piped through a redaction filter, and `make dev` returns only once the API is healthy and `stripe listen` is ready (otherwise it stops everything and exits 1).
 
-Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
+Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites; frontend tests use a Node ≥ 24.15, preferring `/opt/homebrew/bin/node`, and are skipped with a message otherwise), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
 
 ### Integration
 
