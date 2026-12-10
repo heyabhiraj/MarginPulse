@@ -1,7 +1,8 @@
 # MarginPulse Margin Guard: local (no Docker) and Docker targets.
 # Recipes are prefixed with @ and never echo environment values; secrets stay in .env / process memory.
 # The Stripe CLI reads its key from STRIPE_API_KEY (never --api-key, which would show in `ps`), and every
-# background log is piped through REDACT so a webhook secret or API key never reaches disk.
+# background log is piped through REDACT so a webhook secret or API key never reaches disk. The filter is exec'd with
+# its own output on the log, so no background process keeps the caller's stdout open (`make dev | tail` returns).
 SHELL := /bin/bash
 PY := $(CURDIR)/.venv/bin/python
 RUN := .superpowers/run
@@ -33,12 +34,12 @@ dev:
 	secret=$$(STRIPE_API_KEY="$$STRIPE_SECRET_KEY" $(STRIPE) listen --print-secret 2>/dev/null); \
 	case "$$secret" in whsec_*) ;; *) echo "could not get webhook secret from Stripe CLI"; exit 1;; esac; \
 	STRIPE_API_KEY="$$STRIPE_SECRET_KEY" nohup $(STRIPE) listen --events $(WEBHOOK_EVENTS) --forward-to $(WEBHOOK_URL) \
-		> >($(REDACT) >$(RUN)/stripe-listen.log) 2>&1 & echo $$! >$(RUN)/stripe-listen.pid; \
+		</dev/null > >(exec $(REDACT) >$(RUN)/stripe-listen.log 2>&1) 2>&1 & echo $$! >$(RUN)/stripe-listen.pid; \
 	cd backend; \
 	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m uvicorn app.main:app --port 8000 \
-		> >($(REDACT) >../$(RUN)/api.log) 2>&1 & echo $$! >../$(RUN)/api.pid; \
+		</dev/null > >(exec $(REDACT) >../$(RUN)/api.log 2>&1) 2>&1 & echo $$! >../$(RUN)/api.pid; \
 	APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET="$$secret" nohup $(PY) -m app.worker \
-		> >($(REDACT) >../$(RUN)/worker.log) 2>&1 & echo $$! >../$(RUN)/worker.pid; \
+		</dev/null > >(exec $(REDACT) >../$(RUN)/worker.log 2>&1) 2>&1 & echo $$! >../$(RUN)/worker.pid; \
 	unset secret; cd $(CURDIR); \
 	ready=""; for i in $$(seq 1 30); do \
 		if curl -sf http://localhost:8000/health >/dev/null && grep -q "Ready!" $(RUN)/stripe-listen.log 2>/dev/null; then ready=1; break; fi; \
