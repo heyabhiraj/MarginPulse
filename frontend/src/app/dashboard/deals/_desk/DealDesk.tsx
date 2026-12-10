@@ -416,6 +416,8 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState<{ key: string; deal: Deal } | null>(null);
   const [focusKind, setFocusKind] = useState(false);
+  /** The request whose blocked plan change someone tried to submit: its hint is flagged until the request changes. */
+  const [flagged, setFlagged] = useState<string | null>(null);
 
   // Prefill (`?customer=`) when it matches; otherwise the first (worst-margin) customer.
   const customer: MarginSnapshot = customers.find((c) => c.end_customer_id === pickedCustomer) ?? customers[0];
@@ -434,6 +436,8 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
     idleText = plansError
       ? `Can't load your plans: ${plansError}. MarginPulse tries again every ${RETRY_MS / 1000} seconds.`
       : "Loading your plans…";
+  } else if (!planList.length) {
+    idleText = "No plans are set up yet.";
   } else {
     idleText = `${customer.name} is already on the only plan.`;
   }
@@ -487,6 +491,12 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
       live.flush(); // Enter before the debounce: check now; the user submits once the verdict shows
       return;
     }
+    if (blockedReprice) {
+      // The button is aria-disabled but still clickable: say why instead of doing nothing.
+      setFlagged(sentKey);
+      setAnnouncement(submitHint(kind, verdict));
+      return;
+    }
     if (!canSubmit) return;
     const name = customer.name;
     const action = verdict === "blocked" ? "request the override" : kind === "discount" ? "apply the discount" : "schedule the change";
@@ -519,13 +529,18 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
   };
 
   const hintId = `${ids}-hint`;
+  // While a changed request is re-checked, the hint keeps the last verdict's words (the verdict card shows the
+  // check, and the button stays aria-disabled until the new answer), so it doesn't flicker on every keystroke.
+  // "Checking…" only when nothing comparable is on screen: the first verdict, or after switching request type.
+  const comparable = decision != null && evaluation?.body.kind === kind;
   const hint = isDone
     ? "Sent. Change the request to send another."
-    : busy
-      ? "Checking against your floor…"
-      : decision
-        ? submitHint(kind, verdict)
+    : comparable
+      ? submitHint(kind, verdict)
+      : busy
+        ? "Checking against your floor…"
         : "";
+  const hintFlagged = blockedReprice && flagged != null && flagged === sentKey;
 
   return (
     <div className="deal-grid">
@@ -660,7 +675,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
               {submitLabel(kind, verdict)}
             </button>
             {hint ? (
-              <span className="small muted" id={hintId}>
+              <span className={`small ${hintFlagged ? "hint-flag" : "muted"}`} id={hintId}>
                 {hint}
               </span>
             ) : null}

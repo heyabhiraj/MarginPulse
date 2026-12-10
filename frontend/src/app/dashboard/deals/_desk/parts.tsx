@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useId, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Dialog } from "../../../../components/Drawer";
 import { Icon } from "../../../../components/Icon";
@@ -8,7 +8,19 @@ import { StatusPill } from "../../../../components/StatusPill";
 import { clock, day, pct, timeTitle, usdPerMin } from "../../../../lib/format";
 import type { Deal, Me } from "../../../../lib/types";
 import { requestText } from "../../_pulse/model";
-import { MIN_REASON, canApprove, canRetry, canRetryStatus, shortError, type Gate } from "./model";
+import {
+  MIN_REASON,
+  canApprove,
+  canRequestOverride,
+  canRetry,
+  canRetryStatus,
+  reasonProgress,
+  shortError,
+  type Gate,
+} from "./model";
+
+/** The reason's progress is spoken once typing has paused this long, never per keystroke (UX spec §8). */
+const REASON_SETTLE_MS = 1000;
 
 // --- actor chip ---------------------------------------------------------------------------------------------
 
@@ -263,7 +275,7 @@ function HistoryRow({
             )}
           </div>
         ) : null}
-        {deal.status === "blocked" && deal.kind === "discount" ? (
+        {deal.status === "blocked" && deal.kind === "discount" && canRequestOverride(user) ? (
           <div className="hist-fix">
             <button
               type="button"
@@ -316,6 +328,12 @@ export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFo
   const n = reason.trim().length;
   const ok = n >= MIN_REASON;
   const d = deal?.decision;
+  // The visible counter follows every keystroke; screen readers get its meaning once typing pauses.
+  const [spoken, setSpoken] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSpoken(reasonProgress(n)), REASON_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [n]);
 
   const submit = () => {
     if (!ok) {
@@ -389,6 +407,9 @@ export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFo
               </span>
               <span className={`counter${ok ? " ok" : ""}`} id={countId}>
                 {n} / {MIN_REASON}
+              </span>
+              <span className="sr-only" aria-live="polite">
+                {spoken}
               </span>
             </div>
             <p className="field-err" id={errId} role="alert">

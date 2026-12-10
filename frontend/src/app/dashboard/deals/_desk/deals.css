@@ -58,3 +58,5 @@
   .pend-actions .btn{min-height:44px}
 }
 @media (max-width:420px){ .pct-row{flex-wrap:wrap} .pct-row .control{width:100%} }
+/* A click on the aria-disabled submit for a blocked plan change flags its reason (Task 19 minor). */
+.form-foot .hint-flag{color:var(--critical-text);font-weight:600}

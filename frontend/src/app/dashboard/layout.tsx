@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { AppShell } from "../../components/AppShell";
 import { Icon } from "../../components/Icon";
@@ -26,6 +26,7 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -39,6 +40,8 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
       onSignedIn(user);
     } catch (err) {
       setError(signInError(err));
+      // The button was disabled while signing in, so focus went nowhere useful: start again at the email.
+      emailRef.current?.focus();
     } finally {
       setBusy(false);
     }
@@ -71,6 +74,7 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
                   <Icon name="mail" />
                 </span>
                 <input
+                  ref={emailRef}
                   className="input"
                   id="li-email"
                   type="email"

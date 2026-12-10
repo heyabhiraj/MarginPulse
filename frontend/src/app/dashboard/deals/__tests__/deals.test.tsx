@@ -836,6 +836,164 @@ describe("Deal Desk hardening (R-49)", () => {
   });
 });
 
+// --- Task 19 / 21 minors ---------------------------------------------------------------------------------
+
+const bluefinStandardBlocked: Decision = {
+  ...bluefinTen,
+  price_micros_per_min: 150_000,
+  margin_bps_after: 1667,
+  explanation: "Bluefin Health's calls cost $0.125/min over the last 30 days. At your 25% floor the lowest price you can charge is $0.167/min. This plan would charge $0.150/min.",
+};
+const REPRICE_HINT = "Plan changes below the floor can't be overridden. Choose another plan or a smaller change.";
+const OVERRIDE_HINT = "Sends the request to a finance admin. Nothing changes in Stripe until it is approved.";
+
+describe("Deal Desk polish (Task 19/21 minors)", () => {
+  it("announces the approve reason's length once typing pauses, not on every keystroke", async () => {
+    mockApi(routes({ [ME]: { body: FINANCE_2 }, [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } } }));
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog");
+    const reason = within(dialog).getByLabelText(/Reason/);
+    const live = dialog.querySelector('[aria-live="polite"]') as HTMLElement;
+    expect(live).toBeTruthy();
+    expect(live.textContent).toBe("");
+
+    fireEvent.change(reason, { target: { value: "too short" } });
+    expect(within(dialog).getByText("9 / 10")).toBeTruthy();
+    await advance(999);
+    expect(live.textContent).toBe("");
+    await advance(1);
+    expect(live.textContent).toBe("1 more character needed.");
+
+    fireEvent.change(reason, { target: { value: "Two" } });
+    await advance(500);
+    fireEvent.change(reason, { target: { value: "Two-year renewal signed" } });
+    await advance(500);
+    expect(live.textContent).toBe("1 more character needed.");
+    await advance(500);
+    expect(live.textContent).toBe("Reason is long enough.");
+  });
+
+  it("a click on Schedule change for a blocked plan change says why (announced and flagged), and sends nothing", async () => {
+    const api = mockApi(routes({ [EVALUATE]: { body: bluefinStandardBlocked } }));
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+    await advance(300);
+    expect(screen.getByRole("heading", { name: "Blocked by margin floor" })).toBeTruthy();
+
+    const submit = submitButton();
+    expect(submit.textContent).toBe("Schedule change");
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
+    const hint = screen.getByText(REPRICE_HINT);
+    expect(submit.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(hint.className).not.toContain("hint-flag");
+
+    fireEvent.click(submit);
+    await flush();
+    expect(callsTo(api, SUBMIT)).toHaveLength(0);
+    expect(document.getElementById("deal-announcer")?.textContent).toBe(REPRICE_HINT);
+    const flagged = document.getElementById(submitButton().getAttribute("aria-describedby")!)!;
+    expect(flagged.textContent).toBe(REPRICE_HINT);
+    expect(flagged.className).toContain("hint-flag");
+
+    // A different request starts clean: still blocked, so the hint shows, but it isn't flagged until clicked.
+    fireEvent.change(screen.getByLabelText("Customer"), { target: { value: "ec_lantern" } });
+    await advance(300);
+    expect(callsTo(api, EVALUATE).at(-1)).toMatchObject({ end_customer_id: "ec_lantern", kind: "reprice" });
+    const next = document.getElementById(submitButton().getAttribute("aria-describedby")!)!;
+    expect(next.textContent).toBe(REPRICE_HINT);
+    expect(next.className).not.toContain("hint-flag");
+  });
+
+  it("keeps the submit label and hint steady while a changed request is re-checked", async () => {
+    const recheck = deferred();
+    mockApi(routes({ [EVALUATE]: inOrder([{ body: bluefinTen }, recheck.promise]) }));
+    await renderPage("?customer=ec_bluefin");
+    typePercent("10");
+    await advance(300);
+    expect(submitButton().textContent).toBe("Request override");
+    expect(screen.getByText(OVERRIDE_HINT)).toBeTruthy();
+
+    // Typing, the debounce and the request in flight: same label, same hint, no "Checking…" swap.
+    typePercent("12");
+    await flush();
+    expect(submitButton().textContent).toBe("Request override");
+    expect(screen.getByText(OVERRIDE_HINT)).toBeTruthy();
+    expect(screen.queryByText("Checking against your floor…", { selector: ".form-foot *" })).toBeNull();
+    await advance(300);
+    expect(submitButton().textContent).toBe("Request override");
+    expect(screen.getByText(OVERRIDE_HINT)).toBeTruthy();
+    expect(submitButton().getAttribute("aria-disabled")).toBe("true"); // nothing is sent on a stale verdict
+
+    await act(async () => recheck.resolve({ body: { ...bluefinTen, price_micros_per_min: 103_000 } }));
+    await flush();
+    expect(submitButton().getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByText(OVERRIDE_HINT)).toBeTruthy();
+  });
+
+  it("still says it is checking for the very first verdict, and after switching request type", async () => {
+    const first = deferred();
+    mockApi(routes({ [EVALUATE]: inOrder([first.promise, { body: bluefinPremium }]) }));
+    await renderPage("?customer=ec_bluefin");
+    typePercent("10");
+    await advance(300);
+    expect(screen.getByText("Checking against your floor…", { selector: ".form-foot *" })).toBeTruthy();
+    await act(async () => first.resolve({ body: bluefinTen }));
+    await flush();
+    expect(screen.getByText(OVERRIDE_HINT)).toBeTruthy();
+
+    // A discount verdict says nothing about a plan change.
+    fireEvent.click(screen.getByRole("radio", { name: "Change plan" }));
+    await flush();
+    expect(screen.getByText("Checking against your floor…", { selector: ".form-foot *" })).toBeTruthy();
+    expect(screen.queryByText(REPRICE_HINT)).toBeNull();
+    await advance(300);
+    expect(screen.getByText("Creates a Stripe subscription schedule for the next period.")).toBeTruthy();
+  });
+
+  it.each([
+    ["deal desk", SALES],
+    ["finance admin", FINANCE],
+  ])("offers Request override on a blocked discount to a signed-in %s (the server allows every signed-in role)", async (_label, user) => {
+    const blocked: Deal = { ...baseDeal, id: "deal_9", status: "blocked", requested_by: "agent:mcp", requester_kind: "agent" };
+    mockApi(routes({ [ME]: { body: user }, [DEALS]: { body: { items: [blocked], pending: [] } } }));
+    await renderPage();
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByRole("button", { name: /^Request override/ }).getAttribute("aria-disabled")).toBeNull();
+  });
+
+  it("doesn't offer Request override until it knows who is signed in", async () => {
+    const blocked: Deal = { ...baseDeal, id: "deal_9", status: "blocked" };
+    const api = mockApi(
+      routes({
+        [ME]: { status: 401, body: { error: { code: "request_error", message: "Dashboard session is no longer valid" } } },
+        [DEALS]: { body: { items: [blocked], pending: [] } },
+      }),
+    );
+    await renderPage();
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("Blocked")).toBeTruthy();
+    expect(within(history).queryByRole("button", { name: /^Request override/ })).toBeNull();
+    expect(callsTo(api, "POST /api/v1/deals/deal_9/override-request")).toHaveLength(0);
+  });
+
+  it("says no plans are set up yet when /plans returns none (not 'already on the only plan')", async () => {
+    const api = mockApi(routes({ [PLANS]: { body: { plans: [] } } }));
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+    await advance(300);
+
+    expect(screen.getByText("No plans are set up yet.")).toBeTruthy();
+    expect(screen.queryByText(/already on the only plan/)).toBeNull();
+    expect(callsTo(api, EVALUATE)).toHaveLength(0);
+  });
+
+  it("still says the customer is on the only plan when that is the one plan there is", async () => {
+    mockApi(routes({ [PLANS]: { body: { plans: [STANDARD_PLAN] } } }));
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+    await advance(300);
+    expect(screen.getByText("Bluefin Health is already on the only plan.")).toBeTruthy();
+  });
+});
+
 describe("Deal Desk helpers", () => {
   it("shortens Stripe errors without request ids", () => {
     expect(shortError("Request req_9Xy: No such coupon: 'c_1'")).toBe("Stripe didn't apply it: No such coupon: 'c_1'");

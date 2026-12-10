@@ -134,6 +134,20 @@ export function canRetry(deal: Deal, user: Me | null | undefined): Gate {
 
 export const canRetryStatus = (deal: Deal) => deal.status === "failed" || deal.status === "applying";
 
+/**
+ * `POST /deals/{id}/override-request` takes any signed-in user, whatever the role (backend `require_session`), so
+ * both dashboard roles may send a blocked discount for approval; until the page knows who is signed in, it doesn't.
+ */
+export const canRequestOverride = (user: Me | null | undefined): boolean => user != null;
+
+/** What a screen reader hears about the override reason once typing pauses (only the meaningful part). */
+export function reasonProgress(n: number): string {
+  if (n === 0) return "";
+  if (n >= MIN_REASON) return "Reason is long enough.";
+  const left = MIN_REASON - n;
+  return `${left} more ${left === 1 ? "character" : "characters"} needed.`;
+}
+
 // --- outcomes (toasts) -----------------------------------------------------------------------------------------
 
 export type Outcome = { kind: "success" | "info" | "error"; title: string; text: string; code?: string | null };

@@ -122,6 +122,26 @@ describe("dashboard layout", () => {
   });
 });
 
+describe("sign-in focus (Task 17)", () => {
+  it("returns focus to the email field after a failed sign-in", async () => {
+    mockApi({
+      "/api/v1/auth/me": { status: 401, body: { error: { code: "request_error", message: "Dashboard session is no longer valid" } } },
+      "/api/v1/auth/login": { status: 401, body: { error: { code: "request_error", message: "Invalid email or password" } } },
+    });
+    const u = userEvent.setup();
+    render(<DashboardLayout><p>protected page</p></DashboardLayout>);
+    await screen.findByRole("heading", { name: "Welcome back" });
+
+    const email = screen.getByLabelText("Work email");
+    await u.type(email, "finance@aurva.example");
+    await u.type(screen.getByLabelText("Password"), "wrong-password");
+    await u.click(screen.getByRole("button", { name: /sign in/i }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("That email and password don't match."));
+    expect(document.activeElement).toBe(email);
+    expect((email as HTMLInputElement).value).toBe("finance@aurva.example");
+  });
+});
+
 /** jsdom has no matchMedia; answer `(max-width: Npx)` queries for a viewport `width` px wide. */
 function mockViewport(width: number) {
   Object.defineProperty(window, "matchMedia", {
