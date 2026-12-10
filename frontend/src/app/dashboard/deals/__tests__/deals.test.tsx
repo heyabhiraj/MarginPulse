@@ -1,0 +1,575 @@
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const nav = { search: "" };
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard/deals",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(nav.search),
+}));
+
+import DealsPage from "../page";
+import { datesLine, parsePercent, shortError } from "../_desk/model";
+import { ToastProvider } from "../../../../components/Toast";
+import type { Deal, Decision, Me } from "../../../../lib/types";
+import { bluefin, lantern, marginList, northwind } from "../../__tests__/fixtures";
+
+// --- fixtures ---------------------------------------------------------------------------------------------
+
+const SALES: Me = { email: "sales@aurva.example", customer_id: "t_1", role: "deal_desk" };
+const FINANCE: Me = { email: "finance@aurva.example", customer_id: "t_1", role: "finance_admin" };
+const FINANCE_2: Me = { email: "cfo@aurva.example", customer_id: "t_1", role: "finance_admin" };
+
+const BLOCKED_SENTENCE =
+  "Bluefin Health's calls cost $0.125/min over the last 30 days. At your 25% floor the lowest price you can charge is $0.167/min. This discount would charge $0.106/min.";
+
+const bluefinTen: Decision = {
+  allowed: false,
+  rule: "R1",
+  cost_micros_per_min: 125_000,
+  min_price_micros_per_min: 166_667,
+  price_micros_per_min: 105_702,
+  margin_bps_after: -1826,
+  volume_minutes: 40120,
+  basis_source: "trailing_30d",
+  explanation: BLOCKED_SENTENCE,
+};
+
+const lanternThirty: Decision = {
+  allowed: true,
+  rule: "R1",
+  cost_micros_per_min: 45_000,
+  min_price_micros_per_min: 60_000,
+  price_micros_per_min: 76_988,
+  margin_bps_after: 4155,
+  volume_minutes: 60050,
+  basis_source: "trailing_30d",
+  explanation: "Allowed. Lantern Retail would pay $0.077/min, above your minimum of $0.060/min.",
+};
+
+const bluefinPremium: Decision = {
+  ...bluefinTen,
+  allowed: true,
+  price_micros_per_min: 183_000,
+  margin_bps_after: 3169,
+  explanation: "Allowed. Bluefin Health would pay $0.183/min, above your minimum of $0.167/min.",
+};
+
+const baseDeal: Deal = {
+  id: "deal_1",
+  end_customer_id: "ec_bluefin",
+  customer: "Bluefin Health",
+  kind: "discount",
+  params: { percent_off: 10, duration: "once" },
+  status: "override_pending",
+  requested_by: SALES.email,
+  requester_kind: "user",
+  decision: bluefinTen,
+  approver: null,
+  override_reason: null,
+  stripe_object_id: null,
+  last_error: null,
+  effective_at: null,
+  notice_due_at: null,
+  created_at: "2026-12-10T14:02:00+00:00",
+};
+
+const pendingDeal: Deal = baseDeal;
+
+// Noon UTC, so the calendar day is the same in every test-runner time zone from UTC−11 to UTC+11.
+const JAN_10_2027 = 1799582400;
+const DEC_27_2026 = 1798372800;
+
+// --- API stub keyed by "METHOD /path" ---------------------------------------------------------------------
+
+type Reply = { status?: number; body: unknown };
+type Route = Reply | ((body: unknown) => Reply);
+
+const LIST = "GET /api/v1/margin/customers";
+const DEALS = "GET /api/v1/deals";
+const ME = "GET /api/v1/auth/me";
+const EVALUATE = "POST /api/v1/deals/evaluate";
+const SUBMIT = "POST /api/v1/deals";
+
+function mockApi(routes: Record<string, Route>) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    const path = String(input).replace(/\?.*$/, "");
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const entry = routes[`${method} ${path}`];
+    const reply = typeof entry === "function" ? entry(body) : entry ?? { status: 404, body: { detail: "Not Found" } };
+    const status = reply.status ?? 200;
+    return { ok: status < 400, status, headers: new Headers(), json: async () => reply.body };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function callsTo(fetchMock: ReturnType<typeof mockApi>, key: string): unknown[] {
+  const [method, path] = key.split(" ");
+  return fetchMock.mock.calls
+    .filter(([input, init]) => String(input).replace(/\?.*$/, "") === path && (init?.method ?? "GET").toUpperCase() === method)
+    .map(([, init]) => (typeof init?.body === "string" ? JSON.parse(init.body) : undefined));
+}
+
+function routes(overrides: Record<string, Route> = {}): Record<string, Route> {
+  return {
+    [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+    [DEALS]: { body: { items: [], pending: [] } },
+    [ME]: { body: SALES },
+    ...overrides,
+  };
+}
+
+/** Let pending fetches and state updates settle (fake timers: no real time passes). */
+async function flush() {
+  await act(async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  });
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+  await flush();
+}
+
+async function renderPage(search = "") {
+  nav.search = search;
+  render(
+    <ToastProvider>
+      <DealsPage />
+    </ToastProvider>,
+  );
+  await flush();
+}
+
+const percentInput = () => screen.getByLabelText("Percent off") as HTMLInputElement;
+const submitButton = () => screen.getByRole("button", { name: /^(Apply discount|Schedule change|Request override)$/ });
+
+function typePercent(value: string) {
+  fireEvent.change(percentInput(), { target: { value } });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  nav.search = "";
+});
+
+// --- tests ------------------------------------------------------------------------------------------------
+
+describe("Deal Desk (S3)", () => {
+  it("debounces the live verdict: typing 10 for Bluefin evaluates once after 300 ms and shows the blocked math", async () => {
+    const api = mockApi(routes({ [EVALUATE]: { body: bluefinTen } }));
+    await renderPage("?customer=ec_bluefin&kind=discount");
+
+    expect((screen.getByLabelText("Customer") as HTMLSelectElement).value).toBe("ec_bluefin");
+    typePercent("1");
+    await advance(100);
+    typePercent("10");
+    await advance(299);
+    expect(callsTo(api, EVALUATE)).toHaveLength(0);
+
+    await advance(1);
+    expect(callsTo(api, EVALUATE)).toEqual([{ end_customer_id: "ec_bluefin", kind: "discount", percent_off: 10 }]);
+    expect(screen.getByRole("heading", { name: "Blocked by margin floor" })).toBeTruthy();
+    expect(screen.getByText(BLOCKED_SENTENCE)).toBeTruthy();
+    expect(submitButton().textContent).toBe("Request override");
+    expect(screen.getByText("Price after discount")).toBeTruthy();
+  });
+
+  it("never evaluates an invalid percent (0 or 101) and says why", async () => {
+    const api = mockApi(routes({ [EVALUATE]: { body: bluefinTen } }));
+    await renderPage("?customer=ec_bluefin&kind=discount");
+
+    typePercent("0");
+    await advance(400);
+    expect(callsTo(api, EVALUATE)).toHaveLength(0);
+    expect(percentInput().getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getAllByText("Use a whole number from 1 to 100.").length).toBeGreaterThan(0);
+
+    typePercent("101");
+    await advance(400);
+    expect(callsTo(api, EVALUATE)).toHaveLength(0);
+    expect(screen.getByRole("heading", { name: "Waiting for a valid request" })).toBeTruthy();
+    expect(submitButton().getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("Lantern 30%: the button reads Apply discount and submitting shows a Coupon applied toast", async () => {
+    const applied: Deal = {
+      ...baseDeal,
+      id: "deal_7",
+      end_customer_id: "ec_lantern",
+      customer: "Lantern Retail",
+      params: { percent_off: 30, duration: "once" },
+      status: "applied",
+      decision: lanternThirty,
+      stripe_object_id: "coupon_LR30",
+    };
+    const api = mockApi(routes({ [EVALUATE]: { body: lanternThirty }, [SUBMIT]: { body: applied } }));
+    await renderPage("?customer=ec_lantern");
+
+    typePercent("30");
+    await advance(300);
+    expect(screen.getByRole("heading", { name: "Allowed" })).toBeTruthy();
+    expect(submitButton().textContent).toBe("Apply discount");
+
+    fireEvent.click(submitButton());
+    await flush();
+    expect(callsTo(api, SUBMIT)).toEqual([
+      { end_customer_id: "ec_lantern", kind: "discount", percent_off: 30, duration: "once" },
+    ]);
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    expect(toasts.textContent).toContain("Coupon applied to Lantern Retail's next invoice");
+    expect(toasts.textContent).toContain("coupon_LR30");
+
+    // The same request can't be sent twice by accident, but a different duration is a new request.
+    expect(submitButton().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "Every invoice" }));
+    expect(submitButton().getAttribute("aria-disabled")).toBeNull();
+    expect(callsTo(api, EVALUATE)).toHaveLength(1); // duration doesn't change the verdict
+  });
+
+  it("Request override records the blocked deal, then asks a finance admin", async () => {
+    const blocked: Deal = { ...baseDeal, id: "deal_9", status: "blocked" };
+    const api = mockApi(
+      routes({
+        [EVALUATE]: { body: bluefinTen },
+        [SUBMIT]: { body: blocked },
+        "POST /api/v1/deals/deal_9/override-request": { body: { ...blocked, status: "override_pending" } },
+      }),
+    );
+    await renderPage("?customer=ec_bluefin");
+
+    typePercent("10");
+    await advance(300);
+    fireEvent.click(submitButton());
+    await flush();
+
+    expect(callsTo(api, SUBMIT)).toHaveLength(1);
+    expect(callsTo(api, "POST /api/v1/deals/deal_9/override-request")).toHaveLength(1);
+    expect(document.querySelector(".toasts")?.textContent).toContain("Override requested");
+  });
+
+  it("surfaces the backend's message when Stripe rejects the change (502)", async () => {
+    mockApi(
+      routes({
+        [EVALUATE]: { body: lanternThirty },
+        [SUBMIT]: { status: 502, body: { error: { code: "http_error", message: "Stripe rejected the change" } } },
+      }),
+    );
+    await renderPage("?customer=ec_lantern");
+    typePercent("30");
+    await advance(300);
+    fireEvent.click(submitButton());
+    await flush();
+    expect(document.querySelector(".toasts")?.textContent).toContain("Stripe rejected the change");
+  });
+
+  it("Change plan: Bluefin → Premium is allowed, then shows the effective and notice dates from the deal (unix seconds)", async () => {
+    const scheduled: Deal = {
+      ...baseDeal,
+      id: "deal_3",
+      kind: "reprice",
+      params: { plan_key: "premium" },
+      status: "applied",
+      decision: bluefinPremium,
+      stripe_object_id: "sub_sched_123",
+      effective_at: JAN_10_2027,
+      notice_due_at: DEC_27_2026,
+    };
+    const api = mockApi(routes({ [EVALUATE]: { body: bluefinPremium }, [SUBMIT]: { body: scheduled } }));
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+
+    await advance(300);
+    expect(callsTo(api, EVALUATE)).toEqual([{ end_customer_id: "ec_bluefin", kind: "reprice", plan_key: "premium" }]);
+    expect(screen.getByRole("heading", { name: "Allowed" })).toBeTruthy();
+    expect(submitButton().textContent).toBe("Schedule change");
+    // The current plan is not a choice.
+    const standard = screen.getByRole("radio", { name: /Standard/ });
+    expect(standard.getAttribute("aria-disabled")).toBe("true");
+
+    fireEvent.click(submitButton());
+    await flush();
+    expect(callsTo(api, SUBMIT)).toEqual([{ end_customer_id: "ec_bluefin", kind: "reprice", plan_key: "premium" }]);
+    const verdict = screen.getByRole("region", { name: "Allowed" });
+    expect(within(verdict).getByText("Takes effect Jan 10 (next period). Customer notice due Dec 27.")).toBeTruthy();
+  });
+
+  it("as a deal-desk user, Approve once is disabled with the finance-only tooltip", async () => {
+    mockApi(routes({ [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } } }));
+    await renderPage();
+
+    const approve = screen.getByRole("button", { name: /^Approve once/ });
+    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.getAttribute("data-tip")).toBe("Only finance admins can approve overrides.");
+    fireEvent.click(approve);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("treats a user without a role as deal desk (approve stays disabled)", async () => {
+    mockApi(
+      routes({
+        [ME]: { body: { email: FINANCE.email, customer_id: "t_1" } },
+        [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } },
+      }),
+    );
+    await renderPage();
+    const approve = screen.getByRole("button", { name: /^Approve once/ });
+    expect(approve.getAttribute("data-tip")).toBe("Only finance admins can approve overrides.");
+  });
+
+  it("the requester cannot approve their own override", async () => {
+    const own: Deal = { ...pendingDeal, requested_by: FINANCE.email };
+    mockApi(routes({ [ME]: { body: FINANCE }, [DEALS]: { body: { items: [own], pending: [own] } } }));
+    await renderPage();
+    const approve = screen.getByRole("button", { name: /^Approve once/ });
+    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.getAttribute("data-tip")).toBe("Another finance admin must approve this.");
+  });
+
+  it("another finance admin approves once with a reason of at least 10 characters", async () => {
+    const overridden: Deal = { ...pendingDeal, status: "overridden", approver: FINANCE_2.email, stripe_object_id: "coupon_BH10" };
+    const api = mockApi(
+      routes({
+        [ME]: { body: FINANCE_2 },
+        [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } },
+        "POST /api/v1/deals/deal_1/approve": { body: overridden },
+      }),
+    );
+    await renderPage();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog", { name: "Approve override for Bluefin Health" });
+    expect(within(dialog).getByText("Applies to the next invoice only, then expires.")).toBeTruthy();
+    const reason = within(dialog).getByLabelText(/Reason/) as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(reason);
+    const confirm = within(dialog).getByRole("button", { name: "Approve once" });
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(confirm.getAttribute("aria-disabled")).toBe("true");
+    expect(within(dialog).getByText("0 / 10")).toBeTruthy();
+
+    fireEvent.change(reason, { target: { value: "too short" } });
+    fireEvent.click(confirm);
+    await flush();
+    expect(callsTo(api, "POST /api/v1/deals/deal_1/approve")).toHaveLength(0);
+
+    fireEvent.change(reason, { target: { value: "Two-year renewal signed" } });
+    expect(within(dialog).getByText("23 / 10")).toBeTruthy();
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(confirm);
+    await flush();
+
+    expect(callsTo(api, "POST /api/v1/deals/deal_1/approve")).toEqual([{ reason: "Two-year renewal signed" }]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.querySelector(".toasts")?.textContent).toContain("Override approved");
+    // The request has left the list, so focus goes to its heading rather than to a vanished button.
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Pending approvals" }));
+  });
+
+  it("the approve dialog keeps focus inside, closes on Escape and returns focus to the opener", async () => {
+    mockApi(routes({ [ME]: { body: FINANCE_2 }, [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } } }));
+    await renderPage();
+
+    const opener = screen.getByRole("button", { name: /^Approve once/ });
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = screen.getByRole("dialog");
+    const approveBtn = within(dialog).getByRole("button", { name: "Approve once" });
+    approveBtn.focus();
+    fireEvent.keyDown(approveBtn, { key: "Tab" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Approve once/ }));
+  });
+
+  it("shows the backend's 403 inside the dialog and keeps it open", async () => {
+    mockApi(
+      routes({
+        [ME]: { body: FINANCE_2 },
+        [DEALS]: { body: { items: [pendingDeal], pending: [pendingDeal] } },
+        "POST /api/v1/deals/deal_1/approve": {
+          status: 403,
+          body: { error: { code: "http_error", message: "Another finance admin must approve this." } },
+        },
+      }),
+    );
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /^Approve once/ }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Two-year renewal signed" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve once" }));
+    await flush();
+    expect(within(dialog).getByRole("alert").textContent).toContain("Another finance admin must approve this.");
+  });
+
+  it("shows an AI agent chip for agent-originated requests", async () => {
+    const agentDeal: Deal = { ...pendingDeal, id: "deal_4", requester_kind: "agent", requested_by: "agent:mcp" };
+    mockApi(routes({ [DEALS]: { body: { items: [agentDeal], pending: [agentDeal] } } }));
+    await renderPage();
+
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("AI agent")).toBeTruthy();
+    const pending = screen.getByRole("region", { name: "Pending approvals" });
+    expect(within(pending).getByText("AI agent")).toBeTruthy();
+  });
+
+  it("a failed deal shows a short error line and Retry calls /deals/{id}/retry", async () => {
+    const failed: Deal = {
+      ...baseDeal,
+      id: "deal_8",
+      end_customer_id: "ec_lantern",
+      customer: "Lantern Retail",
+      params: { percent_off: 30, duration: "forever" },
+      status: "failed",
+      decision: lanternThirty,
+      last_error: "Request req_abc123: No such subscription: 'sub_123'",
+    };
+    const api = mockApi(
+      routes({
+        [DEALS]: { body: { items: [failed], pending: [] } },
+        "POST /api/v1/deals/deal_8/retry": { body: { ...failed, status: "applied", last_error: null, stripe_object_id: "coupon_LR30" } },
+      }),
+    );
+    await renderPage();
+
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("Failed")).toBeTruthy();
+    expect(within(history).getByText(/No such subscription: 'sub_123'/)).toBeTruthy();
+    expect(within(history).queryByText(/req_abc123/)).toBeNull();
+
+    fireEvent.click(within(history).getByRole("button", { name: /^Retry/ }));
+    await flush();
+    expect(callsTo(api, "POST /api/v1/deals/deal_8/retry")).toHaveLength(1);
+  });
+
+  it("an interrupted (applying) override can only be retried by a finance admin", async () => {
+    const applying: Deal = { ...pendingDeal, id: "deal_5", status: "applying", approver: FINANCE.email };
+    mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));
+    await renderPage();
+
+    const history = screen.getByRole("table", { name: "Request history" });
+    expect(within(history).getByText("Applying…")).toBeTruthy();
+    const retry = within(history).getByRole("button", { name: /^Retry/ });
+    expect(retry.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("announces the verdict politely once per change, not on every evaluation", async () => {
+    mockApi(routes({ [EVALUATE]: (body) => ({ body: (body as { end_customer_id: string }).end_customer_id === "ec_lantern" ? lanternThirty : bluefinTen }) }));
+    await renderPage("?customer=ec_bluefin");
+
+    const region = document.getElementById("deal-announcer") as HTMLElement;
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    // Every time the region's text becomes a new non-empty value (including the same sentence after a clear)
+    // a screen reader would speak it.
+    const seen: string[] = [];
+    let last = region.textContent ?? "";
+    const observer = new MutationObserver(() => {
+      const text = region.textContent ?? "";
+      if (text && text !== last) seen.push(text);
+      last = text;
+    });
+    observer.observe(region, { childList: true, characterData: true, subtree: true });
+
+    typePercent("10");
+    await advance(300);
+    typePercent("12");
+    await advance(300);
+    expect(seen).toEqual(["Verdict for Bluefin Health: Blocked by margin floor."]);
+
+    fireEvent.change(screen.getByLabelText("Customer"), { target: { value: "ec_lantern" } });
+    await advance(300);
+    observer.disconnect();
+    expect(seen).toEqual([
+      "Verdict for Bluefin Health: Blocked by margin floor.",
+      "Verdict for Lantern Retail: Allowed.",
+    ]);
+  });
+
+  it("in shadow mode a blocked discount reads Would be blocked, with the shadow note, and still applies", async () => {
+    mockApi(
+      routes({
+        [LIST]: { body: marginList([bluefin, lantern], { policy: { floor_bps: 2500, enforcement_mode: "shadow" } }) },
+        [EVALUATE]: { body: bluefinTen },
+      }),
+    );
+    await renderPage("?customer=ec_bluefin");
+    typePercent("10");
+    await advance(300);
+
+    expect(screen.getByRole("heading", { name: "Would be blocked (shadow mode)" })).toBeTruthy();
+    expect(screen.getByText("Shadow mode: applied anyway, recorded for review.")).toBeTruthy();
+    expect(submitButton().textContent).toBe("Apply discount");
+  });
+
+  it("a blocked discount offers a plan change instead, which re-checks as a reprice", async () => {
+    const api = mockApi(
+      routes({
+        [EVALUATE]: (body) => ({ body: (body as { kind: string }).kind === "reprice" ? bluefinPremium : bluefinTen }),
+      }),
+    );
+    await renderPage("?customer=ec_bluefin");
+    typePercent("10");
+    await advance(300);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try a plan change instead" }));
+    expect(document.activeElement?.textContent).toBe("Change plan");
+    await advance(300);
+    expect(callsTo(api, EVALUATE).at(-1)).toEqual({ end_customer_id: "ec_bluefin", kind: "reprice", plan_key: "premium" });
+    expect(screen.getByRole("heading", { name: "Allowed" })).toBeTruthy();
+    expect(submitButton().textContent).toBe("Schedule change");
+  });
+
+  it("shows the default-cost note apart from the verdict sentence", async () => {
+    const note = "Not enough call history for Bluefin Health (120 min). Using your default cost of $0.060/min.";
+    mockApi(
+      routes({
+        [EVALUATE]: {
+          body: {
+            ...lanternThirty,
+            basis_source: "default",
+            volume_minutes: 120,
+            explanation: `Allowed. Bluefin Health would pay $0.150/min, above your minimum of $0.080/min. ${note}`,
+          },
+        },
+      }),
+    );
+    await renderPage("?customer=ec_bluefin");
+    typePercent("5");
+    await advance(300);
+
+    expect(screen.getByText("Allowed. Bluefin Health would pay $0.150/min, above your minimum of $0.080/min.")).toBeTruthy();
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.getByText("default cost (not enough call history)")).toBeTruthy();
+  });
+});
+
+describe("Deal Desk helpers", () => {
+  it("shortens Stripe errors without request ids", () => {
+    expect(shortError("Request req_9Xy: No such coupon: 'c_1'")).toBe("Stripe didn't apply it: No such coupon: 'c_1'");
+    expect(shortError(null)).toBe("Stripe didn't confirm the change.");
+    expect(shortError(`Request req_1: ${"x".repeat(200)}`).length).toBeLessThan(120);
+  });
+
+  it("words effective and notice dates from unix seconds", () => {
+    expect(datesLine({ effective_at: JAN_10_2027, notice_due_at: DEC_27_2026 })).toBe(
+      "Takes effect Jan 10 (next period). Customer notice due Dec 27.",
+    );
+    expect(datesLine({ effective_at: JAN_10_2027, notice_due_at: null })).toBe("Takes effect Jan 10 (next period).");
+    expect(datesLine({ effective_at: null, notice_due_at: null })).toBeNull();
+  });
+
+  it("accepts only whole percents from 1 to 100", () => {
+    expect(["", "0", "101", "1.5", "-3", "abc"].map((v) => parsePercent(v).ok)).toEqual([false, false, false, false, false, false]);
+    expect(["1", "30", " 100 "].map((v) => parsePercent(v).ok)).toEqual([true, true, true]);
+  });
+});
