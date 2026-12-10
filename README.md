@@ -27,7 +27,7 @@ Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foregrou
 1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.
 2. Dry run: `make stop && make demo-reset && make dev`, then `make rehearse` (expects `REHEARSAL OK`).
 3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then start the frontend.
-4. Once before the show, click through the whole UI path on a fresh reset with two browser profiles (a finance admin and a deal-desk user, for the two-person approval), then reset again with step 3.
+4. Once before the show, click through the whole UI path on a fresh reset with two browser profiles (the `DEMO_EMAIL` finance admin and the `DEMO_SALES_EMAIL` deal-desk user, for the two-person approval), then reset again with step 3.
 5. On stage, show Margin Pulse, a customer and the Deal Desk *before* advancing the clock: the advance rolls every customer into a new billing period, so usage starts again from zero. Don't switch Shadow/Enforce mid-demo (in Shadow mode held invoices can't be corrected or released).
 6. If an invoice stays "Verifying" after the clock advance, a webhook was missed (`stripe listen` does not retry a failed delivery, e.g. after a Wi-Fi drop): find the `invoice.created` event id in `.superpowers/run/stripe-listen.log` and run `stripe events resend <evt_id>`, or reset with step 3 and run the demo again.
 
