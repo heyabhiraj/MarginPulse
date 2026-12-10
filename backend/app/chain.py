@@ -66,6 +66,7 @@ def call_payload(call: Call) -> dict:
         "cost_llm_micros": call.cost_llm_micros,
         "cost_tts_micros": call.cost_tts_micros,
         "cost_telephony_micros": call.cost_telephony_micros,
+        "cost_total_micros": call.cost_total_micros,  # R1's cost basis sums this column
         "payload_hash": call.payload_hash,
     }
 

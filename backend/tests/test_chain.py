@@ -191,3 +191,22 @@ def test_call_ingest_and_its_audit_both_extend_their_chains(file_db):
         s.commit()
         assert verify_chain(s, tenant_id="aurva", chain="calls").ok
         assert verify_chain(s, tenant_id="aurva", chain="audit").ok
+
+
+def test_tampering_with_a_calls_total_cost_is_detected(db, tenant):
+    # R1's cost basis sums cost_total_micros, so the total itself must be in the chained payload.
+    customer = tenant.customers["bluefin"]
+    for i in range(2):
+        call = Call(tenant_id=tenant.tenant_id, end_customer_id=customer.id, call_id=f"t{i}",
+                    started_at=datetime.fromtimestamp(ts("2026-12-10") + i * 60, timezone.utc),
+                    duration_seconds=120, billable_minutes=2, cost_stt_micros=1, cost_llm_micros=2,
+                    cost_tts_micros=3, cost_telephony_micros=4, cost_total_micros=10, payload_hash="h" * 64)
+        call.prev_hash, call.row_hash = append_link(
+            db, tenant_id=tenant.tenant_id, chain="calls", payload=call_payload(call))
+        db.add(call)
+    db.commit()
+    first = db.query(Call).order_by(Call.id).first()
+    first.cost_total_micros = 1  # a cheaper-looking call would loosen R1
+    db.commit()
+    report = verify_chain(db, tenant_id=tenant.tenant_id, chain="calls")
+    assert report.ok is False and report.broken_at_id == first.id
