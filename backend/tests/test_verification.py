@@ -272,3 +272,49 @@ def test_payment_failed_on_held_row_does_not_transition(db, tenant, fake_stripe)
     assert v.status == "held" and v.diff_json["stripe_payment_failed"] is True
     assert v.diff_json["delta_minutes"] == 20
     assert actions(db, "in_b") == before
+
+
+def _tiered_draft(fake_stripe, invoice_id, customer, tiers, *, price_id="price_std", extra=()):
+    """The live Stripe shape (2025-11-17.clover, graduated tiers): one metered line per tier, same price and period,
+    plus the licensed platform-fee line for the NEXT period."""
+    from app.stripe_gateway import InvoiceInfo, InvoiceLine
+    lines = [InvoiceLine(id=f"il_{invoice_id}_fee", price_id="price_platform", quantity=1, amount_cents=50_000,
+                         period_start=P1, period_end=P1 + 31 * 86400, metadata={})]
+    lines += [InvoiceLine(id=f"il_{invoice_id}_t{i}", price_id=price_id, quantity=q, amount_cents=a,
+                          period_start=P0, period_end=P1, metadata={}) for i, (q, a) in enumerate(tiers)]
+    lines += list(extra)
+    inv = InvoiceInfo(id=invoice_id, customer=customer, status="draft", billing_reason="subscription_cycle",
+                      total_cents=sum(ln.amount_cents for ln in lines), lines=tuple(lines), card_last4=None)
+    fake_stripe.invoices[invoice_id] = inv
+    return inv
+
+
+def test_graduated_tier_lines_are_summed_and_paid(db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    _tiered_draft(fake_stripe, "in_l", "cus_lantern", [(10_000, 120_000), (40_000, 400_000), (10_050, 90_450)])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 600)
+    assert (v.status, v.stripe_quantity, v.stripe_amount_cents, v.expected_amount_cents) == ("paid", 60_050, 610_450, 610_450)
+    assert (v.period_start, v.period_end) == (P0, P1)
+
+
+def test_graduated_tier_mismatch_is_held_then_corrected(db, tenant, fake_stripe, finance_principal):
+    sent(db, tenant, "bluefin", 40_120)
+    _tiered_draft(fake_stripe, "in_b", "cus_bluefin", [(10_000, 120_000), (30_140, 301_400)])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    assert v.status == "held" and v.diff_json == {"stripe_quantity": 40_140, "ledger_quantity": 40_120,
+                                                  "delta_minutes": 20, "delta_cents": 200}
+    v = apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
+    item = [k for n, k in fake_stripe.calls if n == "add_invoice_item"][0]
+    assert item["amount_cents"] == -200 and item["description"] == "Correction: 20 unverified minutes removed (MarginPulse)"
+    assert v.status == "paid"
+
+
+def test_two_metered_prices_on_one_invoice_stay_held(db, tenant, fake_stripe):
+    from app.stripe_gateway import InvoiceLine
+    sent(db, tenant, "northwind", 18_010)
+    premium = InvoiceLine(id="il_prem", price_id="price_prem", quantity=10, amount_cents=180, period_start=P0,
+                          period_end=P1, metadata={})
+    _tiered_draft(fake_stripe, "in_n", "cus_northwind", [(10_000, 120_000), (8_000, 80_000)], extra=[premium])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_n", now=P1 + 600)
+    assert v.status == "held" and v.diff_json == {"reason": "more than one usage price or period on invoice"}
+    assert not any(n == "finalize_and_pay" for n, _ in fake_stripe.calls)

@@ -12,7 +12,7 @@ shadow_match · shadow_mismatch.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -107,13 +107,26 @@ def _set_status(db: Session, row: InvoiceVerification, status: str, *, diff: dic
 
 # --- comparison (spec §5 R4 steps 2–4) --------------------------------------------------------------------
 
+def _usage_line(inv: InvoiceInfo, plans: dict[str, PricingPlan]) -> InvoiceLine | str:
+    """The invoice's metered usage as one line, or the reason it cannot be read.
+
+    Stripe splits a graduated-tier usage charge into one line per tier (same price, same period): those are summed.
+    Usage on more than one metered price or period stays ambiguous (fail closed).
+    """
+    usage = [line for line in inv.lines if line.price_id in plans]
+    if not usage:
+        return "no usage line on invoice"
+    if len({(line.price_id, line.period_start, line.period_end) for line in usage}) > 1:
+        return "more than one usage price or period on invoice"
+    return replace(usage[0], quantity=sum(line.quantity for line in usage),
+                   amount_cents=sum(line.amount_cents for line in usage))
+
+
 def _compare(db: Session, row: InvoiceVerification, inv: InvoiceInfo) -> _Comparison:
     plans = _metered_plans(db, row.tenant_id)
-    usage = [line for line in inv.lines if line.price_id in plans]
-    if len(usage) != 1:
-        reason = "no usage line on invoice" if not usage else "more than one usage line on invoice"
-        return _Comparison("blocked", {"reason": reason})
-    line: InvoiceLine = usage[0]
+    line = _usage_line(inv, plans)
+    if isinstance(line, str):
+        return _Comparison("blocked", {"reason": line})
     row.period_start, row.period_end = line.period_start, line.period_end
     corrections = [ln.amount_cents for ln in inv.lines
                    if (ln.metadata or {}).get(CORRECTION_KEY) == row.stripe_invoice_id]
