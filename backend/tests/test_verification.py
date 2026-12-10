@@ -337,3 +337,16 @@ def test_zero_quantity_tier_line_is_harmless(db, tenant, fake_stripe):
                   [(10_000, 120_000), (40_000, 400_000), (10_050, 90_450), (0, 0)])
     v = on_invoice_created(db, fake_stripe, invoice_id="in_z", now=P1 + 600)
     assert (v.status, v.stripe_quantity, v.stripe_amount_cents) == ("paid", 60_050, 610_450)
+
+
+def test_amount_only_mismatch_correction_describes_amount(db, tenant, fake_stripe, finance_principal):
+    sent(db, tenant, "bluefin", 40_120)
+    # Same minutes as the ledger, but Stripe priced them 300 cents too high (e.g. a tier mismatch).
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", 40_120, 421_500, P0, P1)
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600).status == "held"
+    v = apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
+    items = [k for n, k in fake_stripe.calls if n == "add_invoice_item"]
+    assert len(items) == 1
+    assert items[0]["amount_cents"] == -300
+    assert items[0]["description"] == "Correction: amount adjusted to match the call ledger (MarginPulse)"
+    assert v.status == "paid"

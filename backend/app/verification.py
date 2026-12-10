@@ -425,6 +425,8 @@ def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principa
             minutes = abs(cmp.stripe_quantity - cmp.ledger_quantity)
             if cmp.stripe_quantity > cmp.ledger_quantity:
                 description = f"Correction: {minutes} unverified minutes removed (MarginPulse)"
+            elif cmp.stripe_quantity == cmp.ledger_quantity:
+                description = "Correction: amount adjusted to match the call ledger (MarginPulse)"
             else:
                 description = f"Correction: {minutes} unbilled minutes added (MarginPulse)"
             item_id = gateway.add_invoice_item(
