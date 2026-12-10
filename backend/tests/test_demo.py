@@ -87,7 +87,8 @@ def test_stripe_sync_ok_pending_and_mismatch(db, tenant, fake_stripe):
                                  value=30, identifier="x1", timestamp=1)
     rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=1_800_000_000)}
     assert rows["cc_bluefin"] == {"external_ref": "cc_bluefin", "name": "Bluefin Health", "ledger_minutes": 30,
-                                  "stripe_minutes": 30, "pending_minutes": 0, "ok": True}
+                                  "stripe_minutes": 30, "pending_minutes": 0, "injected_minutes": 0,
+                                  "ok": True}
     # pending minutes make it not ok
     _call(db, bf, 5)
     db.commit()
@@ -238,3 +239,47 @@ def test_inject_duplicate_uses_the_test_clock_time(db, tenant, fake_stripe):
     demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["lantern"].id, now=90_000)
     sent = {k["stripe_customer_id"]: k["timestamp"] for n, k in fake_stripe.calls if n == "send_meter_event"}
     assert sent == {"cus_bluefin": 5_000, "cus_lantern": 90_000}
+
+
+def _bluefin_row(db, fake_stripe):
+    return [r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=1_800_000_000)
+            if r["external_ref"] == "cc_bluefin"][0]
+
+
+def _ledger_30(db, tenant):
+    bf = tenant.customers["bluefin"]
+    _call(db, bf, 30, _sent_batch(db, bf, 30))
+    db.commit()
+    return bf
+
+
+def test_stripe_sync_counts_injected_minutes_as_expected(db, tenant, fake_stripe):
+    bf = _ledger_30(db, tenant)
+    fake_stripe.send_meter_event(event_name="voice_minutes", stripe_customer_id=bf.stripe_customer_id,
+                                 value=30, identifier="x1", timestamp=1)
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=bf.id, minutes=20, now=1_797_000_000)
+    row = _bluefin_row(db, fake_stripe)
+    assert row["stripe_minutes"] == 50 and row["ledger_minutes"] == 30
+    assert row["injected_minutes"] == 20 and row["ok"] is True
+
+
+def test_stripe_sync_flags_unexplained_extra_minutes(db, tenant, fake_stripe):
+    bf = _ledger_30(db, tenant)
+    fake_stripe.send_meter_event(event_name="voice_minutes", stripe_customer_id=bf.stripe_customer_id,
+                                 value=37, identifier="x1", timestamp=1)
+    row = _bluefin_row(db, fake_stripe)
+    assert row["injected_minutes"] == 0 and row["ok"] is False
+
+
+def test_injection_outside_window_is_ignored(db, tenant, fake_stripe):
+    bf = _ledger_30(db, tenant)
+    fake_stripe.send_meter_event(event_name="voice_minutes", stripe_customer_id=bf.stripe_customer_id,
+                                 value=30, identifier="x1", timestamp=1)
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=bf.id, minutes=20, now=1_000)  # before period
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=bf.id, minutes=5, now=1_900_000_000)  # future
+    # an older audit row with no timestamp is ignored too
+    demo.record_audit(db, tenant_id="aurva", actor="x", actor_kind="user", action="demo.injected_duplicate",
+                      subject_type="end_customer", subject_id=bf.id, details={"minutes": 9, "identifier": "old"})
+    db.commit()
+    row = _bluefin_row(db, fake_stripe)
+    assert row["stripe_minutes"] == 55 and row["injected_minutes"] == 0 and row["ok"] is False

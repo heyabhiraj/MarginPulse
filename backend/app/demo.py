@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import random
 import threading
 import time
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.calls import ingest_calls
 from app.config import settings
-from app.models import Call, EndCustomer, MarginPolicy, MeterBatch
+from app.models import AuditEvent, Call, EndCustomer, MarginPolicy, MeterBatch
 from app.money import billable_minutes
 from app.stripe_gateway import StripeGateway
 
@@ -162,6 +163,13 @@ def zip_longest_chunks(streams: list[list[list[dict]]]) -> list[list[list[dict]]
 def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int) -> list[dict]:
     policy = db.get(MarginPolicy, tenant_id)
     meter_id = policy.stripe_meter_id if policy else None
+    injected_events: dict[str, list[tuple[int, int]]] = {}
+    for ev in db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant_id,
+                                                  AuditEvent.action == "demo.injected_duplicate",
+                                                  AuditEvent.subject_type == "end_customer")):
+        details = json.loads(ev.details_json)
+        if isinstance(details.get("timestamp"), int) and isinstance(details.get("minutes"), int):
+            injected_events.setdefault(ev.subject_id, []).append((details["timestamp"], details["minutes"]))
     out = []
     for ec in _demo_customers(db, tenant_id):
         ledger = int(db.scalar(select(func.coalesce(func.sum(MeterBatch.value), 0)).where(
@@ -172,9 +180,10 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
             .where(Call.end_customer_id == ec.id, (MeterBatch.id.is_(None)) | (MeterBatch.status != "sent"))) or 0)
         stripe = gateway.meter_event_total(meter_id=meter_id, stripe_customer_id=ec.stripe_customer_id,
                                            start=ec.period_start, end=now + 300)
+        injected = sum(m for ts, m in injected_events.get(ec.id, []) if ec.period_start <= ts < now + 300)
         out.append({"external_ref": ec.external_ref, "name": ec.name, "ledger_minutes": ledger,
-                    "stripe_minutes": stripe, "pending_minutes": pending,
-                    "ok": stripe == ledger and pending == 0})
+                    "stripe_minutes": stripe, "pending_minutes": pending, "injected_minutes": injected,
+                    "ok": stripe == ledger + injected and pending == 0})
     return out
 
 
@@ -190,7 +199,8 @@ def inject_duplicate(db: Session, gateway: StripeGateway, *, tenant_id: str, end
     gateway.send_meter_event(event_name=settings.voice_meter_event_name, stripe_customer_id=ec.stripe_customer_id,
                              value=minutes, identifier=identifier, timestamp=timestamp)
     record_audit(db, tenant_id=tenant_id, actor=actor, actor_kind="user", action="demo.injected_duplicate",
-                 subject_type="end_customer", subject_id=ec.id, details={"minutes": minutes, "identifier": identifier})
+                 subject_type="end_customer", subject_id=ec.id, details={"minutes": minutes, "identifier": identifier,
+                                                           "timestamp": timestamp})
     db.commit()
     return identifier
 
