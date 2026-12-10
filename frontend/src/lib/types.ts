@@ -144,7 +144,7 @@ export type Deal = {
   status: DealStatus;
   requested_by: string;
   requester_kind: RequesterKind;
-  decision: (Decision & { last_error?: string }) | null;
+  decision: (Decision & { last_error?: string; override_requested_by?: string }) | null;
   approver: string | null;
   override_reason: string | null;
   stripe_object_id: string | null;

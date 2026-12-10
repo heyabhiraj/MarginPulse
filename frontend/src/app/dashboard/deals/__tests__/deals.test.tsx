@@ -414,6 +414,18 @@ describe("Deal Desk (S3)", () => {
     expect(approve.getAttribute("data-tip")).toBe("Another finance admin must approve this.");
   });
 
+  it("the requester of the override cannot approve an API-key deal, and a click sends nothing", async () => {
+    const keyed: Deal = { ...pendingDeal, requested_by: "api:crm", requester_kind: "api", decision: { ...bluefinTen, override_requested_by: FINANCE.email } };
+    const api = mockApi(routes({ [ME]: { body: FINANCE }, [DEALS]: { body: { items: [keyed], pending: [keyed] } } }));
+    await renderPage();
+    const approve = screen.getByRole("button", { name: /^Approve once/ });
+    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.getAttribute("data-tip")).toBe("Another finance admin must approve this.");
+    fireEvent.click(approve);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.mock.calls.some((c) => String(c[1]?.method) === "POST")).toBe(false);
+  });
+
   it("another finance admin approves once with a reason of at least 10 characters", async () => {
     const overridden: Deal = { ...pendingDeal, status: "overridden", approver: FINANCE_2.email, stripe_object_id: "coupon_BH10" };
     const api = mockApi(

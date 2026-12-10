@@ -120,7 +120,8 @@ const sameActor = (a: string, b: string) => a.trim().toLowerCase() === b.trim().
 /** UX spec F1 step 5: finance admins only, and never the person who asked. */
 export function canApprove(deal: Deal, user: Me | null | undefined): Gate {
   if (roleOf(user) !== "finance_admin") return { ok: false, why: "Only finance admins can approve overrides." };
-  if (user && sameActor(user.email, deal.requested_by)) return { ok: false, why: "Another finance admin must approve this." };
+  const asked = [deal.requested_by, deal.decision?.override_requested_by];
+  if (user && asked.some((who) => who && sameActor(user.email, who))) return { ok: false, why: "Another finance admin must approve this." };
   return { ok: true };
 }
 
