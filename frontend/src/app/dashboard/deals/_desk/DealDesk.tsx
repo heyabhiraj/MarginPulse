@@ -15,6 +15,7 @@ import {
   approveOverride,
   evaluateDeal,
   getMarginCustomers,
+  getPlans,
   listDeals,
   me,
   requestOverride,
@@ -24,6 +25,7 @@ import {
   type ApiError,
 } from "../../../../lib/api";
 import { int, pct, pctCompact } from "../../../../lib/format";
+import { feeLine, tierLine } from "../../../../lib/plans";
 import type {
   Deal,
   DealKind,
@@ -33,6 +35,7 @@ import type {
   MarginList,
   MarginSnapshot,
   Me,
+  Plan,
 } from "../../../../lib/types";
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { planName } from "../../_pulse/model";
@@ -45,7 +48,6 @@ import {
   otherPlan,
   outcomeOf,
   parsePercent,
-  planKeys,
   requestKey,
   splitExplanation,
   submitHint,
@@ -58,6 +60,8 @@ import { ApproveDialog, PendingApprovals, RequestHistory } from "./parts";
 /** Pending approvals must reach the second finance admin quickly; the customer list changes slowly. */
 const DEALS_POLL_MS = 3000;
 const MARGIN_POLL_MS = 5000;
+/** Plans change rarely (R-48: `GET /plans`). */
+const PLANS_POLL_MS = 60_000;
 
 // --- hooks ------------------------------------------------------------------------------------------------
 
@@ -159,6 +163,7 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
   const user = useCurrentUser();
   const margin = usePoll(getMarginCustomers, MARGIN_POLL_MS);
   const deals = usePoll(listDeals, DEALS_POLL_MS);
+  const plans = usePoll(getPlans, PLANS_POLL_MS);
   const refreshDeals = deals.refresh;
 
   const show = useCallback(
@@ -299,6 +304,8 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
     main = (
       <RequestForm
         data={margin.data}
+        plans={plans.data?.plans}
+        plansError={!plans.data && plans.error ? plans.error.message : null}
         user={user}
         initialCustomer={initialCustomer}
         initialKind={initialKind}
@@ -359,6 +366,9 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
 
 type RequestFormProps = {
   data: MarginList;
+  /** R-48: the tenant's plans from `GET /plans` (undefined while loading). */
+  plans: Plan[] | undefined;
+  plansError: string | null;
   user: Me | null;
   initialCustomer: string | null;
   initialKind: string | null;
@@ -375,9 +385,24 @@ const DURATION_OPTIONS: SegmentOption<DiscountDuration>[] = [
   { value: "forever", label: "Every invoice" },
 ];
 
-function RequestForm({ data, user, initialCustomer, initialKind, show, onSubmitted }: RequestFormProps) {
+/** A plan option: name (+ "Current"), its tiers in words and the platform fee (UX spec F2: "each plan shows its tiers"). */
+function planLabel(plan: Plan, current: boolean): ReactNode {
+  return (
+    <>
+      <span className="po-head">
+        <span className="po-name">{plan.name}</span>
+        {current ? <span className="tag">Current</span> : null}
+      </span>
+      <span className="po-tiers">{tierLine(plan.tiers)}</span>
+      <span className="po-fee">{feeLine(plan)}</span>
+    </>
+  );
+}
+
+function RequestForm({ data, plans: planList, plansError, user, initialCustomer, initialKind, show, onSubmitted }: RequestFormProps) {
   const { customers, policy } = data;
-  const plans = planKeys(customers);
+  const plans = (planList ?? []).map((p) => p.plan_key);
+  const nameOf = (key: string) => planList?.find((p) => p.plan_key === key)?.name ?? planName(key);
   const ids = useId();
   const percentRef = useRef<HTMLInputElement>(null);
   const kindRef = useRef<HTMLDivElement>(null);
@@ -394,7 +419,8 @@ function RequestForm({ data, user, initialCustomer, initialKind, show, onSubmitt
 
   // Prefill (`?customer=`) when it matches; otherwise the first (worst-margin) customer.
   const customer: MarginSnapshot = customers.find((c) => c.end_customer_id === pickedCustomer) ?? customers[0];
-  const plan = pickedPlan && pickedPlan !== customer.plan_key ? pickedPlan : otherPlan(customer, plans);
+  const plan =
+    pickedPlan && pickedPlan !== customer.plan_key && plans.includes(pickedPlan) ? pickedPlan : otherPlan(customer, plans);
 
   const percentCheck = parsePercent(percent);
   let body: EvaluateDealBody | null = null;
@@ -404,6 +430,10 @@ function RequestForm({ data, user, initialCustomer, initialKind, show, onSubmitt
     else idleText = percentCheck.error;
   } else if (plan) {
     body = { end_customer_id: customer.end_customer_id, kind, plan_key: plan };
+  } else if (!planList) {
+    idleText = plansError
+      ? `Can't load your plans: ${plansError}. MarginPulse tries again every ${RETRY_MS / 1000} seconds.`
+      : "Loading your plans…";
   } else {
     idleText = `${customer.name} is already on the only plan.`;
   }
@@ -515,7 +545,7 @@ function RequestForm({ data, user, initialCustomer, initialKind, show, onSubmitt
               >
                 {customers.map((c) => (
                   <option key={c.end_customer_id} value={c.end_customer_id}>
-                    {c.name} ({c.country}) — {planName(c.plan_key)}
+                    {c.name} ({c.country}) — {nameOf(c.plan_key)}
                   </option>
                 ))}
               </select>
@@ -586,25 +616,23 @@ function RequestForm({ data, user, initialCustomer, initialKind, show, onSubmitt
               <span className="field-label" aria-hidden="true">
                 New plan
               </span>
-              <SegmentedControl
-                label="New plan"
-                value={plan ?? ""}
-                block
-                onChange={setPickedPlan}
-                options={plans.map((k) => ({
-                  value: k,
-                  label:
-                    k === customer.plan_key ? (
-                      <>
-                        {planName(k)} <span className="tag">Current</span>
-                      </>
-                    ) : (
-                      planName(k)
-                    ),
-                  disabled: k === customer.plan_key,
-                  disabledReason: `${customer.name} is already on ${planName(k)}.`,
-                }))}
-              />
+              {planList?.length ? (
+                <SegmentedControl
+                  label="New plan"
+                  value={plan ?? ""}
+                  block
+                  className="plan-opts"
+                  onChange={setPickedPlan}
+                  options={planList.map((p) => ({
+                    value: p.plan_key,
+                    label: planLabel(p, p.plan_key === customer.plan_key),
+                    disabled: p.plan_key === customer.plan_key,
+                    disabledReason: `${customer.name} is already on ${p.name}.`,
+                  }))}
+                />
+              ) : (
+                <p className="help">{planList ? "No plans are set up yet. Run make stripe-bootstrap." : idleText || "Loading your plans…"}</p>
+              )}
               <p className="help">
                 Plan changes start at a new billing period, after your notice period. MarginPulse picks the date from
                 the customer&apos;s Stripe clock when you schedule it.

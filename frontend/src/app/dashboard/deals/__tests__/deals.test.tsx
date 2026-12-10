@@ -90,6 +90,28 @@ const DEALS = "GET /api/v1/deals";
 const ME = "GET /api/v1/auth/me";
 const EVALUATE = "POST /api/v1/deals/evaluate";
 const SUBMIT = "POST /api/v1/deals";
+const PLANS = "GET /api/v1/plans";
+
+const STANDARD_PLAN = {
+  plan_key: "standard",
+  name: "Standard",
+  platform_fee_cents: 50_000,
+  tiers: [
+    { up_to: 10_000, unit_amount_cents: 12 },
+    { up_to: 50_000, unit_amount_cents: 10 },
+    { up_to: null, unit_amount_cents: 9 },
+  ],
+};
+const PREMIUM_PLAN = {
+  plan_key: "premium",
+  name: "Premium",
+  platform_fee_cents: 50_000,
+  tiers: [
+    { up_to: 10_000, unit_amount_cents: 18 },
+    { up_to: 50_000, unit_amount_cents: 16 },
+    { up_to: null, unit_amount_cents: 14 },
+  ],
+};
 
 function mockApi(routes: Record<string, Route>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -117,6 +139,7 @@ function routes(overrides: Record<string, Route> = {}): Record<string, Route> {
     [LIST]: { body: marginList([bluefin, lantern, northwind]) },
     [DEALS]: { body: { items: [], pending: [] } },
     [ME]: { body: SALES },
+    [PLANS]: { body: { plans: [STANDARD_PLAN, PREMIUM_PLAN] } },
     ...overrides,
   };
 }
@@ -301,6 +324,43 @@ describe("Deal Desk (S3)", () => {
     expect(callsTo(api, SUBMIT)).toEqual([{ end_customer_id: "ec_bluefin", kind: "reprice", plan_key: "premium" }]);
     const verdict = screen.getByRole("region", { name: "Allowed" });
     expect(within(verdict).getByText("Takes effect Jan 10 (next period). Customer notice due Dec 27.")).toBeTruthy();
+  });
+
+  it("R-48: each plan shows its tiers and platform fee from /plans", async () => {
+    mockApi(routes({ [EVALUATE]: { body: bluefinPremium } }));
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+
+    const premium = screen.getByRole("radio", { name: /Premium/ });
+    expect(premium.textContent).toContain("first 10,000 min @ $0.18 · next 40,000 @ $0.16 · after @ $0.14");
+    expect(premium.textContent).toContain("+ $500/month platform fee");
+    const standard = screen.getByRole("radio", { name: /Standard/ });
+    expect(standard.textContent).toContain("first 10,000 min @ $0.12 · next 40,000 @ $0.10 · after @ $0.09");
+    expect(standard.textContent).toContain("Current");
+  });
+
+  it("R-48: the plan choices come from /plans, not a fixed list", async () => {
+    const enterprise = {
+      plan_key: "enterprise",
+      name: "Enterprise",
+      platform_fee_cents: 250_000,
+      tiers: [
+        { up_to: 100_000, unit_amount_cents: 11 },
+        { up_to: null, unit_amount_cents: 8 },
+      ],
+    };
+    const api = mockApi(
+      routes({ [PLANS]: { body: { plans: [STANDARD_PLAN, enterprise] } }, [EVALUATE]: { body: bluefinPremium } }),
+    );
+    await renderPage("?customer=ec_bluefin&kind=reprice");
+
+    const names = screen.getAllByRole("radio", { name: /Standard|Premium|Enterprise/ }).map((r) => r.querySelector(".po-name")?.textContent);
+    expect(names).toEqual(["Standard", "Enterprise"]);
+    expect(screen.getByRole("radio", { name: /Enterprise/ }).textContent).toContain(
+      "first 100,000 min @ $0.11 · after @ $0.08",
+    );
+    expect(screen.getByRole("radio", { name: /Enterprise/ }).textContent).toContain("+ $2,500/month platform fee");
+    await advance(300);
+    expect(callsTo(api, EVALUATE)).toEqual([{ end_customer_id: "ec_bluefin", kind: "reprice", plan_key: "enterprise" }]);
   });
 
   it("as a deal-desk user, Approve once is disabled with the finance-only tooltip", async () => {

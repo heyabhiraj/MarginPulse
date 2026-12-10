@@ -13,13 +13,6 @@ export const DEBOUNCE_MS = 300;
 /** Rule R3 / UX spec S3: an override reason needs at least this many characters (after trimming). */
 export const MIN_REASON = 10;
 
-/** The plans every workspace has (Setup checks both); any other plan key a customer is on is offered too. */
-const BASE_PLANS = ["standard", "premium"];
-
-export function planKeys(customers: MarginSnapshot[]): string[] {
-  return Array.from(new Set([...BASE_PLANS, ...customers.map((c) => c.plan_key)]));
-}
-
 /** The plan to suggest: the first one the customer is not already on. */
 export function otherPlan(customer: MarginSnapshot, keys: string[]): string | null {
   return keys.find((k) => k !== customer.plan_key) ?? null;
