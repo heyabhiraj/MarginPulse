@@ -259,6 +259,9 @@ export type DemoStripeSyncRow = {
   ledger_minutes: number;
   stripe_minutes: number;
   pending_minutes: number;
+  /** Duplicate minutes the demo console injected into this Stripe window (audit-backed, R-53). */
+  injected_minutes: number;
+  /** stripe == ledger + injected and nothing pending — the backend's verdict; the console gates on it alone. */
   ok: boolean;
 };
 export type DemoStripeSync = { customers: DemoStripeSyncRow[] };

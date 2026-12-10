@@ -16,13 +16,18 @@ import type { EnforcementMode, Plan, SetupCheck, SetupStatus } from "../../../..
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../../../lib/useCurrentUser";
 import { MODE_COPY, allOk, checksFor, formatDuration, policyLine } from "./model";
-import { SNIPPETS } from "./snippets";
+import { CUSTOMER_NOTE, SNIPPETS } from "./snippets";
 
 /** Live checks refresh often enough that "First call received" turns green while the engineer watches (UX F4). */
 const STATUS_POLL_MS = 3000;
 const PLANS_POLL_MS = 60_000;
 
 // --- pieces -----------------------------------------------------------------------------------------------
+
+/** Markdown-style `code` spans → <code>, so a README sentence can be shown as written. */
+function withCode(text: string): ReactNode[] {
+  return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+}
 
 /** One live check: its `detail` verbatim, with an icon and a word (never colour alone). */
 function CheckLine({ check }: { check: SetupCheck }) {
@@ -291,6 +296,7 @@ export function SetupScreen() {
             ) : null}
             <CodeTabs snippets={SNIPPETS} label="Snippet language" />
             <p className="key-row">
+              <span>{withCode(CUSTOMER_NOTE)}</span>
               <span>
                 Put your API key in <code>X-API-Key</code>. Create one under{" "}
                 <Link href="/dashboard/import">Quick check (CSV) → API keys</Link>; the full key is shown once.

@@ -32,17 +32,13 @@ const NEW_CUSTOMER = { name: "Harbor Telecare", country: "GB", externalRef: "cc_
 const ADVANCE_HINT = "Disabled until step 2 shows a ✓ for every customer.";
 
 type Action = "stream" | "check" | "inject" | "advance";
-type RowState = "ok" | "injected" | "waiting";
+/** Step 3's outcome: sent by this console just now, or found already in Stripe's window (e.g. after a reload). */
+type Injection = { name: string; minutes: number; earlier: boolean };
 
-/**
- * A row is clear when Stripe matches the ledger, or when its only difference is exactly the duplicate minutes
- * this console injected (so re-checking after step 3 doesn't hold up the clock).
- */
-function rowState(row: DemoStripeSyncRow, injected: Record<string, number>): RowState {
-  if (row.ok) return "ok";
-  const extra = injected[row.external_ref] ?? 0;
-  if (extra > 0 && row.pending_minutes === 0 && row.stripe_minutes - row.ledger_minutes === extra) return "injected";
-  return "waiting";
+/** Bluefin's injected minutes as the backend counts them (R-53), when there are any. */
+function injectionIn(rows: DemoStripeSyncRow[] | null | undefined): Injection | null {
+  const row = rows?.find((r) => r.external_ref === BLUEFIN_REF);
+  return row && row.injected_minutes > 0 ? { name: row.name, minutes: row.injected_minutes, earlier: true } : null;
 }
 
 // --- pieces -----------------------------------------------------------------------------------------------
@@ -136,20 +132,23 @@ function ErrorLine({ children }: { children: ReactNode }) {
   );
 }
 
-function RowStatus({ row, state }: { row: DemoStripeSyncRow; state: RowState }) {
-  if (state === "ok") {
+/** The backend's verdict (`ok`) decides the row; injected minutes are explained, never inferred here (R-53). */
+function RowStatus({ row }: { row: DemoStripeSyncRow }) {
+  const injected = row.injected_minutes;
+  if (row.ok && injected > 0) {
+    return (
+      <span className="injected">
+        <Icon name="alert" />
+        {`+${int(injected)} injected`}
+        <span className="dsub">{`Stripe ${int(row.stripe_minutes)} = ledger ${int(row.ledger_minutes)} + ${int(injected)} injected`}</span>
+      </span>
+    );
+  }
+  if (row.ok) {
     return (
       <span className="ok">
         <Icon name="check" />
         Match
-      </span>
-    );
-  }
-  if (state === "injected") {
-    return (
-      <span className="injected">
-        <Icon name="alert" />
-        {`+${int(row.stripe_minutes - row.ledger_minutes)} injected`}
       </span>
     );
   }
@@ -158,6 +157,9 @@ function RowStatus({ row, state }: { row: DemoStripeSyncRow; state: RowState }) 
       <Icon name="clock" />
       Waiting
       {row.pending_minutes > 0 ? <span className="dsub">{`${int(row.pending_minutes)} min on the way`}</span> : null}
+      {injected > 0 ? (
+        <span className="dsub">{`Stripe should show ${int(row.ledger_minutes + injected)} (ledger + ${int(injected)} injected)`}</span>
+      ) : null}
     </span>
   );
 }
@@ -181,8 +183,7 @@ export function DemoConsole() {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [rows, setRows] = useState<DemoStripeSyncRow[] | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
-  const [injected, setInjected] = useState<Record<string, number>>({});
-  const [injectResult, setInjectResult] = useState<{ name: string; minutes: number } | null>(null);
+  const [injection, setInjection] = useState<Injection | null>(null);
   const [injectError, setInjectError] = useState<string | null>(null);
   const [advancedTo, setAdvancedTo] = useState<number | null>(null);
   const [advanceError, setAdvanceError] = useState<string | null>(null);
@@ -250,9 +251,11 @@ export function DemoConsole() {
   // Also true after a backend restart (progress is in memory) once Stripe sync shows ledger minutes.
   const streamed = streamDone || Boolean(rows?.some((r) => r.ledger_minutes > 0));
   const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-  const states = rows?.map((r) => rowState(r, injected)) ?? [];
-  const allClear = rows != null && rows.length > 0 && states.every((s) => s !== "waiting");
-  const anyInjected = states.includes("injected");
+  // Advance follows the backend's verdict alone: it already accounts for the minutes step 3 injected.
+  const allClear = rows != null && rows.length > 0 && rows.every((r) => r.ok);
+  const anyInjected = Boolean(rows?.some((r) => r.ok && r.injected_minutes > 0));
+  // Step 3 is done once this console injected, or once the backend reports Bluefin's injected minutes.
+  const injected = injection ?? injectionIn(rows);
 
   async function stream() {
     if (running || busy) return;
@@ -261,8 +264,7 @@ export function DemoConsole() {
     // A new month: the previous check, injection and clock no longer apply.
     setRows(null);
     setCheckError(null);
-    setInjected({});
-    setInjectResult(null);
+    setInjection(null);
     setInjectError(null);
     setAdvancedTo(null);
     setAdvanceError(null);
@@ -299,19 +301,24 @@ export function DemoConsole() {
   }
 
   async function inject() {
-    if (!streamed || running || busy || injectResult) return;
+    if (!streamed || running || busy || injected) return;
     setBusy("inject");
     setInjectError(null);
     try {
-      const { customers } = await getMarginCustomers();
+      // Ask the backend too: after a reload this page doesn't remember an earlier injection, Stripe's window does.
+      const [{ customers }, sync] = await Promise.all([getMarginCustomers(), demoStripeSync()]);
       const target = customers.find((c) => c.external_ref === BLUEFIN_REF);
       if (!target) {
         setInjectError(`No customer with the reference ${BLUEFIN_REF} in this workspace. Reset the demo (make demo-reset).`);
         return;
       }
+      const earlier = injectionIn(sync.customers);
+      if (earlier) {
+        setInjection(earlier);
+        return;
+      }
       const result = await demoInjectDuplicate(target.end_customer_id, INJECT_MINUTES);
-      setInjected((prev) => ({ ...prev, [target.external_ref]: (prev[target.external_ref] ?? 0) + result.minutes }));
-      setInjectResult({ name: target.name, minutes: result.minutes });
+      setInjection({ name: target.name, minutes: result.minutes, earlier: false });
       toast.show({
         kind: "info",
         title: `Injected ${int(result.minutes)} duplicate minutes`,
@@ -443,13 +450,13 @@ export function DemoConsole() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row, i) => (
+                  {rows.map((row) => (
                     <tr key={row.external_ref}>
                       <th scope="row">{row.name}</th>
                       <td className="r num">{int(row.ledger_minutes)}</td>
                       <td className="r num">{int(row.stripe_minutes)}</td>
                       <td>
-                        <RowStatus row={row} state={states[i]} />
+                        <RowStatus row={row} />
                       </td>
                     </tr>
                   ))}
@@ -465,25 +472,27 @@ export function DemoConsole() {
           n={3}
           title={injectTitle}
           note="Bluefin Health only; bypasses the call ledger."
-          state={injectResult ? "done" : busy === "inject" ? "running" : undefined}
+          state={injected ? "done" : busy === "inject" ? "running" : undefined}
           button={
             <StepButton
-              label={busy === "inject" ? "Injecting…" : injectResult ? "Injected" : "Inject"}
+              label={busy === "inject" ? "Injecting…" : injected ? "Injected" : "Inject"}
               step={injectTitle}
-              disabled={injectBlocked || busy != null || injectResult != null}
+              disabled={injectBlocked || busy != null || injected != null}
               reasonId={injectReasonId}
               loading={busy === "inject"}
-              done={injectResult != null}
+              done={injected != null}
               onClick={inject}
             />
           }
         >
-          {injectBlocked && !injectResult ? (
+          {injectBlocked && !injected ? (
             <Reason id={injectReasonId}>{running ? "Wait for the stream to finish." : "Stream calls first."}</Reason>
           ) : null}
-          {injectResult ? (
+          {injected ? (
             <p className="dres">
-              {`Sent ${int(injectResult.minutes)} duplicate minutes to Stripe for ${injectResult.name} (no ledger record). Stripe counts them within about a minute; check again to see them.`}
+              {injected.earlier
+                ? `Injected ${int(injected.minutes)} duplicate minutes for ${injected.name} this billing period.`
+                : `Sent ${int(injected.minutes)} duplicate minutes to Stripe for ${injected.name} (no ledger record). Stripe counts them within about a minute; check again to see them.`}
             </p>
           ) : null}
           {injectError ? <ErrorLine>{injectError}</ErrorLine> : null}

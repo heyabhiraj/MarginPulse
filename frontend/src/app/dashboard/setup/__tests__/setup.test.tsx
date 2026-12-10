@@ -9,7 +9,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import SetupPage from "../page";
-import { SNIPPETS } from "../_setup/snippets";
+import { CUSTOMER_NOTE, SNIPPETS } from "../_setup/snippets";
 import { DemoConsole } from "../../../../components/DemoConsole";
 import { ToastProvider } from "../../../../components/Toast";
 import type { DemoProgress, DemoStripeSyncRow, Me, PlanList, SetupCheck, SetupStatus } from "../../../../lib/types";
@@ -232,6 +232,22 @@ describe("Setup (S6)", () => {
     for (const snippet of SNIPPETS) expect(readme).toContain(snippet.code);
     expect(SNIPPETS[1].code).toContain("mp.record_calls(");
     expect(SNIPPETS[2].code).toContain("await mp.recordCalls(");
+    // R-53: ingestion matches the customer by its reference, so every snippet sends cc_bluefin, never a display name.
+    for (const snippet of SNIPPETS) {
+      expect(snippet.code).toContain("cc_bluefin");
+      expect(snippet.code).not.toContain("Bluefin Health");
+    }
+    expect(readme).toContain(CUSTOMER_NOTE);
+  });
+
+  it("explains under the snippets that customer is the external_ref, as sdk/README.md does", async () => {
+    mockApi(setupRoutes());
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    const note = screen.getByText(/is your reference for the end customer/);
+    expect(note.textContent).toBe(CUSTOMER_NOTE.replace(/`/g, ""));
+    expect(Array.from(note.querySelectorAll("code")).map((c) => c.textContent)).toEqual(["customer", "external_ref"]);
   });
 
   it("lets a finance admin switch to Enforce", async () => {
@@ -364,8 +380,17 @@ const DONE: DemoProgress = { running: false, calls_done: 31_600, calls_total: 31
 // Noon UTC, so the calendar day is the same in every test-runner time zone from UTC−11 to UTC+11.
 const JAN_10_2027 = 1799582400;
 
-function row(name: string, ref: string, ledger: number, stripe: number, pending = 0): DemoStripeSyncRow {
-  return { external_ref: ref, name, ledger_minutes: ledger, stripe_minutes: stripe, pending_minutes: pending, ok: ledger === stripe && pending === 0 };
+/** A stripe-sync row as backend/app/demo.py `stripe_sync` builds it: ok = stripe == ledger + injected and nothing pending. */
+function row(name: string, ref: string, ledger: number, stripe: number, pending = 0, injected = 0): DemoStripeSyncRow {
+  return {
+    external_ref: ref,
+    name,
+    ledger_minutes: ledger,
+    stripe_minutes: stripe,
+    pending_minutes: pending,
+    injected_minutes: injected,
+    ok: stripe === ledger + injected && pending === 0,
+  };
 }
 const BLUEFIN_OK = row("Bluefin Health", "cc_bluefin", 40_120, 40_120);
 const LANTERN_OK = row("Lantern Retail", "cc_lantern", 60_050, 60_050);
@@ -503,6 +528,7 @@ describe("Demo console (S7)", () => {
     const api = mockApi({
       [PROGRESS]: { body: DONE },
       [LIST]: { body: marginList([lantern, bluefin, northwind]) },
+      [STRIPE_SYNC]: { body: { customers: [BLUEFIN_OK, LANTERN_OK, NORTHWIND_OK] } },
       [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
     });
     renderConsole();
@@ -514,6 +540,7 @@ describe("Demo console (S7)", () => {
 
     expect(await screen.findByText(/Sent 20 duplicate minutes to Stripe for Bluefin Health/)).toBeTruthy();
     expect(callsTo(api, INJECT)).toEqual([{ end_customer_id: "ec_bluefin", minutes: 20 }]);
+    expect(button(INJECT_BTN).getAttribute("aria-disabled")).toBe("true");
   });
 
   it("needs a streamed month before it injects", async () => {
@@ -525,12 +552,35 @@ describe("Demo console (S7)", () => {
     expect(screen.getByText("Stream calls first.")).toBeTruthy();
   });
 
-  it("after the injection, Bluefin's extra Stripe minutes don't hold up the clock", async () => {
+  it("R-53: a reload after the injection keeps Advance enabled and shows the injected minutes from the backend", async () => {
+    // A fresh render: this page session injected nothing, the backend explains Bluefin's 20 extra minutes.
     mockApi({
+      [PROGRESS]: { body: DONE },
+      [STRIPE_SYNC]: {
+        body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_140, 0, 20), LANTERN_OK, NORTHWIND_OK] },
+      },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(CHECK));
+    const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    const bluefinRow = within(table).getAllByRole("row")[1];
+    expect(bluefinRow.textContent).toContain("+20 injected");
+    expect(bluefinRow.textContent).toContain("Stripe 40,140 = ledger 40,120 + 20 injected");
+    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+    expect(screen.queryByText(ADVANCE_HINT)).toBeNull();
+    expect(screen.getByText("Stripe has every ledger minute, plus the injected duplicates. You can advance the clock.")).toBeTruthy();
+  });
+
+  it("R-53: gates Advance on the backend's ok only, not on the minutes this page injected", async () => {
+    // Stripe is 20 over the ledger, but the backend doesn't account for them (ok: false), e.g. outside the window.
+    const api = mockApi({
       [PROGRESS]: { body: DONE },
       [LIST]: { body: marginList([bluefin, lantern, northwind]) },
       [INJECT]: { body: { identifier: "mp-inject-1", minutes: 20 } },
       [STRIPE_SYNC]: { body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_140), LANTERN_OK, NORTHWIND_OK] } },
+      [ADVANCE]: { body: { advanced_to: JAN_10_2027 } },
     });
     renderConsole();
     await flush();
@@ -540,8 +590,76 @@ describe("Demo console (S7)", () => {
     fireEvent.click(button(CHECK));
 
     const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
-    expect(within(table).getAllByRole("row")[1].textContent).toContain("+20 injected");
-    await waitFor(() => expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBeNull());
+    expect(within(table).getAllByRole("row")[1].textContent).toContain("Waiting");
+    expect(within(table).getAllByRole("row")[1].textContent).not.toContain("injected");
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText(ADVANCE_HINT)).toBeTruthy();
+    fireEvent.click(button(ADVANCE_BTN));
+    await flush();
+    expect(callsTo(api, ADVANCE)).toHaveLength(0);
+  });
+
+  it("R-53: injected minutes Stripe hasn't counted yet keep the row waiting, and say what Stripe should show", async () => {
+    mockApi({
+      [PROGRESS]: { body: DONE },
+      [STRIPE_SYNC]: {
+        body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_120, 0, 20), LANTERN_OK, NORTHWIND_OK] },
+      },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(CHECK));
+    const table = await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    const bluefinRow = within(table).getAllByRole("row")[1];
+    expect(bluefinRow.textContent).toContain("Waiting");
+    expect(bluefinRow.textContent).toContain("Stripe should show 40,140 (ledger + 20 injected)");
+    expect(button(ADVANCE_BTN).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("R-53: after a reload, Inject stays done for Bluefin once the check shows its injected minutes", async () => {
+    const api = mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+      [STRIPE_SYNC]: {
+        body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_140, 0, 20), LANTERN_OK, NORTHWIND_OK] },
+      },
+      [INJECT]: { body: { identifier: "mp-inject-2", minutes: 20 } },
+    });
+    renderConsole();
+    await flush();
+
+    fireEvent.click(button(CHECK));
+    await screen.findByRole("table", { name: "Stripe meter totals vs call ledger" });
+    const inject = button(INJECT_BTN);
+    expect(inject.textContent).toBe("Injected");
+    expect(inject.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("Injected 20 duplicate minutes for Bluefin Health this billing period.")).toBeTruthy();
+
+    fireEvent.click(inject);
+    await flush();
+    expect(callsTo(api, INJECT)).toHaveLength(0);
+  });
+
+  it("R-53: after a reload, Inject asks the backend first and never sends a second batch", async () => {
+    const api = mockApi({
+      [PROGRESS]: { body: DONE },
+      [LIST]: { body: marginList([bluefin, lantern, northwind]) },
+      [STRIPE_SYNC]: {
+        body: { customers: [row("Bluefin Health", "cc_bluefin", 40_120, 40_140, 0, 20), LANTERN_OK, NORTHWIND_OK] },
+      },
+      [INJECT]: { body: { identifier: "mp-inject-2", minutes: 20 } },
+    });
+    renderConsole();
+    await flush();
+
+    // No check yet: the console can't know, so the click asks.
+    fireEvent.click(button(INJECT_BTN));
+    expect(await screen.findByText("Injected 20 duplicate minutes for Bluefin Health this billing period.")).toBeTruthy();
+    expect(callsTo(api, INJECT)).toHaveLength(0);
+    expect(button(INJECT_BTN).getAttribute("aria-disabled")).toBe("true");
+    // Step 2 still waits for its own check.
+    expect(screen.queryByRole("table", { name: "Stripe meter totals vs call ledger" })).toBeNull();
   });
 
   it("onboards a new customer through Checkout from step 5", async () => {
