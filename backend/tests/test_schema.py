@@ -74,3 +74,18 @@ def test_add_calls_and_fake_gateway(tenant, db, fake_stripe):
     fake_stripe.send_meter_event(event_name="voice_minutes", stripe_customer_id="cus_bluefin",
                                  value=7, identifier="x", timestamp=1)
     assert fake_stripe.meter_event_total(meter_id="m", stripe_customer_id="cus_bluefin", start=0, end=9) == 7
+
+
+def test_migrations_keep_existing_loggers_enabled(tmp_path, monkeypatch):
+    """The API auto-migrates at startup; alembic's fileConfig must not silence uvicorn's or the app's loggers
+    (it did: webhook 500s and their tracebacks never reached the API log)."""
+    import logging
+    url = f"sqlite:///{tmp_path/'log.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    monkeypatch.setattr("app.config.settings.database_url", url)
+    loggers = [logging.getLogger(name) for name in ("uvicorn.error", "uvicorn.access", "app.main", "app.worker")]
+    for lg in loggers:
+        monkeypatch.setattr(lg, "disabled", False)
+    command.upgrade(cfg, "head")
+    assert [lg.name for lg in loggers if lg.disabled] == []
