@@ -77,15 +77,15 @@ def claim_batches(db: Session, *, now: int, limit: int = CLAIM_LIMIT,
     A customer on a Stripe test clock lives in clock time: Stripe rejects its meter event when stamped later than
     the clock's frozen time + 300 s and bills it by that time. With `clock_times` (from `resolve_clock_times`,
     read outside this transaction) its batch is stamped `clock_times[clock_id]`; customers whose clock is missing
-    from the map are skipped and stay unclaimed. Everyone else gets `now`. Without `clock_times` all get `now`.
+    from the map are skipped and stay unclaimed. Everyone else gets `now`. Without `clock_times` (or with an empty map) clocked customers are skipped.
 
     `FOR UPDATE OF calls SKIP LOCKED` (PostgreSQL; ignored by SQLite) keeps concurrent workers from claiming the
     same calls.
     """
-    where = list(_unclaimed_calls())
-    if clock_times is not None:
-        where.append(or_(EndCustomer.stripe_clock_id.is_(None), EndCustomer.stripe_clock_id == "",
-                         EndCustomer.stripe_clock_id.in_(list(clock_times))))
+    clock_times = clock_times or {}  # never wall-stamp a clocked customer: without its clock time it is skipped
+    where = [*_unclaimed_calls(),
+             or_(EndCustomer.stripe_clock_id.is_(None), EndCustomer.stripe_clock_id == "",
+                 EndCustomer.stripe_clock_id.in_(list(clock_times)))]
     rows = db.execute(
         select(Call.id, Call.tenant_id, Call.end_customer_id, Call.billable_minutes, EndCustomer.stripe_customer_id,
                EndCustomer.stripe_clock_id)
@@ -98,7 +98,7 @@ def claim_batches(db: Session, *, now: int, limit: int = CLAIM_LIMIT,
     for call_id, tenant_id, end_customer_id, minutes, stripe_customer_id, clock_id in rows:
         if end_customer_id not in groups:
             stamp = now
-            if clock_id and clock_times is not None:
+            if clock_id:
                 stamp = clock_times[clock_id]
             batch_id = str(uuid.uuid4())
             groups[end_customer_id] = (MeterBatch(

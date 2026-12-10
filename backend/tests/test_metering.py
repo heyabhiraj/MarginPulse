@@ -242,9 +242,22 @@ def test_clock_time_resolved_once_per_clock_outside_lock(db, tenant, fake_stripe
     seen = []
 
     def watched(cid):
-        seen.append(state["in_claim"])
+        seen.append(state["in_claim"] or db.in_transaction())
         return real(cid)
     fake_stripe.customer_now = watched
     assert run_metering_tick(db, fake_stripe, now=90_000).sent == 3
     assert seen == [False, False]  # one lookup per distinct clock, none inside the claim
     assert [n for n, _ in fake_stripe.calls].count("customer_now") == 2
+
+
+def test_claim_without_clock_times_skips_clocked_customers(db, tenant):
+    tenant.customers["bluefin"].stripe_clock_id = "clock_demo"
+    db.commit()
+    for name in ("bluefin", "lantern"):
+        add_calls(db, tenant.customers[name], minutes=10, cost_micros_per_min=45_000, calls=2)
+    for kwargs in ({}, {"clock_times": {}}):
+        batches = claim_batches(db, now=1000, **kwargs)
+        assert [(b.stripe_customer_id, b.meter_timestamp) for b in batches] in ([("cus_lantern", 1000)], [])
+    assert db.query(MeterBatch).count() == 1
+    unclaimed = db.query(Call).filter(Call.meter_batch_id.is_(None)).all()
+    assert {c.end_customer_id for c in unclaimed} == {tenant.customers["bluefin"].id}
