@@ -465,13 +465,16 @@ def release_invoice(db: Session, gateway: StripeGateway, *, principal: Principal
     return _charge(db, gateway, row, at=at)
 
 
-def recheck_waiting(db: Session, gateway: StripeGateway, *, now: int) -> int:
+def recheck_waiting(db: Session, gateway: StripeGateway, *, now: int, tenant_id: str | None = None) -> int:
     """Worker poll: re-run R4 for `waiting` rows and for `verifying` rows stuck longer than one recheck interval.
 
-    Returns how many were rechecked; one failing invoice never stops the others.
+    With `tenant_id`, only that tenant's rows: `gateway` is that tenant's own. Returns how many were rechecked; one
+    failing invoice never stops the others.
     """
-    rows = db.scalars(select(InvoiceVerification).where(
-        InvoiceVerification.status.in_(("waiting", "verifying")))).all()
+    where = [InvoiceVerification.status.in_(("waiting", "verifying"))]
+    if tenant_id is not None:
+        where.append(InvoiceVerification.tenant_id == tenant_id)
+    rows = db.scalars(select(InvoiceVerification).where(*where)).all()
     due = [r.stripe_invoice_id for r in rows
            if r.status == "waiting" or now - _ts(r.updated_at) >= settings.verification_recheck_seconds]
     done = 0
