@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.clock import get_now
 from app.database import get_db
-from app.deps import Principal, current_principal
+from app import reconcile
+from app.deps import Principal, current_principal, require_feature, require_finance_admin
+from app.gateways import get_gateway
+from app.stripe_gateway import StripeGateway
 from app.models import Tenant
 from app.usage import MAX_EVENTS, ingest_usage
 
@@ -39,3 +42,24 @@ def post_usage(
     )
     db.commit()
     return {"results": [asdict(r) for r in results]}
+
+
+class CancelBody(BaseModel):
+    end_customer_id: str = Field(min_length=1)
+    identifiers: list[str] = Field(min_length=1)
+
+
+@router.get("/api/v1/usage/reconcile", dependencies=[Depends(require_feature("cancel_at_source"))])
+def get_reconcile(principal: Principal = Depends(require_finance_admin), db: Session = Depends(get_db),
+                  gateway: StripeGateway = Depends(get_gateway), now: datetime = Depends(get_now)):
+    return {"customers": reconcile.reconcile(db, gateway, tenant_id=principal.tenant_id, now=int(now.timestamp())),
+            "note": "Stripe takes about 90 seconds to reflect a cancellation."}
+
+
+@router.post("/api/v1/usage/cancel-at-source", dependencies=[Depends(require_feature("cancel_at_source"))])
+def post_cancel_at_source(body: CancelBody, principal: Principal = Depends(require_finance_admin),
+                          db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway),
+                          now: datetime = Depends(get_now)):
+    cancelled = reconcile.cancel_at_source(db, gateway, principal=principal, end_customer_id=body.end_customer_id,
+                                           identifiers=body.identifiers, now=int(now.timestamp()))
+    return {"cancelled": cancelled}

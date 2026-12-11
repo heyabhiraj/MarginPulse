@@ -88,7 +88,7 @@ def test_stripe_sync_ok_pending_and_mismatch(db, tenant, fake_stripe):
     rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=1_800_000_000)}
     assert rows["cc_bluefin"] == {"external_ref": "cc_bluefin", "name": "Bluefin Health", "ledger_minutes": 30,
                                   "stripe_minutes": 30, "pending_minutes": 0, "injected_minutes": 0,
-                                  "ok": True}
+                                  "ok": True, "cancellable": [], "cancel_allowed": False}
     # pending minutes make it not ok
     _call(db, bf, 5)
     db.commit()
@@ -306,3 +306,12 @@ def test_malformed_injection_audit_row_is_skipped(db, tenant, fake_stripe):
     db.commit()
     row = _bluefin_row(db, fake_stripe)
     assert row["injected_minutes"] == 0 and row["ok"] is True
+
+
+def test_demo_stripe_sync_rows_offer_cancel(api, tenant, fake_stripe, db):
+    ident = demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id,
+                                  minutes=20, now=fake_stripe.now)
+    rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=fake_stripe.now + 3600)}
+    assert rows["cc_bluefin"]["cancellable"] == [{"identifier": ident, "units": 20}]
+    assert rows["cc_bluefin"]["cancel_allowed"] is True
+    assert rows["cc_lantern"]["cancellable"] == [] and rows["cc_lantern"]["cancel_allowed"] is False

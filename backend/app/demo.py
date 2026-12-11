@@ -21,6 +21,7 @@ from app.calls import ingest_calls
 from app.config import settings
 from app.models import AuditEvent, Call, EndCustomer, MarginPolicy, MeterBatch
 from app.money import billable_minutes
+from app.reconcile import _cancelled as reconcile_cancelled, offer
 from app.stripe_gateway import StripeGateway
 
 CHUNK = 500
@@ -160,9 +161,15 @@ def zip_longest_chunks(streams: list[list[list[dict]]]) -> list[list[list[dict]]
     return [[s[i] for s in streams if i < len(s)] for i in range(depth)]
 
 
+def _cancel_offer(db: Session, gateway: StripeGateway, ec: EndCustomer) -> dict:
+    o = offer(db, gateway, ec)
+    return {"cancellable": o["cancellable"], "cancel_allowed": o["cancel_allowed"]}
+
+
 def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int) -> list[dict]:
     policy = db.get(MarginPolicy, tenant_id)
     meter_id = policy.stripe_meter_id if policy else None
+    cancelled = reconcile_cancelled(db, tenant_id)
     injected_events: dict[str, list[tuple[int, int]]] = {}
     for ev in db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant_id,
                                                   AuditEvent.action == "demo.injected_duplicate",
@@ -173,6 +180,8 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
             continue  # a malformed audit row must not break the sync
         if not isinstance(details, dict):
             continue
+        if details.get("identifier") in cancelled:
+            continue  # withdrawn at the source: Stripe no longer counts it
         if isinstance(details.get("timestamp"), int) and isinstance(details.get("minutes"), int):
             injected_events.setdefault(ev.subject_id, []).append((details["timestamp"], details["minutes"]))
     out = []
@@ -191,7 +200,7 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
         injected = sum(m for ts, m in injected_events.get(ec.id, []) if win_start <= ts < win_end)
         out.append({"external_ref": ec.external_ref, "name": ec.name, "ledger_minutes": ledger,
                     "stripe_minutes": stripe, "pending_minutes": pending, "injected_minutes": injected,
-                    "ok": stripe == ledger + injected and pending == 0})
+                    "ok": stripe == ledger + injected and pending == 0, **_cancel_offer(db, gateway, ec)})
     return out
 
 

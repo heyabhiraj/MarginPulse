@@ -90,6 +90,7 @@ class StripeGateway(Protocol):
     def check_access(self) -> None: ...  # cheap authenticated read; raises InvalidStripeKey / AccountUnavailable
     def customer_now(self, stripe_customer_id: str) -> int: ...  # test-clock frozen_time or wall clock
     def send_meter_event(self, *, event_name: str, stripe_customer_id: str, value: int, identifier: str, timestamp: int) -> None: ...  # raises DuplicateMeterEvent
+    def cancel_meter_event(self, *, event_name: str, identifier: str) -> None: ...  # meter event adjustment, within 24 h
     def meter_event_total(self, *, meter_id: str, stripe_customer_id: str, start: int, end: int) -> int: ...
     def ensure_meter(self, *, event_name: str, display_name: str) -> str: ...
     def ensure_product(self, *, product_id: str, name: str) -> str: ...
@@ -223,6 +224,10 @@ class LiveStripeGateway:
             if DUPLICATE_IDENTIFIER in str(exc).lower():
                 raise DuplicateMeterEvent(identifier) from exc
             raise
+
+    def cancel_meter_event(self, *, event_name: str, identifier: str) -> None:
+        self._v1.billing.meter_event_adjustments.create({
+            "event_name": event_name, "type": "cancel", "cancel": {"identifier": identifier}})
 
     def meter_event_total(self, *, meter_id: str, stripe_customer_id: str, start: int, end: int) -> int:
         """Stripe requires a minute-aligned window: start is floored and end ceiled to the minute."""

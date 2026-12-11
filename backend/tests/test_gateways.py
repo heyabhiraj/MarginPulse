@@ -45,6 +45,8 @@ STRIPE_ROUTES = [
     ("PUT", "/api/v1/plans/{plan_key}"),
     ("POST", "/api/v1/customers"),
     ("POST", "/api/v1/customers/{customer_id}/portal"),
+    ("GET", "/api/v1/usage/reconcile"),
+    ("POST", "/api/v1/usage/cancel-at-source"),
 ]
 
 PLAN_BODY = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
@@ -56,6 +58,7 @@ def _body(path: str, selfserve) -> dict | None:
         "/api/v1/setup/checkout-link": {"name": "Acme Client Two", "country": "US", "external_ref": "acme_c2"},
         "/api/v1/deals": {"end_customer_id": selfserve.customer.id, "kind": "discount", "percent_off": 10,
                           "duration": "once"},
+        "/api/v1/usage/cancel-at-source": {"end_customer_id": selfserve.customer.id, "identifiers": ["x"]},
         "/api/v1/deals/{deal_id}/approve": {"reason": "Strategic account"},
         "/api/v1/invoices/{invoice_id}/release": {"reason": "Checked by hand"},
         "/api/v1/demo/inject-duplicate": {"end_customer_id": selfserve.customer.id, "minutes": 20},

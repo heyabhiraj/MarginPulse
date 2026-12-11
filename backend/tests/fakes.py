@@ -14,6 +14,7 @@ class FakeStripeGateway:
         self.subscriptions: dict[str, SubscriptionInfo] = {}
         self.fail_next: dict[str, Exception] = {}
         self.meter_events: list[dict] = []
+        self.adjustments: list[dict] = []  # meter event cancellations, in order
         self.meters: dict[str, str] = {}
         self.prices: dict[str, str] = {}
         self.products: dict[str, str] = {}  # product id -> name
@@ -89,13 +90,18 @@ class FakeStripeGateway:
         self.meter_events.append({"event_name": event_name, "stripe_customer_id": stripe_customer_id,
                                   "value": value, "identifier": identifier, "timestamp": timestamp})
 
+    def cancel_meter_event(self, *, event_name, identifier) -> None:
+        self._record("cancel_meter_event", event_name=event_name, identifier=identifier)
+        self.adjustments.append({"event_name": event_name, "identifier": identifier})
+
     def meter_event_total(self, *, meter_id, stripe_customer_id, start, end) -> int:
         self._record("meter_event_total", meter_id=meter_id, stripe_customer_id=stripe_customer_id,
                      start=start, end=end)
         start_time = start - start % 60  # same minute alignment as the live gateway
         end_time = end + (-end % 60)
         return sum(e["value"] for e in self.meter_events
-                   if e["stripe_customer_id"] == stripe_customer_id and start_time <= e["timestamp"] < end_time)
+                   if e["stripe_customer_id"] == stripe_customer_id and start_time <= e["timestamp"] < end_time
+                   and e["identifier"] not in {a["identifier"] for a in self.adjustments})
 
     def ensure_meter(self, *, event_name, display_name) -> str:
         self._record("ensure_meter", event_name=event_name, display_name=display_name)
