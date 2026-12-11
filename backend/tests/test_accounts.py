@@ -93,7 +93,7 @@ def test_require_feature_404_when_flag_off(api, tenant, monkeypatch):
     app.add_api_route("/api/v1/_probe_quotes", lambda: {"ok": True}, dependencies=[Depends(require_feature("quotes"))])
     try:
         api.login("finance@aurva.example")
-        assert not hasattr(settings, "feature_quotes") or not settings.feature_quotes
+        monkeypatch.setattr(settings, "feature_quotes", False)
         assert api.get("/api/v1/_probe_quotes").status_code == 404
     finally:
         app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", "") != "/api/v1/_probe_quotes"]

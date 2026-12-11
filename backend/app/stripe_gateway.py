@@ -98,6 +98,8 @@ class StripeGateway(Protocol):
     def archive_price(self, price_id: str) -> None: ...
     def create_usage_alert(self, *, title: str, meter_id: str, stripe_customer_id: str, threshold: int) -> str: ...
     def archive_alert(self, alert_id: str) -> None: ...
+    def create_quote(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], coupon_id: str | None, description: str, idempotency_key: str) -> str: ...
+    def quote_pdf(self, quote_id: str) -> bytes: ...
     def create_test_clock(self, *, name: str, frozen_time: int) -> str: ...
     def create_customer(self, *, name: str, email: str | None, metadata: dict, test_clock: str | None, payment_method: str | None, address: dict | None = None) -> str: ...
     def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], metadata: dict, collection: dict | None = None) -> SubscriptionInfo: ...
@@ -320,6 +322,25 @@ class LiveStripeGateway:
 
     def archive_alert(self, alert_id: str) -> None:
         self._v1.billing.alerts.archive(alert_id)
+
+    def create_quote(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str],
+                     coupon_id: str | None, description: str, idempotency_key: str) -> str:
+        """A finalized quote: flat prices at quantity 1, metered prices without one, the coupon when given (spike T0 Q4)."""
+        params: dict = {"customer": customer, "description": description[:500],
+                        "line_items": [{"price": p, "quantity": 1} for p in price_ids]
+                                      + [{"price": p} for p in metered_price_ids]}
+        if coupon_id:
+            params["discounts"] = [{"coupon": coupon_id}]
+        quote_id = self._v1.quotes.create(params, {"idempotency_key": f"mp-quote-{idempotency_key}"})["id"]
+        self._v1.quotes.finalize_quote(quote_id)
+        return quote_id
+
+    def quote_pdf(self, quote_id: str) -> bytes:
+        """The quote PDF; the first call can fail transiently, so it is tried twice (spike T0 Q4)."""
+        try:
+            return self._v1.quotes.pdf(quote_id).io.read()
+        except stripe.APIError:
+            return self._v1.quotes.pdf(quote_id).io.read()
 
     # customers, clocks, subscriptions
     def create_test_clock(self, *, name: str, frozen_time: int) -> str:

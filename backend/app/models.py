@@ -261,6 +261,7 @@ class DealRequest(Base):
     approver: Mapped[str | None] = mapped_column(String(255))
     override_reason: Mapped[str | None] = mapped_column(Text)
     stripe_object_id: Mapped[str | None] = mapped_column(String(100))
+    stripe_quote_id: Mapped[str | None] = mapped_column(String(100))
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notice_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

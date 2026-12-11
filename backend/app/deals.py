@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import policy
+from app.config import settings
 from app.audit import record_audit
 from app.deps import Principal
 from app.margin import cost_basis
@@ -272,6 +273,9 @@ def deal_item(db: Session, deal: DealRequest, names: dict[str, str] | None = Non
         "params": deal.params_json, "status": deal.status, "requested_by": deal.requested_by,
         "requester_kind": deal.requester_kind, "decision": deal.decision_json, "approver": deal.approver,
         "override_reason": deal.override_reason, "stripe_object_id": deal.stripe_object_id,
+        **({"stripe_quote_id": deal.stripe_quote_id,
+            "quote_pdf_url": f"/api/v1/deals/{deal.id}/quote/pdf" if deal.stripe_quote_id else None}
+           if settings.feature_quotes else {}),
         "last_error": (deal.decision_json or {}).get("last_error"),
         "effective_at": _to_ts(deal.effective_at), "notice_due_at": _to_ts(deal.notice_due_at),
         "created_at": created.isoformat(),

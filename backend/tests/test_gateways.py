@@ -48,6 +48,8 @@ STRIPE_ROUTES = [
     ("PUT", "/api/v1/customers/{customer_id}/alert"),
     ("GET", "/api/v1/usage/reconcile"),
     ("POST", "/api/v1/usage/cancel-at-source"),
+    ("POST", "/api/v1/deals/{deal_id}/quote"),
+    ("GET", "/api/v1/deals/{deal_id}/quote/pdf"),
 ]
 
 PLAN_BODY = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",

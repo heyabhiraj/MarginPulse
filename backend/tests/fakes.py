@@ -21,6 +21,7 @@ class FakeStripeGateway:
         self.price_specs: dict[str, dict] = {}  # price id -> the spec it was created with
         self.archived: set[str] = set()  # archived price ids
         self.held: set[str] = set()
+        self.quotes: dict[str, dict] = {}  # quote id -> the spec it was created with
         self.alerts: dict[str, dict] = {}  # usage alert id -> its spec and whether it is active
         self.days_until_due: dict[str, int] = {}  # send-invoice invoice id -> days until due (default 30)
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
@@ -139,6 +140,18 @@ class FakeStripeGateway:
         alert_id = self._next("alrt")
         self.alerts[alert_id] = {"threshold": threshold, "customer": stripe_customer_id, "active": True}
         return alert_id
+
+    def create_quote(self, *, customer, price_ids, metered_price_ids, coupon_id, description, idempotency_key) -> str:
+        self._record("create_quote", customer=customer, price_ids=price_ids, metered_price_ids=metered_price_ids,
+                     coupon_id=coupon_id, description=description, idempotency_key=idempotency_key)
+        quote_id = self._next("qt")
+        self.quotes[quote_id] = {"customer": customer, "price_ids": price_ids, "metered_price_ids": metered_price_ids,
+                                 "coupon_id": coupon_id, "description": description, "finalized": True}
+        return quote_id
+
+    def quote_pdf(self, quote_id) -> bytes:
+        self._record("quote_pdf", quote_id=quote_id)
+        return b"%PDF-1.4 fake"
 
     def archive_alert(self, alert_id) -> None:
         self._record("archive_alert", alert_id=alert_id)
