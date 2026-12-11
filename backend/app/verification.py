@@ -28,10 +28,11 @@ from app.audit import record_audit
 from app.config import settings
 from app.deps import Principal
 from app.chain import GENESIS
-from app.models import AuditEvent, Call, ChainHead, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan
+from app.models import (Call, ChainHead, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch,
+                        PricingPlan, Tenant)
 from app.money import Tier, graduated_charge_cents, margin_bps, tiers_from_json
 from app.stripe_gateway import InvoiceInfo, InvoiceLine, StripeGateway
-from app.units import tenant_unit
+from app.units import UnitSpec, tenant_unit
 
 log = logging.getLogger(__name__)
 
@@ -270,11 +271,26 @@ def _mark_sent(db: Session, row: InvoiceVerification, result: InvoiceInfo, *, at
                 details={"hosted_invoice_url": result.hosted_invoice_url, "due_date": result.due_date})
 
 
-def footer_text(db: Session, row: InvoiceVerification, *, released_by: str | None = None,
-                reason: str | None = None) -> str:
-    """The invoice footer (self-serve A): what MarginPulse verified against, or who released it and why."""
-    if released_by is not None:
-        return f"Released by {released_by}: {reason}"
+FOOTER_TEXT_LIMIT = 300
+
+
+def _one_line(text: str | None, limit: int = FOOTER_TEXT_LIMIT) -> str:
+    """Interpolated customer-visible text: whitespace collapsed to single spaces on one line, at most `limit` chars."""
+    return " ".join((text or "").split())[:limit]
+
+
+def footer_text(db: Session, row: InvoiceVerification, *, released: bool = False) -> str:
+    """The invoice footer (self-serve A): what MarginPulse verified against, or that the company released it.
+
+    The footer is printed on the customer's invoice, so a released one names only the company (ruling S-10): the
+    finance admin and their internal reason stay in the audit log.
+    """
+    if released:
+        tenant = db.get(Tenant, row.tenant_id)
+        prefix, suffix = "Usage reviewed and released by ", " via MarginPulse."
+        name = _one_line(tenant.name if tenant is not None else row.tenant_id,
+                         FOOTER_TEXT_LIMIT - len(prefix) - len(suffix)).rstrip()
+        return f"{prefix}{name}{suffix}"
     head = db.get(ChainHead, (row.tenant_id, "calls"))
     last = head.last_hash if head is not None else GENESIS
     n = 0
@@ -288,23 +304,13 @@ def footer_text(db: Session, row: InvoiceVerification, *, released_by: str | Non
     return f"Verified against the usage ledger by MarginPulse · ledger #{last[:8]} · {n} events"
 
 
-def _release_actor(db: Session, row: InvoiceVerification) -> tuple[str, str] | None:
-    event = db.scalars(select(AuditEvent).where(
-        AuditEvent.tenant_id == row.tenant_id, AuditEvent.subject_id == row.stripe_invoice_id,
-        AuditEvent.action == "invoice.released").order_by(AuditEvent.id.desc())).first()
-    if event is None:
-        return None
-    return event.actor, (row.diff_json or {}).get("release_reason") or ""
-
-
 def _write_footer(db: Session, gateway: StripeGateway, row: InvoiceVerification) -> None:
     """Footer + custom field on the draft before it is finalized. Never blocks the charge: a failure is audited."""
     if row.footer_text:  # already written (a retry after a failed finalize): the invoice is still a draft
         return
     try:
         if row.status == "released":
-            who = _release_actor(db, row)
-            text = footer_text(db, row, released_by=who[0] if who else "finance", reason=who[1] if who else "")
+            text = footer_text(db, row, released=True)
             fields: list[dict] = []
         else:
             text = footer_text(db, row)
@@ -519,6 +525,25 @@ def verify_invoice(db: Session, gateway: StripeGateway, *, invoice_id: str, now:
     return _evaluate(db, gateway, row, inv, now=now, shadow=shadow, rehold=True)
 
 
+def _correction_description(unit: UnitSpec, *, needed: int, extra: int) -> str:
+    """The customer-visible correction line. Minute plans keep today's exact copy (seeded Aurva is byte-identical);
+    other units get thousands separators, a singular for one unit and the "usage ledger" fallback."""
+    minutes = unit.unit == "minutes"
+
+    def count(n: int, adjective: str) -> str:
+        if minutes:
+            return f"{n} {adjective} {unit.plural}"
+        return f"{n:,} {adjective} {unit.singular if n == 1 else unit.plural}"
+
+    if needed < 0 and extra > 0:
+        return f"Correction: {count(extra, 'unverified')} removed (MarginPulse)"
+    if needed > 0 and extra < 0:
+        return f"Correction: {count(-extra, 'unbilled')} added (MarginPulse)"
+    # same quantity, or a quantity that points the other way from the amount
+    ledger = "call ledger" if minutes else "usage ledger"
+    return f"Correction: amount adjusted to match the {ledger} (MarginPulse)"
+
+
 def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principal, invoice_id: str,
                      now: int) -> InvoiceVerification:
     """Finance admin: add the one invoice item that makes Stripe's amount equal the ledger's, then re-verify.
@@ -538,13 +563,7 @@ def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principa
         needed = cmp.expected_amount_cents - (cmp.stripe_amount_cents + cmp.correction_cents)
         if needed != 0:
             extra = cmp.stripe_quantity - cmp.ledger_quantity
-            plural = tenant_unit(db, row.tenant_id).plural  # "minutes" for minute plans: their copy is unchanged
-            if needed < 0 and extra > 0:
-                description = f"Correction: {extra} unverified {plural} removed (MarginPulse)"
-            elif needed > 0 and extra < 0:
-                description = f"Correction: {-extra} unbilled {plural} added (MarginPulse)"
-            else:  # same quantity, or a quantity that points the other way from the amount
-                description = "Correction: amount adjusted to match the call ledger (MarginPulse)"
+            description = _correction_description(tenant_unit(db, row.tenant_id), needed=needed, extra=extra)
             # Same invoice, same corrections already on it, same amount needed → Stripe replays the first item, so
             # two requests that read the invoice before either item landed add it once.
             item_id = gateway.add_invoice_item(

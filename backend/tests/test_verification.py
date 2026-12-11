@@ -725,8 +725,8 @@ def test_previous_price_without_tiers_holds(db, growth, fake_stripe):
 
 
 @pytest.mark.parametrize("stripe_tokens, stripe_cents, needed, description", [
-    (1_040_000, 206, -1, "Correction: 10000 unverified tokens removed (MarginPulse)"),
-    (1_020_000, 203, 2, "Correction: 10000 unbilled tokens added (MarginPulse)"),
+    (1_040_000, 206, -1, "Correction: 10,000 unverified tokens removed (MarginPulse)"),
+    (1_020_000, 203, 2, "Correction: 10,000 unbilled tokens added (MarginPulse)"),
 ])
 def test_token_corrections_name_the_unit(db, growth, fake_stripe, stripe_tokens, stripe_cents, needed, description):
     _enforce(db)
@@ -752,6 +752,31 @@ def test_custom_unit_correction_uses_its_plural(db, growth, fake_stripe):
     apply_correction(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_c", now=NOW + 300)
     assert kwargs_of(fake_stripe, "add_invoice_item")["description"] == \
         "Correction: 20 unverified pages removed (MarginPulse)"
+
+
+def test_one_unit_correction_is_singular(db, growth, fake_stripe):
+    tenant_row = db.get(Tenant, ACME)
+    tenant_row.usage_unit, tenant_row.unit_label = "custom", "page"
+    db.get(PricingPlan, (ACME, "growth")).tiers_json = tiers_to_json([Tier(None, 10_000)])  # 1¢ per page
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 100)
+    fake_stripe.add_draft_invoice("in_c", "cus_acme1", 101, 101, P0, P1, price_id="price_growth_usage")
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_c", now=NOW).status == "held"
+    apply_correction(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_c", now=NOW + 300)
+    assert kwargs_of(fake_stripe, "add_invoice_item")["description"] == \
+        "Correction: 1 unverified page removed (MarginPulse)"
+
+
+def test_non_minute_amount_only_correction_names_the_usage_ledger(db, growth, fake_stripe):
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)  # the ledger prices 1,030,000 tokens at 205¢
+    fake_stripe.add_draft_invoice("in_t", "cus_acme1", 1_030_000, 208, P0, P1, price_id="price_growth_usage")
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_t", now=NOW).status == "held"
+    apply_correction(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_t", now=NOW + 300)
+    item = kwargs_of(fake_stripe, "add_invoice_item")
+    assert (item["amount_cents"], item["description"]) == (
+        -3, "Correction: amount adjusted to match the usage ledger (MarginPulse)")
 
 
 def test_redrive_skips_sent_rows(db, selfserve):
@@ -850,14 +875,32 @@ def test_verified_invoice_gets_footer_before_finalize(db, tenant, fake_stripe):
     assert v.footer_text == FOOTER
 
 
-def test_released_invoice_footer_names_actor_and_reason(db, tenant, fake_stripe, finance_principal):
+def test_released_invoice_footer_names_the_company_not_actor_or_reason(db, tenant, fake_stripe, finance_principal):
+    # Ruling S-10: the footer is customer-visible; the internal reason and the admin's email stay in the audit.
     _head(db)
+    held_bluefin(db, tenant, fake_stripe)
+    reason = "Customer threatened to churn\n\nship it anyway"
+    v = release_invoice(db, fake_stripe, principal=finance_principal, invoice_id="in_b", reason=reason)
+    kw = kwargs_of(fake_stripe, "set_invoice_footer")
+    assert kw["footer"] == "Usage reviewed and released by Aurva Voice via MarginPulse."
+    assert kw["custom_fields"] == []
+    assert v.footer_text == kw["footer"]
+    assert "churn" not in kw["footer"] and "finance@" not in kw["footer"]
+    released = db.query(AuditEvent).filter_by(subject_id="in_b", action="invoice.released").one()
+    assert released.actor == "finance@aurva.example" and json.loads(released.details_json)["reason"] == reason
+
+
+def test_released_footer_puts_the_company_name_on_one_line_within_300_chars(db, tenant, fake_stripe,
+                                                                            finance_principal):
+    db.get(Tenant, "aurva").name = "Aurva\n\tVoice   " + "x" * 400
+    db.commit()
     held_bluefin(db, tenant, fake_stripe)
     release_invoice(db, fake_stripe, principal=finance_principal, invoice_id="in_b",
                     reason="Customer confirmed the extra minutes")
-    kw = kwargs_of(fake_stripe, "set_invoice_footer")
-    assert kw["footer"] == "Released by finance@aurva.example: Customer confirmed the extra minutes"
-    assert kw["custom_fields"] == []
+    footer = kwargs_of(fake_stripe, "set_invoice_footer")["footer"]
+    assert footer.startswith("Usage reviewed and released by Aurva Voice xxx")
+    assert footer.endswith(" via MarginPulse.")
+    assert "\n" not in footer and "\t" not in footer and len(footer) <= 300
 
 
 def test_footer_failure_does_not_block_charge(db, tenant, fake_stripe):
