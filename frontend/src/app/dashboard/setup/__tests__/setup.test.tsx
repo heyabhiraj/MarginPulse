@@ -941,7 +941,7 @@ describe("Cancel at source", () => {
     const api = await checkedConsole({
       [ME]: meWith(true),
       [STRIPE_SYNC]: () => ({ body: { customers: [checks++ === 0 ? injectedRow() : injectedRow({ cancellable: [], cancel_allowed: false, ok: false })] } }),
-      [CANCEL]: { body: { cancelled: ["mp-inject-1"], note: NOTE } },
+      [CANCEL]: { body: { cancelled: ["mp-inject-1"] } },
     });
     fireEvent.click(button(CANCEL_BTN));
     await flush();
@@ -987,7 +987,7 @@ describe("Cancel at source", () => {
     }));
     renderSetup();
     const card = (await screen.findByRole("heading", { name: "Usage reconciliation" })).closest("section") as HTMLElement;
-    expect(card.textContent).toContain("Acme Legal");
+    await within(card).findByText("Acme Legal");
     fireEvent.click(await within(card).findByRole("button", { name: CANCEL_BTN }));
     await flush();
     expect(callsTo(api, CANCEL)).toEqual([{ end_customer_id: "ec_acme", identifiers: ["mp-inject-1"] }]);

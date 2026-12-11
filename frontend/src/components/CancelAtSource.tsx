@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Icon } from "./Icon";
 import { useToast } from "./Toast";
@@ -32,11 +32,14 @@ export function CancelAtSource({
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // Set synchronously: two clicks dispatched before React re-renders must not both POST.
+  const inFlight = useRef(false);
   const identifiers = (offer.cancellable ?? []).map((c) => c.identifier);
   const allowed = Boolean(offer.cancel_allowed) && identifiers.length > 0;
 
   async function click() {
-    if (!allowed || busy) return;
+    if (!allowed || busy || inFlight.current) return;
+    inFlight.current = true;
     setBusy(true);
     try {
       const id = typeof endCustomerId === "string" ? endCustomerId : await endCustomerId();
@@ -47,6 +50,7 @@ export function CancelAtSource({
     } catch (err) {
       toast.show({ kind: "error", title: "Couldn't cancel at source", body: toApiError(err).message });
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }
