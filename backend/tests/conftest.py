@@ -127,6 +127,23 @@ def selfserve(db):
     return SimpleNamespace(tenant_id=tid, api_key=SELFSERVE_API_KEY, customer=customer)
 
 
+@pytest.fixture()
+def growth(db, selfserve):
+    """Acme connected with `sk_test_acme` and one synced token plan, Growth: $10/month, then $0.002 per 1K tokens
+    up to 1,000,000 tokens and $0.0015 per 1K tokens after that, on meter `mtr_acme`."""
+    tid = selfserve.tenant_id
+    plan = PricingPlan(
+        tenant_id=tid, plan_key="growth", name="Growth", platform_fee_cents=1000,
+        tiers_json=tiers_to_json([Tier(1_000_000, 2_000), Tier(None, 1_500)]),
+        stripe_platform_price_id="price_growth_fee", stripe_metered_price_id="price_growth_usage",
+        stripe_product_id="mp_acme_legal_x7k2_growth")
+    db.add(plan)
+    db.get(MarginPolicy, tid).stripe_meter_id = "mtr_acme"
+    db.commit()
+    connect_key(db, tid, "sk_test_acme")
+    return SimpleNamespace(tenant_id=tid, api_key=selfserve.api_key, customer=selfserve.customer, plan=plan)
+
+
 def connect_key(db, tenant_id: str, key: str) -> None:
     """Store a Stripe key for the tenant the way the connect flow does (Fernet-encrypted)."""
     db.get(Tenant, tenant_id).stripe_key_enc = encrypt_secret(key)

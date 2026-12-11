@@ -69,7 +69,9 @@ class StripeGateway(Protocol):
     def send_meter_event(self, *, event_name: str, stripe_customer_id: str, value: int, identifier: str, timestamp: int) -> None: ...  # raises DuplicateMeterEvent
     def meter_event_total(self, *, meter_id: str, stripe_customer_id: str, start: int, end: int) -> int: ...
     def ensure_meter(self, *, event_name: str, display_name: str) -> str: ...
+    def ensure_product(self, *, product_id: str, name: str) -> str: ...
     def ensure_price(self, *, lookup_key: str, product_name: str, spec: dict) -> str: ...
+    def archive_price(self, price_id: str) -> None: ...
     def create_test_clock(self, *, name: str, frozen_time: int) -> str: ...
     def create_customer(self, *, name: str, email: str | None, metadata: dict, test_clock: str | None, payment_method: str | None, address: dict | None = None) -> str: ...
     def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], metadata: dict) -> SubscriptionInfo: ...
@@ -215,15 +217,31 @@ class LiveStripeGateway:
         })["id"]
 
     # catalog
+    def ensure_product(self, *, product_id: str, name: str) -> str:
+        """The Product with our own id: created when missing; renamed / reactivated when it differs."""
+        try:
+            product = self._v1.products.retrieve(product_id)
+        except stripe.InvalidRequestError as exc:
+            if getattr(exc, "code", None) != "resource_missing":
+                raise
+            return self._v1.products.create({"id": product_id, "name": name})["id"]
+        if product.get("name") != name or not product.get("active", True):
+            self._v1.products.update(product_id, {"name": name, "active": True})
+        return product["id"]
+
     def ensure_price(self, *, lookup_key: str, product_name: str, spec: dict) -> str:
         """`spec`: {"type": "licensed", "unit_amount", "interval"} or
         {"type": "metered", "meter_event_name", "tiers": [{"up_to", "unit_amount_decimal"}], "interval"}
-        (`unit_amount_decimal`: cents per meter unit as text, from `money.stripe_unit_amount_decimal`)."""
+        (`unit_amount_decimal`: cents per meter unit as text, from `money.stripe_unit_amount_decimal`).
+        An optional `spec["product"]` attaches the price to that Product instead of creating one from `product_name`."""
         existing = self._v1.prices.list({"lookup_keys": [lookup_key], "active": True, "limit": 1})["data"]
         if existing:
             return existing[0]["id"]
-        params = {"currency": "usd", "lookup_key": lookup_key, "product_data": {"name": product_name},
-                  "recurring": {"interval": spec["interval"]}}
+        params = {"currency": "usd", "lookup_key": lookup_key, "recurring": {"interval": spec["interval"]}}
+        if spec.get("product"):
+            params["product"] = spec["product"]
+        else:
+            params["product_data"] = {"name": product_name}
         if spec["type"] == "metered":
             meter_id = self.ensure_meter(event_name=spec["meter_event_name"], display_name=spec["meter_event_name"])
             params["recurring"].update(usage_type="metered", meter=meter_id)
@@ -234,6 +252,10 @@ class LiveStripeGateway:
         else:
             params["unit_amount"] = spec["unit_amount"]
         return self._v1.prices.create(params)["id"]
+
+    def archive_price(self, price_id: str) -> None:
+        """Archived prices keep billing existing subscriptions; they just can't be used for new ones."""
+        self._v1.prices.update(price_id, {"active": False})
 
     # customers, clocks, subscriptions
     def create_test_clock(self, *, name: str, frozen_time: int) -> str:

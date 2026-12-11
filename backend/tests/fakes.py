@@ -16,6 +16,8 @@ class FakeStripeGateway:
         self.meter_events: list[dict] = []
         self.meters: dict[str, str] = {}
         self.prices: dict[str, str] = {}
+        self.products: dict[str, str] = {}  # product id -> name
+        self.archived: set[str] = set()  # archived price ids
         self.held: set[str] = set()
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
         self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
@@ -88,11 +90,20 @@ class FakeStripeGateway:
             self.meters[event_name] = self._next("mtr")
         return self.meters[event_name]
 
+    def ensure_product(self, *, product_id, name) -> str:
+        self._record("ensure_product", product_id=product_id, name=name)
+        self.products[product_id] = name
+        return product_id
+
     def ensure_price(self, *, lookup_key, product_name, spec) -> str:
         self._record("ensure_price", lookup_key=lookup_key, product_name=product_name, spec=spec)
         if lookup_key not in self.prices:
             self.prices[lookup_key] = self._next("price")
         return self.prices[lookup_key]
+
+    def archive_price(self, price_id) -> None:
+        self._record("archive_price", price_id=price_id)
+        self.archived.add(price_id)
 
     def create_test_clock(self, *, name, frozen_time) -> str:
         self._record("create_test_clock", name=name, frozen_time=frozen_time)

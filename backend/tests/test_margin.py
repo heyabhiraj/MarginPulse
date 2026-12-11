@@ -256,7 +256,8 @@ def test_plans_endpoint_lists_tenant_plans(api, tenant):
                             {"up_to": None, "unit_amount_micros": 90_000, "unit_amount_cents": 9}]
     assert [t["unit_amount_micros"] for t in prem["tiers"]] == [180_000, 160_000, 140_000]
     assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]   # legacy field kept for whole-cent tiers
-    assert "price_" not in resp.text and "stripe" not in resp.text
+    # Stripe ids are part of the plan item since the plan builder (self-serve spec §10: the Plans screen links them)
+    assert std["stripe"] == {"product_id": None, "platform_price_id": "price_platform", "metered_price_id": "price_std"}
 
 
 def test_plans_endpoint_is_tenant_scoped(api, tenant, db):

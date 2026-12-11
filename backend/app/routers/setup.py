@@ -15,6 +15,7 @@ from app.deps import Principal, current_principal, require_finance_admin, requir
 from app.gateways import get_gateway, get_optional_gateway
 from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan, Tenant
 from app.stripe_gateway import StripeGateway
+from app.units import meter_event_name
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -56,6 +57,30 @@ def _stripe_check(gateway: StripeGateway | None) -> dict:
         return {"key": "stripe", "ok": False, "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
 
 
+def _bootstrap_checks(policy: MarginPolicy, plans: dict[str, PricingPlan]) -> tuple[dict, dict]:
+    """Seeded tenants: the catalog comes from make stripe-bootstrap (copy unchanged)."""
+    plans_ok = all(k in plans and plans[k].stripe_metered_price_id for k in ("standard", "premium"))
+    return (
+        {"key": "meter", "ok": bool(policy.stripe_meter_id),
+         "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
+         else "Meter voice_minutes not found — run make stripe-bootstrap"},
+        {"key": "plans", "ok": plans_ok,
+         "detail": "Standard, Premium synced" if plans_ok else "Run make stripe-bootstrap to create plans"},
+    )
+
+
+def _plan_builder_checks(tenant: Tenant, policy: MarginPolicy, plans: dict[str, PricingPlan]) -> tuple[dict, dict]:
+    """Self-serve tenants: the first plan built creates the meter."""
+    synced = sum(1 for p in plans.values() if p.stripe_metered_price_id)
+    return (
+        {"key": "meter", "ok": bool(policy.stripe_meter_id),
+         "detail": f"Meter {meter_event_name(tenant)} connected" if policy.stripe_meter_id
+         else "Create your first plan to set up the meter"},
+        {"key": "plans", "ok": synced > 0,
+         "detail": "Create your first plan" if synced == 0 else f"{synced} plan{'' if synced == 1 else 's'} synced"},
+    )
+
+
 @router.get("/api/v1/setup/status")
 def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), principal: Principal = Depends(current_principal),
                  db: Session = Depends(get_db), now: datetime = Depends(get_now)):
@@ -63,7 +88,6 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
     policy = _policy(db, tid)
 
     plans = {p.plan_key: p for p in db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all()}
-    plans_ok = all(k in plans and plans[k].stripe_metered_price_id for k in ("standard", "premium"))
 
     if policy.first_call_at is not None:
         elapsed = max(0, int((now - _aware(policy.first_call_at)).total_seconds()))
@@ -83,15 +107,14 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
     if tenant is not None and tenant.source != "seeded":
         stripe_check = (_stripe_check(gateway) if tenant.stripe_key_enc
                         else {"key": "stripe", "ok": False, "detail": "Connect your Stripe test key"})
+        meter_check, plans_check = _plan_builder_checks(tenant, policy, plans)
     else:
         stripe_check = _stripe_check(gateway)
+        meter_check, plans_check = _bootstrap_checks(policy, plans)
     checks = [
         stripe_check,
-        {"key": "meter", "ok": bool(policy.stripe_meter_id),
-         "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
-         else "Meter voice_minutes not found — run make stripe-bootstrap"},
-        {"key": "plans", "ok": plans_ok,
-         "detail": "Standard, Premium synced" if plans_ok else "Run make stripe-bootstrap to create plans"},
+        meter_check,
+        plans_check,
         first_call,
         {"key": "webhooks", "ok": webhooks_ok,
          "detail": f"Last Stripe event {webhook_age}s ago" if webhooks_ok

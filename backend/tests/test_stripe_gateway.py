@@ -291,6 +291,49 @@ def test_ensure_price_reuses_the_lookup_key(client, gw):
     client.v1.prices.create.assert_not_called()
 
 
+def test_ensure_price_uses_the_given_product(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_fee"}
+    spec = {"type": "licensed", "unit_amount": 1000, "interval": "month", "product": "mp_acme_growth"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=spec) == "price_fee"
+    client.v1.prices.create.assert_called_once_with({
+        "currency": "usd", "lookup_key": "mp_acme_growth_fee_v1", "product": "mp_acme_growth",
+        "recurring": {"interval": "month"}, "unit_amount": 1000})
+
+
+def test_ensure_product_creates_it_with_the_given_id_when_missing(client, gw):
+    client.v1.products.retrieve.side_effect = stripe.InvalidRequestError(
+        "No such product: 'mp_acme_growth'", "id", code="resource_missing", http_status=404)
+    client.v1.products.create.return_value = {"id": "mp_acme_growth"}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth") == "mp_acme_growth"
+    client.v1.products.create.assert_called_once_with({"id": "mp_acme_growth", "name": "Growth"})
+
+
+def test_ensure_product_reuses_an_existing_product(client, gw):
+    client.v1.products.retrieve.return_value = {"id": "mp_acme_growth", "name": "Growth", "active": True}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth") == "mp_acme_growth"
+    client.v1.products.create.assert_not_called()
+    client.v1.products.update.assert_not_called()
+
+
+def test_ensure_product_renames_and_reactivates(client, gw):
+    client.v1.products.retrieve.return_value = {"id": "mp_acme_growth", "name": "Growth", "active": False}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth Plus") == "mp_acme_growth"
+    client.v1.products.update.assert_called_once_with("mp_acme_growth", {"name": "Growth Plus", "active": True})
+
+
+def test_ensure_product_propagates_other_errors(client, gw):
+    client.v1.products.retrieve.side_effect = stripe.InvalidRequestError("bad", "id", code="parameter_invalid")
+    with pytest.raises(stripe.InvalidRequestError):
+        gw.ensure_product(product_id="mp_acme_growth", name="Growth")
+    client.v1.products.create.assert_not_called()
+
+
+def test_archive_price_deactivates_it(client, gw):
+    gw.archive_price("price_old")
+    client.v1.prices.update.assert_called_once_with("price_old", {"active": False})
+
+
 def test_schedule_plan_change_keeps_the_current_phase_until_effective_at(client, gw):
     client.v1.subscriptions.retrieve.return_value = {
         "id": "sub_1", "schedule": None,

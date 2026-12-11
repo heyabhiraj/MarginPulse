@@ -37,6 +37,7 @@ from app.routers import deals as deals_router
 from app.routers import demo as demo_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
+from app.routers import plans as plans_router
 from app.routers import setup as setup_router
 from app.routers import stripe_connection as stripe_connection_router
 from app.stripe_gateway import StripeGateway
@@ -195,6 +196,7 @@ def decode_result(event: UsageEvent) -> dict:
 app.include_router(accounts_router.router)
 app.include_router(calls_router.router)
 app.include_router(margin_router.router)
+app.include_router(plans_router.router)
 app.include_router(deals_router.router)
 app.include_router(invoices_router.router)
 app.include_router(audit_router.router)

@@ -41,7 +41,12 @@ STRIPE_ROUTES = [
     ("GET", "/api/v1/demo/stripe-sync"),
     ("POST", "/api/v1/demo/inject-duplicate"),
     ("POST", "/api/v1/demo/advance-clock"),
+    ("POST", "/api/v1/plans"),
+    ("PUT", "/api/v1/plans/{plan_key}"),
 ]
+
+PLAN_BODY = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
+             "tiers": [{"up_to_display": None, "unit_amount_micros": 2000}]}
 
 
 def _body(path: str, selfserve) -> dict | None:
@@ -52,6 +57,8 @@ def _body(path: str, selfserve) -> dict | None:
         "/api/v1/deals/{deal_id}/approve": {"reason": "Strategic account"},
         "/api/v1/invoices/{invoice_id}/release": {"reason": "Checked by hand"},
         "/api/v1/demo/inject-duplicate": {"end_customer_id": selfserve.customer.id, "minutes": 20},
+        "/api/v1/plans": PLAN_BODY,
+        "/api/v1/plans/{plan_key}": PLAN_BODY,
     }.get(path)
 
 
@@ -121,11 +128,19 @@ def test_request_uses_principals_tenant_key(real_api, db, tenant, selfserve, fak
     assert len(fakes["sk_test_acme"].calls) == 1  # Aurva's request never touched Acme's key
 
 
+def test_plan_builder_uses_the_tenants_own_key(real_api, db, tenant, selfserve, fakes):
+    connect_key(db, selfserve.tenant_id, "sk_test_acme")
+    real_api.login("finance@acme.example")
+    assert real_api.post("/api/v1/plans", json=PLAN_BODY).status_code == 201
+    assert kwargs_of(fakes["sk_test_acme"], "ensure_product") == {"product_id": "mp_acme_legal_x7k2_growth", "name": "Growth"}
+    assert set(fakes) == {"sk_test_acme"}  # the platform key was never built
+
+
 @pytest.mark.parametrize("method,path", STRIPE_ROUTES)
 def test_stripe_routes_409_for_selfserve_without_key(real_api, selfserve, fakes, monkeypatch, method, path):
     monkeypatch.setattr(settings, "demo_console", True)
     real_api.login("finance@acme.example")
-    r = real_api.request(method, path.format(deal_id="deal_acme", invoice_id="in_acme"), json=_body(path, selfserve))
+    r = real_api.request(method, path.format(deal_id="deal_acme", invoice_id="in_acme", plan_key="growth"), json=_body(path, selfserve))
     assert r.status_code == 409 and r.json()["error"]["message"] == CONNECT_FIRST
     assert fakes == {}  # the platform key is configured but never used for a self-serve tenant
 
