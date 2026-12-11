@@ -141,6 +141,27 @@ def test_checkout_link_rejects_send_invoice_plan(api, acme):
     assert r.status_code == 409 and _message(r) == "This plan bills by invoice. Use Add customer."
 
 
+def test_selfserve_plan_named_standard_without_a_fee_gets_a_checkout_link(api, acme, fake_stripe, db):
+    # The "Standard needs its fee price" rule is the seeded demo's bootstrap check, not a self-serve rule.
+    db.add(PricingPlan(tenant_id=TID, plan_key="standard", name="Standard", platform_fee_cents=0,
+                       tiers_json=tiers_to_json([Tier(None, 2_000)]), stripe_metered_price_id="price_standard_usage"))
+    db.commit()
+    r = api.post("/api/v1/setup/checkout-link", json={"name": "X", "country": "US", "external_ref": "x1",
+                                                      "plan_key": "standard"})
+    assert r.status_code == 200, r.text
+    kw = kwargs_of(fake_stripe, "create_checkout_session")
+    assert kw["price_ids"] == ["price_standard_usage"] and kw["metered_price_ids"] == ["price_standard_usage"]
+
+
+def test_aurva_standard_without_its_fee_price_still_asks_for_bootstrap(api, tenant, fake_stripe, db):
+    db.get(PricingPlan, ("aurva", "standard")).stripe_platform_price_id = None
+    db.commit()
+    api.login("finance@aurva.example")
+    r = api.post("/api/v1/setup/checkout-link", json={"name": "Zed", "country": "us", "external_ref": "zed"})
+    assert r.status_code == 409 and _message(r) == "Standard plan is not synced — run make stripe-bootstrap"
+    assert not any(m == "create_checkout_session" for m, _ in fake_stripe.calls)
+
+
 def test_aurva_checkout_link_defaults_to_standard(api, tenant, fake_stripe):
     api.login("finance@aurva.example")
     r = api.post("/api/v1/setup/checkout-link", json={"name": "Zed", "country": "us", "external_ref": "zed"})

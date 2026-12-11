@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app import policy
 from app.config import settings
 from app.audit import record_audit
+from app.customers import FEE_PRICE_MISSING, fee_price_missing
 from app.deps import Principal
 from app.margin import cost_basis
 from app.models import DealRequest, EndCustomer, MarginPolicy, PricingPlan
@@ -79,6 +80,8 @@ def _validate(db: Session, ec: EndCustomer, *, kind: str, percent_off: int | Non
             raise HTTPException(status_code=422, detail="Unknown plan_key")
         if plan_key == ec.plan_key:
             raise HTTPException(status_code=422, detail="Customer is already on this plan")
+        if fee_price_missing(row):  # only existing prices reach the schedule: never drop a fee silently
+            raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
         return row
     raise HTTPException(status_code=422, detail="kind must be 'discount' or 'reprice'")
 
@@ -146,7 +149,7 @@ def _apply_reprice(db: Session, gateway: StripeGateway, ec: EndCustomer, pol: Ma
         db.commit()  # keep the chosen effective date stable across retries
     deal.stripe_object_id = gateway.schedule_plan_change(
         subscription_id=ec.stripe_subscription_id,
-        new_price_ids=[new_plan.stripe_platform_price_id, new_plan.stripe_metered_price_id],
+        new_price_ids=[p for p in (new_plan.stripe_platform_price_id, new_plan.stripe_metered_price_id) if p],
         effective_at=effective, idempotency_key=deal.id)
 
 

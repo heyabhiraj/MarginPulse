@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
+from app.customers import FEE_PRICE_MISSING, fee_price_missing
 from app.deps import Principal
 from app.models import DealRequest, EndCustomer, PricingPlan
 from app.money import tiers_from_json
@@ -54,12 +55,16 @@ def create_deal_quote(db: Session, gateway: StripeGateway, *, principal: Princip
     ec = db.get(EndCustomer, deal.end_customer_id)
     plan_key = deal.params_json["plan_key"] if deal.kind == "reprice" else ec.plan_key
     plan = db.get(PricingPlan, (deal.tenant_id, plan_key))
-    if plan is None or not plan.stripe_platform_price_id or not plan.stripe_metered_price_id:
+    if plan is None or not plan.stripe_metered_price_id:
         raise HTTPException(status_code=409, detail="The plan has no Stripe prices yet.")
+    if fee_price_missing(plan):
+        raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
+    # A usage-only plan has no fee price: its quote carries just the metered price (and the coupon, if any).
+    fee_ids = [plan.stripe_platform_price_id] if plan.stripe_platform_price_id else []
     coupon = deal.stripe_object_id if deal.kind == "discount" else None
     try:
         quote_id = gateway.create_quote(
-            customer=ec.stripe_customer_id, price_ids=[plan.stripe_platform_price_id],
+            customer=ec.stripe_customer_id, price_ids=fee_ids,
             metered_price_ids=[plan.stripe_metered_price_id], coupon_id=coupon,
             description="Usage tiers: " + tier_line(plan, tenant_unit(db, deal.tenant_id)),
             idempotency_key=deal.id)

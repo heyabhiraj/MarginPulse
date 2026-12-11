@@ -95,3 +95,78 @@ def test_tier_line_is_plain_and_unit_aware(growth):
     from app.units import unit_spec
     assert tier_line(growth.plan, unit_spec("tokens")) == \
         "first 1,000,000 tokens $0.002/1K tokens, then $0.0015/1K tokens"
+
+
+def _no_fee(db, tid, plan_key="growth"):
+    plan = db.get(PricingPlan, (tid, plan_key))
+    plan.platform_fee_cents, plan.stripe_platform_price_id = 0, None  # a usage-only (metered-only) plan
+    db.commit()
+
+
+def _cheap_usage(db, ec):
+    """1,000,000 tokens costing $0.0005/1K: without a fee, the margin floor then allows the change."""
+    from datetime import datetime, timezone
+    from app.models import Call
+    db.add(Call(tenant_id=ec.tenant_id, end_customer_id=ec.id, call_id="u1",
+                started_at=datetime(2026, 12, 11, tzinfo=timezone.utc), duration_seconds=0,
+                billable_minutes=1_000_000, unit="tokens", raw_quantity=1_000_000, costs_json={"llm": 500_000},
+                cost_total_micros=500_000, payload_hash="0" * 64, prev_hash="0" * 64, row_hash="0" * 64))
+    db.commit()
+
+
+def test_metered_only_plan_quote_has_usage_price_and_coupon(api, growth, db, fake_stripe):
+    _no_fee(db, growth.tenant_id)
+    _cheap_usage(db, growth.customer)
+    deal = _deal(api, growth)
+    r = _quote(api, deal["id"])
+    assert r.status_code == 200, r.text
+    q = fake_stripe.quotes[r.json()["stripe_quote_id"]]
+    assert q["price_ids"] == [] and q["metered_price_ids"] == ["price_growth_usage"]
+    assert q["coupon_id"] == "coupon_1"
+
+
+def test_plan_without_metered_price_cannot_be_quoted(api, growth, db, fake_stripe):
+    deal = _deal(api, growth)
+    db.get(PricingPlan, (growth.tenant_id, "growth")).stripe_metered_price_id = None
+    db.commit()
+    r = _quote(api, deal["id"])
+    assert r.status_code == 409 and r.json()["error"]["message"] == "The plan has no Stripe prices yet."
+    assert not any(n == "create_quote" for n, _ in fake_stripe.calls)
+
+
+def test_fee_plan_missing_its_fee_price_cannot_be_quoted(api, growth, db, fake_stripe):
+    deal = _deal(api, growth)
+    db.get(PricingPlan, (growth.tenant_id, "growth")).stripe_platform_price_id = None  # fee 1000¢, no Stripe price
+    db.commit()
+    r = _quote(api, deal["id"])
+    assert r.status_code == 409
+    assert r.json()["error"]["message"] == "This plan's fee price is missing in Stripe. Save the plan again."
+    assert not any(n == "create_quote" for n, _ in fake_stripe.calls)
+
+
+def _lite(db, tid):
+    db.add(PricingPlan(tenant_id=tid, plan_key="lite", name="Lite", platform_fee_cents=0,
+                       tiers_json=tiers_to_json([Tier(None, 3_000)]), stripe_metered_price_id="price_lite_usage"))
+    db.commit()
+
+
+def test_reprice_to_a_no_fee_plan_schedules_and_quotes_only_its_usage_price(api, growth, db, fake_stripe):
+    _lite(db, growth.tenant_id)
+    _cheap_usage(db, growth.customer)
+    deal = _deal(api, growth, kind="reprice", plan_key="lite", percent_off=None, duration=None)
+    assert deal["status"] in ("applied", "overridden")
+    sched = kwargs_of(fake_stripe, "schedule_plan_change")
+    assert sched["new_price_ids"] == ["price_lite_usage"]
+    q = fake_stripe.quotes[_quote(api, deal["id"]).json()["stripe_quote_id"]]
+    assert q["price_ids"] == [] and q["metered_price_ids"] == ["price_lite_usage"] and q["coupon_id"] is None
+
+
+def test_reprice_to_a_fee_plan_missing_its_fee_price_is_refused(api, growth, db, fake_stripe):
+    _scale(db, growth.tenant_id)
+    db.get(PricingPlan, (growth.tenant_id, "scale")).stripe_platform_price_id = None  # fee 5000¢, no Stripe price
+    db.commit()
+    api.login("finance@acme.example")
+    r = api.post("/api/v1/deals", json={"end_customer_id": growth.customer.id, "kind": "reprice", "plan_key": "scale"})
+    assert r.status_code == 409
+    assert r.json()["error"]["message"] == "This plan's fee price is missing in Stripe. Save the plan again."
+    assert not any(n == "schedule_plan_change" for n, _ in fake_stripe.calls)

@@ -177,21 +177,24 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
     tid = principal.tenant_id
     if db.scalar(select(EndCustomer.id).where(EndCustomer.tenant_id == tid, EndCustomer.external_ref == body.external_ref)):
         raise HTTPException(status_code=409, detail="A customer with this external reference already exists")
+    tenant = db.get(Tenant, tid)
+    seeded = tenant is not None and tenant.source == "seeded"
     standard = db.get(PricingPlan, (tid, body.plan_key))
     if standard is not None and standard.collection_method == "send_invoice":
         raise HTTPException(status_code=409, detail="This plan bills by invoice. Use Add customer.")
+    # The bootstrap rule (Standard needs its fee price) is the seeded demo's; a self-serve "Standard" may have no fee.
+    bootstrap_standard = seeded and body.plan_key == "standard"
     if standard is None or not standard.stripe_metered_price_id or (
-            body.plan_key == "standard" and not standard.stripe_platform_price_id):
+            bootstrap_standard and not standard.stripe_platform_price_id):
         raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap"
-                            if body.plan_key == "standard" else "This plan is not synced to Stripe yet")
+                            if bootstrap_standard else "This plan is not synced to Stripe yet")
     if fee_price_missing(standard):
         raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
     fee_ids = [standard.stripe_platform_price_id] if standard.stripe_platform_price_id else []
     country = body.country.upper()
     origin = settings.dashboard_origin.rstrip("/")
     metadata = {"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country}
-    tenant = db.get(Tenant, tid)
-    if tenant is None or tenant.source != "seeded":  # seeded Aurva's metadata stays exactly as before
+    if not seeded:  # seeded Aurva's metadata stays exactly as before
         metadata["plan_key"] = body.plan_key
     try:
         url = gateway.create_checkout_session(
