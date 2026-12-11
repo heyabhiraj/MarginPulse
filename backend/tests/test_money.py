@@ -15,6 +15,26 @@ def test_whole_cent_plans_byte_identical(qty, cents):
     assert graduated_charge_cents(40_120, PREMIUM) == 661_920
 
 
+def _legacy_cents(qty, cent_tiers):
+    """The pre-micros charge: whole cents per minute, tier by tier."""
+    total, floor = 0, 0
+    for up_to, cents in cent_tiers:
+        units = max(0, min(qty, up_to if up_to is not None else qty) - floor)
+        total += units * cents
+        if up_to is None or qty <= up_to:
+            break
+        floor = up_to
+    return total
+
+
+def test_whole_cent_plans_match_the_legacy_charge_for_every_seventh_quantity():
+    std_cents = [(10_000, 12), (50_000, 10), (None, 9)]
+    prem_cents = [(10_000, 18), (50_000, 16), (None, 14)]
+    for qty in range(0, 200_001, 7):
+        assert graduated_charge_cents(qty, STANDARD) == _legacy_cents(qty, std_cents), qty
+        assert graduated_charge_cents(qty, PREMIUM) == _legacy_cents(qty, prem_cents), qty
+
+
 @pytest.mark.parametrize("qty,cents", [(1_234_567, 235), (1_000_001, 200), (1_030_000, 205), (2_500, 1), (3_300, 1)])
 def test_token_tiers_round_half_up_per_line(qty, cents):        # spike T0 Q1 table
     assert graduated_charge_cents(qty, TOKENS, per=1000) == cents

@@ -1,8 +1,10 @@
 """Units and micros tiers: tier prices move from cents per minute to micros per display unit.
 
 Rewrites every plan's `tiers_json` from `unit_amount_cents` to `unit_amount_micros` (x 10,000) and adds the plan
-columns for collection, product, version and archived prices. Downgrade converts back and refuses a tier price
-that is not a whole number of cents.
+columns for collection, product, version and archived prices. Upgrade refuses a tier price that is not a whole
+number of cents (before any change). Downgrade converts back and refuses a tier price that is not a whole number of
+cents, and any plan of a tenant whose unit is not minutes (a per-1,000-tokens price read back as cents per minute
+would bill 1,000x).
 """
 
 from alembic import op
@@ -23,10 +25,23 @@ plans = sa.table(
 )
 
 
+tenants = sa.table(
+    "tenants",
+    sa.column("id", sa.String),
+    sa.column("usage_unit", sa.String),
+)
+
+
+def _whole_cents(value) -> int:
+    if isinstance(value, bool) or not (isinstance(value, int) or (isinstance(value, float) and value.is_integer())):
+        raise ValueError(f"cannot upgrade: tier price {value!r} is not a whole number of cents")
+    return int(value)
+
+
 def _to_micros(tier: dict) -> dict:
     if "unit_amount_cents" not in tier:  # already micros
         return tier
-    return {"up_to": tier["up_to"], "unit_amount_micros": int(tier["unit_amount_cents"]) * MICROS_PER_CENT}
+    return {"up_to": tier["up_to"], "unit_amount_micros": _whole_cents(tier["unit_amount_cents"]) * MICROS_PER_CENT}
 
 
 def _to_cents(tier: dict) -> dict:
@@ -38,19 +53,34 @@ def _to_cents(tier: dict) -> dict:
     return {"up_to": tier["up_to"], "unit_amount_cents": micros // MICROS_PER_CENT}
 
 
-def _rewrite_tiers(convert) -> None:
+def _converted_tiers(convert) -> list[tuple[str, str, list]]:
+    """Every plan whose tiers change, converted in full before anything is written: a tier that cannot be converted
+    raises while the table is still untouched."""
+    rows = op.get_bind().execute(sa.select(plans.c.tenant_id, plans.c.plan_key, plans.c.tiers_json)).all()
+    return [(tenant_id, plan_key, new) for tenant_id, plan_key, tiers in rows
+            if (new := [convert(t) for t in tiers or []]) != tiers]
+
+
+def _write_tiers(changed: list[tuple[str, str, list]]) -> None:
     bind = op.get_bind()
-    rows = bind.execute(sa.select(plans.c.tenant_id, plans.c.plan_key, plans.c.tiers_json)).all()
-    # Convert every row before writing any, so a tier that cannot be converted leaves the table untouched.
-    changed = [(tenant_id, plan_key, new) for tenant_id, plan_key, tiers in rows
-               if (new := [convert(t) for t in tiers or []]) != tiers]
     for tenant_id, plan_key, new in changed:
         bind.execute(plans.update()
                      .where(plans.c.tenant_id == tenant_id, plans.c.plan_key == plan_key)
                      .values(tiers_json=new))
 
 
+def _refuse_non_minutes_plans() -> None:
+    units = op.get_bind().execute(
+        sa.select(tenants.c.id, tenants.c.usage_unit)
+        .where(tenants.c.id.in_(sa.select(plans.c.tenant_id)), tenants.c.usage_unit.is_not(None),
+               tenants.c.usage_unit != "minutes")).all()
+    if units:
+        found = ", ".join(f"{tid} ({unit})" for tid, unit in sorted(units))
+        raise ValueError(f"cannot downgrade: plans of tenants priced in other units than minutes: {found}")
+
+
 def upgrade() -> None:
+    changed = _converted_tiers(_to_micros)  # raises before any column is added
     with op.batch_alter_table("pricing_plans") as batch:
         batch.add_column(sa.Column("collection_method", sa.String(30), nullable=False,
                                    server_default="charge_automatically"))
@@ -58,11 +88,12 @@ def upgrade() -> None:
         batch.add_column(sa.Column("stripe_product_id", sa.String(100)))
         batch.add_column(sa.Column("version", sa.Integer(), nullable=False, server_default="1"))
         batch.add_column(sa.Column("previous_prices", sa.JSON()))
-    _rewrite_tiers(_to_micros)
+    _write_tiers(changed)
 
 
 def downgrade() -> None:
-    _rewrite_tiers(_to_cents)  # raises before any column is dropped
+    _refuse_non_minutes_plans()  # these raise before any column is dropped
+    _write_tiers(_converted_tiers(_to_cents))
     with op.batch_alter_table("pricing_plans") as batch:
         batch.drop_column("previous_prices")
         batch.drop_column("version")

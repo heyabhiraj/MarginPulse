@@ -28,6 +28,17 @@ Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foregrou
 Generate one with `.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and paste it after `MARGINPULSE_SECRET_KEY=`.
 Rotating it makes every stored Stripe key unreadable: each self-serve company must reconnect Stripe afterwards (seeded Aurva uses `STRIPE_SECRET_KEY` and is unaffected).
 
+### Self-serve
+
+Any SaaS company can also run MarginPulse on its own Stripe sandbox, next to the seeded Aurva demo:
+
+1. **Register** at `/register` with a company name, email and password. The company starts in shadow mode (floor 25 %, notice 14 days) as its first finance admin; add a second finance admin on the Setup page (Team) for two-person approvals.
+2. **Connect a Stripe test key** in onboarding (`/dashboard/onboarding`; `sk_test_…`, or a restricted `rk_test_…`). Live keys are refused. The key is stored encrypted under `MARGINPULSE_SECRET_KEY` and never shown, logged or audited again. A restricted key needs write access to Customers, Products, Prices, Subscriptions, Invoices, Invoice items, Checkout Sessions, Billing meters, meter events, meter event adjustments, billing alerts, Billing Portal, Quotes, Coupons, Subscription Schedules and Test clocks, plus read access to Events (Account read is optional: without it, type an account label). Seeded Aurva always uses `STRIPE_SECRET_KEY` and cannot connect its own key.
+3. **Pick a unit and build a plan** (onboarding, then `/dashboard/plans`): minutes (priced per minute), tokens (per 1,000 tokens), requests (per request) or a custom unit (per unit, with your own label). One unit and one Stripe meter per company; 1–3 plans, card or send-invoice (net-N).
+4. **Add customers** by Checkout link (card plans) or Add customer (send-invoice plans), then send usage with its costs to `POST /api/v1/usage` (see [`sdk/README.md`](sdk/README.md)).
+
+Self-serve companies receive their Stripe events by a pull in the worker (every `EVENT_PULL_SECONDS`, default 5) instead of webhooks. The self-serve rehearsal (`make rehearse-selfserve`, once it lands) needs `SELF_SERVE_STRIPE_KEY` in `.env`: a test key of a **second** Stripe sandbox, so it never touches the Aurva sandbox behind `STRIPE_SECRET_KEY`.
+
 ### Showcase checklist
 
 1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.

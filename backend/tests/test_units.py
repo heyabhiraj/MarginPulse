@@ -65,6 +65,51 @@ def test_migration_0008_downgrade_refuses_sub_cent_tiers(tmp_path, monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.parametrize("bad", [12.5, "12", True, None])
+def test_migration_0008_upgrade_refuses_non_integer_cents(tmp_path, monkeypatch, bad):
+    cfg, engine = _migration_db(tmp_path, monkeypatch)
+    command.upgrade(cfg, "0007_tenants")
+    tiers = [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": None, "unit_amount_cents": bad}]
+    _insert_plan(engine, tiers)
+    with pytest.raises(ValueError, match="whole number of cents"):
+        command.upgrade(cfg, "0008_units_micros")
+    with engine.connect() as conn:  # nothing was rewritten or added: a fixed plan can simply be migrated again
+        assert json.loads(conn.execute(text("SELECT tiers_json FROM pricing_plans")).scalar_one()) == tiers
+    assert not NEW_COLUMNS & {c["name"] for c in inspect(engine).get_columns("pricing_plans")}
+    engine.dispose()
+
+
+def test_migration_0008_upgrade_accepts_integral_float_cents(tmp_path, monkeypatch):
+    cfg, engine = _migration_db(tmp_path, monkeypatch)
+    command.upgrade(cfg, "0007_tenants")
+    _insert_plan(engine, [{"up_to": None, "unit_amount_cents": 9.0}])
+    command.upgrade(cfg, "0008_units_micros")
+    with engine.connect() as conn:
+        assert json.loads(conn.execute(text("SELECT tiers_json FROM pricing_plans")).scalar_one()) == [
+            {"up_to": None, "unit_amount_micros": 90_000}]
+    engine.dispose()
+
+
+def test_migration_0008_downgrade_refuses_a_non_minutes_tenants_plans(tmp_path, monkeypatch):
+    # Tokens are priced per 1,000: written back as cents per minute they would bill 1,000x. Refuse instead.
+    cfg, engine = _migration_db(tmp_path, monkeypatch)
+    command.upgrade(cfg, "0008_units_micros")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO tenants (id, name, source, usage_unit, created_at) VALUES "
+                          "('aurva', 'Aurva Voice', 'seeded', 'tokens', '2026-12-10')"))
+    _insert_plan(engine, [{"up_to": None, "unit_amount_micros": 20_000}])  # a whole number of cents
+    with pytest.raises(ValueError, match="tokens"):
+        command.downgrade(cfg, "0007_tenants")
+    assert NEW_COLUMNS <= {c["name"] for c in inspect(engine).get_columns("pricing_plans")}
+    with engine.begin() as conn:  # a minutes tenant downgrades as before
+        conn.execute(text("UPDATE tenants SET usage_unit = 'minutes'"))
+    command.downgrade(cfg, "0007_tenants")
+    with engine.connect() as conn:
+        assert json.loads(conn.execute(text("SELECT tiers_json FROM pricing_plans")).scalar_one()) == [
+            {"up_to": None, "unit_amount_cents": 2}]
+    engine.dispose()
+
+
 def test_pricing_plan_new_columns_default(tenant, db):
     std = db.get(PricingPlan, ("aurva", "standard"))
     assert (std.collection_method, std.days_until_due, std.stripe_product_id, std.version, std.previous_prices) == (

@@ -527,3 +527,35 @@ def test_is_transient_stripe_error():
                 stripe.AuthenticationError("bad key"), stripe.PermissionError("restricted"),
                 RuntimeError("boom"), KeyError("in_1")):
         assert not stripe_gateway.is_transient_stripe_error(exc), type(exc).__name__
+
+
+# --- check_access (Task 4 follow-up) -------------------------------------------------------------------------
+
+def test_check_access_is_one_cheap_meter_read(client, gw):
+    client.v1.billing.meters.list.return_value = {"data": []}
+    assert gw.check_access() is None
+    client.v1.billing.meters.list.assert_called_once_with({"limit": 1})
+
+
+def test_check_access_maps_a_rejected_key(client, gw):
+    client.v1.billing.meters.list.side_effect = stripe.AuthenticationError(
+        "Invalid API Key provided: sk_test_****1234")
+    with pytest.raises(stripe_gateway.InvalidStripeKey) as err:
+        gw.check_access()
+    assert err.value.__cause__ is None and "sk_test" not in str(err.value)
+
+
+def test_check_access_maps_a_key_without_permission(client, gw):
+    client.v1.billing.meters.list.side_effect = stripe.PermissionError(
+        "The provided key 'rk_test_****1234' does not have the required permissions for this endpoint")
+    with pytest.raises(stripe_gateway.AccountUnavailable) as err:
+        gw.check_access()
+    assert err.value.__cause__ is None and "rk_test" not in str(err.value)
+
+
+def test_is_key_rejected():
+    assert stripe_gateway.is_key_rejected(stripe.AuthenticationError("x"))
+    assert stripe_gateway.is_key_rejected(stripe.PermissionError("x"))
+    assert stripe_gateway.is_key_rejected(stripe_gateway.InvalidStripeKey())
+    assert not stripe_gateway.is_key_rejected(stripe.APIConnectionError("x"))
+    assert not stripe_gateway.is_key_rejected(RuntimeError("x"))
