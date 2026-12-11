@@ -3,9 +3,11 @@
 The key is validated, encrypted and stored; it never appears in a return value, log line, error or audit detail.
 """
 
+import logging
 import re
 from datetime import datetime
 
+import stripe
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
@@ -21,7 +23,9 @@ MALFORMED = "Paste a Stripe secret key (sk_test_…) or restricted key (rk_test_
 REJECTED = "Stripe rejected this key."
 FALLBACK_NAME = "Stripe account"
 SEEDED_REFUSED = "The demo company uses the platform Stripe account."
+UNANSWERED = "Stripe didn't answer. Try again."
 
+log = logging.getLogger(__name__)
 _KEY = re.compile(r"(sk|rk)_test_[A-Za-z0-9]{10,}")
 
 
@@ -30,6 +34,13 @@ def _tenant(db: Session, tenant_id: str) -> Tenant:
     if tenant is None:
         raise HTTPException(status_code=404, detail="Company not found")
     return tenant
+
+
+def _unanswered(tenant_id: str, exc: Exception) -> None:
+    """Stripe couldn't answer (connection, rate limit, API error): 502 with fixed copy. Logged by type only, since
+    Stripe's message can echo the masked key."""
+    log.warning("Stripe didn't answer the key check of tenant %s (%s)", tenant_id, type(exc).__name__)
+    raise HTTPException(status_code=502, detail=UNANSWERED) from None
 
 
 def connect_stripe(db: Session, *, principal: Principal, api_key: str, account_label: str | None,
@@ -55,9 +66,13 @@ def connect_stripe(db: Session, *, principal: Principal, api_key: str, account_l
             raise HTTPException(status_code=400, detail=REJECTED) from None
         except AccountUnavailable:
             raise HTTPException(status_code=400, detail=REJECTED) from None
+        except stripe.StripeError as exc:
+            _unanswered(tenant.id, exc)
         account_id, account_name, livemode = None, label or FALLBACK_NAME, False
     except InvalidStripeKey:
         raise HTTPException(status_code=400, detail=REJECTED) from None
+    except stripe.StripeError as exc:  # network, rate limit, Stripe 5xx: not the key's fault
+        _unanswered(tenant.id, exc)
     if livemode:
         raise HTTPException(status_code=400, detail=LIVE_REJECTED)
 

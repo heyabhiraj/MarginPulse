@@ -1,6 +1,7 @@
 import logging
 
 import pytest
+import stripe
 from sqlalchemy import select
 
 from app import stripe_gateway
@@ -113,3 +114,56 @@ def test_setup_status_stripe_check_for_selfserve(api, selfserve):
     assert api.login("finance@acme.example").status_code == 200
     check = api.get("/api/v1/setup/status").json()["checks"][0]
     assert check["key"] == "stripe" and check["ok"] is False and check["detail"] == "Connect your Stripe test key"
+
+
+UNREACHABLE = "Stripe didn't answer. Try again."
+
+
+@pytest.mark.parametrize("error", [
+    lambda: stripe.APIConnectionError("Network error talking to Stripe with sk_test_51Habcdefghijkl"),
+    lambda: stripe.RateLimitError("Too many requests for sk_test_51Habcdefghijkl"),
+    lambda: stripe.APIError("Something went wrong on Stripe's end (sk_test_51Habcdefghijkl)"),
+])
+def test_stripe_not_answering_is_502_without_key_text(api, selfserve, fake, db, caplog, error):
+    fake.account_error = error()
+    with caplog.at_level(logging.DEBUG):
+        r = put_key(api, GOOD)
+    assert r.status_code == 502 and r.json()["error"]["message"] == UNREACHABLE
+    assert "sk_test" not in r.text and GOOD not in caplog.text
+    assert db.get(Tenant, selfserve.tenant_id).stripe_key_enc is None
+
+
+def test_restricted_key_check_not_answering_is_502(api, selfserve, fake, db):
+    fake.account_error = AccountUnavailable()
+    fake.access_error = stripe.APIConnectionError("Network error")
+    r = put_key(api, "rk_test_51Habcdefghijkl")
+    assert r.status_code == 502 and r.json()["error"]["message"] == UNREACHABLE
+    assert db.get(Tenant, selfserve.tenant_id).stripe_key_enc is None
+
+
+RECONNECT_COPY = "Reconnect your Stripe key in onboarding."
+
+
+@pytest.fixture()
+def no_status_cache(monkeypatch):
+    from app.routers import setup as setup_router
+    monkeypatch.setattr(setup_router, "_stripe_checks", {})
+
+
+def test_setup_status_for_selfserve_with_a_rejected_key_says_reconnect(api, selfserve, fake, db, no_status_cache):
+    from tests.conftest import connect_key
+    connect_key(db, selfserve.tenant_id, GOOD)
+    fake.account_error = InvalidStripeKey()
+    assert api.login("finance@acme.example").status_code == 200
+    check = api.get("/api/v1/setup/status").json()["checks"][0]
+    assert check == {"key": "stripe", "ok": False, "detail": RECONNECT_COPY}
+
+
+def test_setup_status_for_selfserve_with_an_unreadable_key_says_reconnect(api, selfserve, db, no_status_cache):
+    from app.gateways import get_optional_gateway
+    db.get(Tenant, selfserve.tenant_id).stripe_key_enc = "not-a-fernet-token"
+    db.commit()
+    app.dependency_overrides.pop(get_optional_gateway)  # the real resolution: the key can't be decrypted
+    assert api.login("finance@acme.example").status_code == 200
+    check = api.get("/api/v1/setup/status").json()["checks"][0]
+    assert check == {"key": "stripe", "ok": False, "detail": RECONNECT_COPY}

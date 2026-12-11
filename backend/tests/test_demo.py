@@ -327,3 +327,11 @@ def test_demo_stripe_sync_rows_say_why_cancel_is_unavailable(db, tenant, fake_st
     row = _bluefin_row(db, fake_stripe)
     assert row["cancel_allowed"] is False
     assert row["reason"] == "The period has closed. Use an invoice correction instead."
+
+
+def test_inject_duplicate_uses_the_tenants_meter_event_name(db, tenant, growth, fake_stripe):
+    """A self-serve tenant's meter is mp_usage_<tenant id>; Aurva keeps voice_minutes."""
+    demo.inject_duplicate(db, fake_stripe, tenant_id=growth.tenant_id, end_customer_id=growth.customer.id, now=90_000)
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id, now=90_000)
+    sent = {k["stripe_customer_id"]: k["event_name"] for n, k in fake_stripe.calls if n == "send_meter_event"}
+    assert sent == {"cus_acme1": "mp_usage_acme_legal_x7k2", "cus_bluefin": "voice_minutes"}

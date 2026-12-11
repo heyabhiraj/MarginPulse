@@ -18,11 +18,11 @@ from sqlalchemy.orm import Session
 
 from app.audit import record_audit
 from app.calls import ingest_calls
-from app.config import settings
-from app.models import AuditEvent, Call, EndCustomer, MarginPolicy, MeterBatch
+from app.models import AuditEvent, Call, EndCustomer, MarginPolicy, MeterBatch, Tenant
 from app.money import billable_minutes
 from app.reconcile import _cancelled as reconcile_cancelled, offer
 from app.stripe_gateway import StripeGateway
+from app.units import meter_event_name
 
 CHUNK = 500
 WINDOW_SECONDS = 600
@@ -214,8 +214,9 @@ def inject_duplicate(db: Session, gateway: StripeGateway, *, tenant_id: str, end
     # A test-clock customer's meter events must carry clock time (Stripe rejects anything past the clock + 300 s).
     timestamp = (gateway.customer_now(ec.stripe_customer_id) if ec.stripe_clock_id
                  else int(time.time()) if now is None else now)
-    gateway.send_meter_event(event_name=settings.voice_meter_event_name, stripe_customer_id=ec.stripe_customer_id,
-                             value=minutes, identifier=identifier, timestamp=timestamp)
+    gateway.send_meter_event(event_name=meter_event_name(db.get(Tenant, tenant_id)),
+                             stripe_customer_id=ec.stripe_customer_id, value=minutes, identifier=identifier,
+                             timestamp=timestamp)
     record_audit(db, tenant_id=tenant_id, actor=actor, actor_kind="user", action="demo.injected_duplicate",
                  subject_type="end_customer", subject_id=ec.id, details={"minutes": minutes, "identifier": identifier,
                                                            "timestamp": timestamp})

@@ -50,29 +50,35 @@ def _policy(db: Session, tenant_id: str) -> MarginPolicy:
     return policy
 
 
-def _stripe_check(gateway: StripeGateway | None) -> dict:
+PLATFORM_KEY_MISSING = "Add STRIPE_SECRET_KEY to .env"
+PLATFORM_KEY_REJECTED = "Stripe rejected the key — check STRIPE_SECRET_KEY"
+RECONNECT_KEY = "Reconnect your Stripe key in onboarding."  # self-serve: the key is the company's own, not .env's
+
+
+def _stripe_check(gateway: StripeGateway | None, *, missing: str = PLATFORM_KEY_MISSING,
+                  rejected: str = PLATFORM_KEY_REJECTED) -> dict:
     """Never raises and never echoes the key or raw exception text."""
     if gateway is None:
-        return {"key": "stripe", "ok": False, "detail": "Add STRIPE_SECRET_KEY to .env"}
+        return {"key": "stripe", "ok": False, "detail": missing}
     try:
         summary = gateway.account_summary()
         label = "Live mode" if summary.get("livemode") else "Test mode"
         return {"key": "stripe", "ok": True, "detail": f"{label} · {summary['id']}"}
-    except Exception:  # noqa: BLE001 - detail is deliberately generic
-        log.warning("Stripe account check failed", exc_info=True)
-        return {"key": "stripe", "ok": False, "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
+    except Exception as exc:  # noqa: BLE001 - detail is deliberately generic
+        log.warning("Stripe account check failed (%s)", type(exc).__name__)
+        return {"key": "stripe", "ok": False, "detail": rejected}
 
 
-def _cached_stripe_check(tenant_id: str, gateway: StripeGateway | None) -> dict:
+def _cached_stripe_check(tenant_id: str, gateway: StripeGateway | None, **copy: str) -> dict:
     """`_stripe_check`, at most once a minute per tenant: the setup page polls every few seconds. Keyed on the
     gateway object too (one per Stripe key), so a newly connected key is checked at once."""
     if gateway is None:
-        return _stripe_check(None)
+        return _stripe_check(None, **copy)
     now = _monotonic()
     cached = _stripe_checks.get(tenant_id)
     if cached is not None and cached[1] is gateway and now < cached[0]:
         return dict(cached[2])
-    check = _stripe_check(gateway)
+    check = _stripe_check(gateway, **copy)
     _stripe_checks[tenant_id] = (now + STRIPE_CHECK_TTL_SECONDS, gateway, check)
     return dict(check)
 
@@ -125,7 +131,8 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
 
     tenant = db.get(Tenant, tid)
     if tenant is not None and tenant.source != "seeded":
-        stripe_check = (_cached_stripe_check(tid, gateway) if tenant.stripe_key_enc
+        stripe_check = (_cached_stripe_check(tid, gateway, missing=RECONNECT_KEY, rejected=RECONNECT_KEY)
+                        if tenant.stripe_key_enc
                         else {"key": "stripe", "ok": False, "detail": "Connect your Stripe test key"})
         meter_check, plans_check = _plan_builder_checks(tenant, policy, plans)
     else:
