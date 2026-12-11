@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
-const apiProxyUrl = process.env.API_PROXY_URL ?? "http://localhost:8000";
+// Tolerate a bare host (e.g. "api.onrender.com") and a trailing slash in API_PROXY_URL.
+const rawProxyUrl = (process.env.API_PROXY_URL ?? "http://localhost:8000").trim().replace(/\/+$/, "");
+const apiProxyUrl = /^https?:\/\//.test(rawProxyUrl) ? rawProxyUrl : `https://${rawProxyUrl}`;
 
 const nextConfig: NextConfig = {
   async rewrites() {
