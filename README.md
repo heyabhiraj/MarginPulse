@@ -60,6 +60,27 @@ Self-serve companies receive their Stripe events by a pull in the worker (every 
 - Send one record per finished call to `POST /api/v1/calls`; copy-paste Python and Node SDK snippets (zero dependencies) and cURL are in [`sdk/README.md`](sdk/README.md). Run in shadow mode first (decisions are recorded as `would_block`, nothing is blocked), then switch to enforce.
 - AI agents use the MCP server (`mcp-server/server.py`): `get_margin`, `propose_discount`, `propose_reprice`. Agents can propose but never approve; approval needs a second finance admin (R3).
 
+## Deploy for free (hackathon / demo)
+
+Render free web services + Neon free Postgres. The worker runs inside the API process (`EMBEDDED_WORKER=true`), so no paid background worker is needed. `render.yaml` defines the two services (`marginpulse-api`, `marginpulse-web`).
+
+1. **Neon:** create a free project and copy its connection string (`postgresql://...`; the app adds the psycopg driver itself).
+2. **Render:** New → Blueprint on this repo. Fill in `DATABASE_URL` (Neon), `STRIPE_SECRET_KEY` (sandbox `sk_test_...`), `DEMO_PASSWORD`, `DEMO_SALES_PASSWORD`. After the first deploy, set `DASHBOARD_ORIGIN` on the API to the web URL and `API_PROXY_URL` on the web service to the API URL (both `https://...`, no trailing slash; the web service reads it at build time, so redeploy it).
+3. **Seed the demo world** from your machine (Render's free tier has no shell), against the same Neon database and passwords:
+   ```sh
+   cd backend
+   DATABASE_URL=<neon url> STRIPE_SECRET_KEY=<sk_test> DEMO_PASSWORD=<same> DEMO_SALES_PASSWORD=<same> \
+     python -m scripts.stripe_bootstrap --seed-demo --mode enforce
+   ```
+4. **Stripe webhook:** Workbench → Webhooks → Add destination → `https://<api-host>/api/v1/billing/webhook` with the events `invoice.created, invoice.paid, invoice.payment_succeeded, invoice.payment_failed, checkout.session.completed, customer.subscription.created, customer.subscription.updated, customer.subscription.deleted`. Put its `whsec_...` signing secret in `STRIPE_WEBHOOK_SECRET` on the API service.
+5. **Keep it awake:** free services sleep after 15 minutes idle. Set the repository variables `API_URL` and `WEB_URL`; `.github/workflows/keep-alive.yml` pings both every 10 minutes (GitHub may delay runs, so open the site before presenting).
+
+The hosted demo uses `APP_ENV=development` and `DEMO_CONSOLE=true` so the demo console (simulate a month, advance the clock) works; it is a sandbox demo, not a production setup. The sign-in screen has Finance admin and Sales (deal desk) buttons; set `NEXT_PUBLIC_DEMO_PASSWORD` on the web service to have them fill the password too (sandbox only: it is public in the page's JavaScript).
+
+### Running locally on Windows
+
+`make` and `stripe listen` expect a POSIX shell. Without them: create a Python 3.12 venv (`uv venv --python 3.12 .venv`), install `backend/requirements.txt`, install the Stripe CLI (`winget install Stripe.StripeCli`), then in `backend/` run `alembic upgrade head` and `python -m scripts.stripe_bootstrap --seed-demo --mode enforce`, start `stripe listen --events <the events above> --forward-to localhost:8000/api/v1/billing/webhook`, and start the API (`APP_ENV=development DEMO_CONSOLE=true STRIPE_WEBHOOK_SECRET=<secret from stripe listen --print-secret> uvicorn app.main:app --port 8000`), the worker (`python -m app.worker`) and the frontend (`npm run dev`). Load `.env` into the environment first.
+
 ---
 
 ## Original MarginPulse MVP (CSV analytics)
