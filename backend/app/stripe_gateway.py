@@ -11,7 +11,6 @@ from functools import lru_cache
 from typing import Protocol
 
 import stripe
-from fastapi import HTTPException
 
 from app.config import settings
 
@@ -355,22 +354,22 @@ class LiveStripeGateway:
         })["url"]
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=64)
 def _live_gateway(api_key: str, api_version: str | None) -> LiveStripeGateway:
-    """One client per key/version so HTTP connections are reused across requests."""
+    """One client per key/version so HTTP connections are reused across requests (one per connected company)."""
     return LiveStripeGateway(api_key, api_version)
 
 
-def get_optional_gateway() -> StripeGateway | None:
-    """FastAPI dependency: the live gateway, or None when no Stripe key is configured."""
+def build_gateway(api_key: str) -> StripeGateway:
+    """The live gateway for one Stripe key at the pinned API version. Tests replace this seam."""
+    return _live_gateway(api_key, settings.stripe_api_version)
+
+
+def platform_gateway() -> StripeGateway | None:
+    """The gateway on the platform key (`STRIPE_SECRET_KEY`), or None when it isn't configured.
+
+    Per-tenant resolution lives in `app.gateways`; this is only for seeded tenants, the webhook and the worker.
+    """
     if not settings.stripe_secret_key:
         return None
-    return _live_gateway(settings.stripe_secret_key, settings.stripe_api_version)
-
-
-def get_gateway() -> StripeGateway:
-    """FastAPI dependency: the live gateway, or 503 when no Stripe key is configured."""
-    gateway = get_optional_gateway()
-    if gateway is None:
-        raise HTTPException(status_code=503, detail="Stripe is not configured")
-    return gateway
+    return build_gateway(settings.stripe_secret_key)

@@ -8,7 +8,9 @@ from fastapi import HTTPException
 
 from app import stripe_gateway
 from app.config import settings
-from app.stripe_gateway import DuplicateMeterEvent, InvoiceLine, LiveStripeGateway, get_gateway
+from app.deps import Principal
+from app.gateways import get_gateway
+from app.stripe_gateway import DuplicateMeterEvent, InvoiceLine, LiveStripeGateway
 
 
 @pytest.fixture()
@@ -234,20 +236,35 @@ def test_customer_now_uses_the_test_clock(client, gw, monkeypatch):
     assert gw.customer_now("cus_2") == 1234
 
 
-def test_get_gateway_requires_a_key(monkeypatch):
+SEEDED = Principal("aurva", "user", "finance@aurva.example", "finance_admin")
+
+
+def test_get_gateway_requires_a_key(db, monkeypatch):
     monkeypatch.setattr(settings, "stripe_secret_key", None)
     with pytest.raises(HTTPException) as err:
-        get_gateway()
+        get_gateway(principal=SEEDED, db=db)
     assert err.value.status_code == 503 and err.value.detail == "Stripe is not configured"
 
 
-def test_get_gateway_returns_a_live_gateway(client, monkeypatch):
+def test_get_gateway_returns_a_live_gateway(client, db, monkeypatch):
     stripe_gateway._live_gateway.cache_clear()
     monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_456")
     monkeypatch.setattr(settings, "stripe_api_version", "2025-11-17.clover")
     try:
-        assert isinstance(get_gateway(), LiveStripeGateway)
+        assert isinstance(get_gateway(principal=SEEDED, db=db), LiveStripeGateway)
         client.ctor.assert_called_once_with("sk_test_456", stripe_version="2025-11-17.clover")
+    finally:
+        stripe_gateway._live_gateway.cache_clear()
+
+
+def test_build_gateway_gives_each_key_its_own_client(client, monkeypatch):
+    stripe_gateway._live_gateway.cache_clear()
+    monkeypatch.setattr(settings, "stripe_api_version", "2025-11-17.clover")
+    try:
+        a, b = stripe_gateway.build_gateway("sk_test_A"), stripe_gateway.build_gateway("sk_test_B")
+        assert a is not b and stripe_gateway.build_gateway("sk_test_A") is a
+        assert [c.args for c in client.ctor.call_args_list] == [("sk_test_A",), ("sk_test_B",)]
+        assert {c.kwargs["stripe_version"] for c in client.ctor.call_args_list} == {"2025-11-17.clover"}
     finally:
         stripe_gateway._live_gateway.cache_clear()
 

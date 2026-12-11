@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.config import settings
+from app.gateways import get_optional_gateway
 from app.main import app
-from app.stripe_gateway import get_optional_gateway
 from app.models import AuditEvent, BillingEvent, EndCustomer, MarginPolicy, MeterBatch
 
 

@@ -159,3 +159,11 @@ class FakeStripeGateway:
         self._record("create_checkout_session", price_ids=price_ids, metered_price_ids=metered_price_ids,
                      success_url=success_url, cancel_url=cancel_url, metadata=metadata)
         return f"https://checkout.stripe.com/c/pay/{self._next('cs')}"
+
+
+def kwargs_of(fake: FakeStripeGateway, method: str) -> dict:
+    """The keyword arguments of the last recorded call to `method` (KeyError when it was never called)."""
+    for name, kwargs in reversed(fake.calls):
+        if name == method:
+            return kwargs
+    raise KeyError(method)

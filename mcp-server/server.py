@@ -18,9 +18,9 @@ from app.database import SessionLocal
 from app.main import initialize_database
 from app import deals, money
 from app.deps import Principal
+from app.gateways import require_gateway
 from app.margin import cost_basis, customer_snapshot
 from app.models import APIKey, EndCustomer, MarginPolicy, PricingPlan, UsageEvent
-from app.stripe_gateway import get_gateway
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("MarginPulse")
@@ -101,8 +101,10 @@ def simulate_pricing(rows: list[dict], price_increase_pct: float, idempotency_ke
     return _record(customer_id, "pricing_simulation", 1, result, idempotency_key, {"rows": rows, "price_increase_pct": price_increase_pct})
 
 
-def _gateway():
-    return get_gateway()
+def _gateway(tenant_id: str):
+    """The tenant's own Stripe gateway; HTTPException with the 409/503 message when it has none."""
+    with SessionLocal() as db:
+        return require_gateway(db, tenant_id)
 
 
 def _now() -> datetime:
@@ -139,7 +141,7 @@ def _propose(api_key: str | None, customer_ref: str, **request) -> dict:
     tenant_id = _tenant(api_key)
     principal = Principal(tenant_id, "agent", "agent:mcp", "integration")
     try:
-        gateway = _gateway()
+        gateway = _gateway(tenant_id)
     except HTTPException as exc:
         return _error(str(exc.detail))
     with SessionLocal() as db:

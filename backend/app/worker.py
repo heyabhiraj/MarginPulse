@@ -21,7 +21,6 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -30,7 +29,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.metering import run_metering_tick
 from app.models import InvoiceVerification
-from app.stripe_gateway import StripeGateway, get_gateway
+from app.stripe_gateway import StripeGateway, platform_gateway
 
 log = logging.getLogger("app.worker")
 
@@ -93,11 +92,10 @@ def tick(db_factory: Callable[[], Session], gateway: StripeGateway | None, *, no
 
 
 def _gateway() -> StripeGateway | None:
-    try:
-        return get_gateway()
-    except HTTPException:
+    gateway = platform_gateway()
+    if gateway is None:
         log.warning("STRIPE_SECRET_KEY is not set: meter delivery and invoice verification are paused")
-        return None
+    return gateway
 
 
 def main() -> None:

@@ -28,6 +28,7 @@ from app.billing import PRICES, configured_api_key, hash_api_key, record_usage, 
 from app.config import settings
 from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
+from app.gateways import get_platform_gateway
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
 from app.routers import calls as calls_router
 from app.routers import audit as audit_router
@@ -36,7 +37,7 @@ from app.routers import demo as demo_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
 from app.routers import setup as setup_router
-from app.stripe_gateway import get_gateway
+from app.stripe_gateway import StripeGateway
 from app.tenants import ensure_tenant
 from app.webhooks import apply_legacy_billing, handle_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
@@ -516,17 +517,9 @@ def create_checkout_session(customer_id: str = Depends(authenticate)):
     return {"checkout_url": session.url}
 
 
-def _optional_gateway(request: Request):
-    """The Stripe gateway, or None when Stripe is not configured (honours test dependency overrides)."""
-    factory = request.app.dependency_overrides.get(get_gateway, get_gateway)
-    try:
-        return factory()
-    except HTTPException:
-        return None
-
-
 @app.post("/api/v1/billing/webhook")
-async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db)):
+async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db),
+                         gateway: StripeGateway | None = Depends(get_platform_gateway)):
     if not settings.stripe_webhook_secret or not stripe_signature:
         raise HTTPException(status_code=400, detail="Stripe webhook signature configuration is required")
     try:
@@ -548,7 +541,6 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
     )
     snapshot = {field: data[field] for field in snapshot_fields if field in data}
-    gateway = _optional_gateway(request)
     if gateway is not None:
         try:
             handle_event(db, gateway, event, now=int(time.time()))

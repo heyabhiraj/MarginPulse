@@ -24,13 +24,14 @@ from sqlalchemy.pool import StaticPool
 from app.billing import hash_api_key
 from app.clock import get_now
 from app.config import settings
+from app.crypto import encrypt_secret
 from app.database import Base, get_db
 from app.deps import Principal
+from app.gateways import get_gateway, get_optional_gateway, get_platform_gateway
 from app.main import app
 from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan, Tenant
 from app.money import Tier, tiers_to_json
 from app.security import hash_password
-from app.stripe_gateway import get_gateway, get_optional_gateway
 from tests.fakes import FakeStripeGateway
 from tests.factories import ts
 
@@ -104,6 +105,34 @@ def tenant(db):
     return SimpleNamespace(tenant_id=tid, customers=customers, plans=plans, api_key=TEST_API_KEY)
 
 
+SELFSERVE_API_KEY = "acme-test-key"
+
+
+@pytest.fixture()
+def selfserve(db):
+    """A self-serve company that registered but has not connected Stripe yet (no stored key)."""
+    tid = "acme-legal-x7k2"
+    db.add(Tenant(id=tid, name="Acme Legal", source="self_serve", usage_unit="tokens"))
+    db.add(MarginPolicy(tenant_id=tid, enforcement_mode="shadow", floor_bps=2500, at_risk_band_bps=500, notice_days=14))
+    customer = EndCustomer(
+        tenant_id=tid, external_ref="acme_c1", name="Acme Client One", country="US", plan_key="growth",
+        stripe_customer_id="cus_acme1", stripe_subscription_id="sub_acme1",
+        period_start=ts("2026-12-10"), period_end=ts("2027-01-10"))
+    db.add(customer)
+    for email in ("finance@acme.example", "ops@acme.example"):
+        db.add(DashboardUser(customer_id=tid, email=email, role="finance_admin",
+                             password_hash=hash_password(TEST_PASSWORD)))
+    db.add(APIKey(customer_id=tid, key_hash=hash_api_key(SELFSERVE_API_KEY), name="Test key"))
+    db.commit()
+    return SimpleNamespace(tenant_id=tid, api_key=SELFSERVE_API_KEY, customer=customer)
+
+
+def connect_key(db, tenant_id: str, key: str) -> None:
+    """Store a Stripe key for the tenant the way the connect flow does (Fernet-encrypted)."""
+    db.get(Tenant, tenant_id).stripe_key_enc = encrypt_secret(key)
+    db.commit()
+
+
 @pytest.fixture()
 def api(db_engine, fake_stripe, monkeypatch):
     monkeypatch.setattr(settings, "rate_limit_per_minute", 100_000)
@@ -117,6 +146,7 @@ def api(db_engine, fake_stripe, monkeypatch):
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_gateway] = lambda: fake_stripe
     app.dependency_overrides[get_optional_gateway] = lambda: fake_stripe
+    app.dependency_overrides[get_platform_gateway] = lambda: fake_stripe
     app.dependency_overrides[get_now] = lambda: datetime(2026, 12, 20, tzinfo=timezone.utc)
     with TestClient(app, client=(f"test-{uuid4()}", 1234)) as test_client:
         test_client.login = lambda email, password=TEST_PASSWORD: test_client.post(

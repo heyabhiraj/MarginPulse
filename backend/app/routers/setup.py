@@ -12,8 +12,9 @@ from app.clock import get_now
 from app.config import settings
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
+from app.gateways import get_gateway, get_optional_gateway
 from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan
-from app.stripe_gateway import StripeGateway, get_gateway, get_optional_gateway
+from app.stripe_gateway import StripeGateway
 
 log = logging.getLogger(__name__)
 router = APIRouter()

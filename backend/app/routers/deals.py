@@ -11,8 +11,9 @@ from app import deals
 from app.clock import get_now
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
+from app.gateways import get_gateway
 from app.models import DealRequest, EndCustomer
-from app.stripe_gateway import StripeGateway, get_gateway
+from app.stripe_gateway import StripeGateway
 
 router = APIRouter()
 
