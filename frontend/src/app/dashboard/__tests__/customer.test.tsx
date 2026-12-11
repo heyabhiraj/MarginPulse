@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const params = { id: "ec_bluefin" };
@@ -227,5 +227,48 @@ describe("Customer detail (S2)", () => {
     expect(await screen.findByRole("heading", { name: "Customer not found" })).toBeTruthy();
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Back to Margin Pulse" }).getAttribute("href")).toBe("/dashboard");
+  });
+});
+
+describe("Customer detail: Portal link (Task 18)", () => {
+  const PORTAL = "https://billing.stripe.com/p/session/test_abc";
+
+  function portalFetch(reply: { status?: number; body: unknown }) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).replace(/\?.*$/, "");
+      const method = (init?.method ?? "GET").toUpperCase();
+      const r =
+        method === "POST" && path === "/api/v1/customers/ec_bluefin/portal"
+          ? reply
+          : path === `${LIST}/ec_bluefin`
+            ? { body: marginDetail(bluefin) }
+            : { status: 404, body: { detail: "Not Found" } };
+      const status = r.status ?? 200;
+      return { ok: status < 400, status, headers: new Headers(), json: async () => r.body };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("requests a portal session on click, not on render, and opens it in a new tab", async () => {
+    const api = portalFetch({ body: { url: PORTAL } });
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    renderPage();
+    const btn = await screen.findByRole("button", { name: "Portal link ↗" });
+    expect(api.mock.calls.some(([u, i]) => String(u).includes("/portal") && (i as RequestInit | undefined)?.method === "POST")).toBe(false);
+    fireEvent.click(btn);
+    await waitFor(() => expect(open).toHaveBeenCalledWith(PORTAL, "_blank", "noopener"));
+    expect(api.mock.calls.filter(([u]) => String(u) === "/api/v1/customers/ec_bluefin/portal")).toHaveLength(1);
+  });
+
+  it("says so when the portal can't be opened", async () => {
+    portalFetch({ status: 409, body: { detail: "Connect Stripe first" } });
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Portal link ↗" }));
+    expect(await screen.findByText("Couldn't open the portal")).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
   });
 });

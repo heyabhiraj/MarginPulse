@@ -722,6 +722,38 @@ describe("Invoices (Task 16): units and net-30", () => {
   });
 });
 
+describe("Invoices (Task 18): verified footer", () => {
+  it("a paid invoice shows the footer it was written with", async () => {
+    const paid: Invoice = { ...heldBluefin, status: "paid", diff_json: null, footer_text: "Usage reviewed and released by Acme via MarginPulse." };
+    mockApi({ [INVOICES]: list(paid), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(within(panel).getByRole("heading", { name: "Invoice footer" })).toBeTruthy();
+    expect(within(panel).getByText("Written to the invoice")).toBeTruthy();
+    expect(within(panel).getByText("Usage reviewed and released by Acme via MarginPulse.")).toBeTruthy();
+    expect(within(panel).queryByText("Will be written when it charges")).toBeNull();
+  });
+
+  it("a held invoice shows the footer that will be written", async () => {
+    const held: Invoice = { ...heldBluefin, footer_text: null, footer_preview: "Usage verified against the call ledger by Acme via MarginPulse." };
+    mockApi({ [INVOICES]: list(held), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(within(panel).getByText("Will be written when it charges")).toBeTruthy();
+    expect(within(panel).getByText("Usage verified against the call ledger by Acme via MarginPulse.")).toBeTruthy();
+    expect(within(panel).queryByText("Written to the invoice")).toBeNull();
+  });
+
+  it("shows no footer section when the API sends neither", async () => {
+    mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).queryByRole("heading", { name: "Invoice footer" })).toBeNull();
+  });
+});
+
 describe("Audit (S5)", () => {
   it("shows the chain verified with the record count, and a day-grouped timeline", async () => {
     mockApi({ [AUDIT]: { body: { items: events } }, [VERIFY]: { body: chain({}, {}) } });

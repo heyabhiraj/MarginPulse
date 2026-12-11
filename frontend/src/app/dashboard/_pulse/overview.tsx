@@ -14,6 +14,7 @@ import { StatusPill } from "../../../components/StatusPill";
 import { clock, day, int, pct, pctCompact, periodLabel, timeTitle, usd, usdPerUnit } from "../../../lib/format";
 import type { LatestCall, MarginList, MarginSnapshot } from "../../../lib/types";
 import { MINUTES_VIEW, capitalUnit, pricePer, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
+import { PortalButton } from "./PortalButton";
 import {
   DEFAULT_SORT,
   countryName,
@@ -303,6 +304,7 @@ export function CustomersTable({ customers, floorBps, view = MINUTES_VIEW }: { c
                     <StatusPill status={c.status} />
                   </td>
                   <td className="r c-go">
+                    <PortalButton endCustomerId={c.end_customer_id} label={`Portal link for ${c.name}`} small />
                     <Link className="icon-btn sm" href={href} aria-label={`Open ${c.name}`}>
                       <Icon name="chevR" />
                     </Link>

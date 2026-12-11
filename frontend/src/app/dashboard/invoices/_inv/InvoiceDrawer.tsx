@@ -328,6 +328,13 @@ export function InvoiceDrawer({ view = MINUTES_VIEW, inv, user, onClose, returnF
           </div>
         ) : null}
         {!isChargedOutside(inv) && diff.stripe_status ? <p className="footnote">Stripe status: {diff.stripe_status}</p> : null}
+        {inv.footer_text || inv.footer_preview ? (
+          <>
+            <h3>Invoice footer</h3>
+            <p className="footnote">{inv.footer_text ? "Written to the invoice" : "Will be written when it charges"}</p>
+            <p className="inv-footer-text">{inv.footer_text || inv.footer_preview}</p>
+          </>
+        ) : null}
         {note ? <p className="footnote">{note}</p> : null}
         {correction ? <p className="footnote">{correction.footnote}</p> : null}
         {inv.correction_cents ? (

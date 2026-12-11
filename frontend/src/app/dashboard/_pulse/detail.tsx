@@ -18,6 +18,7 @@ import { pricePer, shortUnit, unitFromSpec, type UnitView } from "../../../lib/u
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
+import { PortalButton } from "./PortalButton";
 
 /** Stripe test-mode dashboard page for a customer (the demo runs in a Stripe sandbox). */
 export const stripeCustomerUrl = (id: string) => `https://dashboard.stripe.com/test/customers/${encodeURIComponent(id)}`;
@@ -361,6 +362,7 @@ export function CustomerDetail({ id }: { id: string }) {
           <Link className={`btn ${below ? "btn-primary" : "btn-secondary"}`} href={dealHref(detail.end_customer_id, "reprice")}>
             Change plan
           </Link>
+          <PortalButton endCustomerId={detail.end_customer_id} />
         </div>
       </div>
       <div className="cust">

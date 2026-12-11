@@ -298,6 +298,10 @@ export type Invoice = {
   hosted_invoice_url?: string | null;
   /** Unix seconds; set once a send_invoice invoice is sent. */
   due_date?: UnixSeconds | null;
+  /** The footer written to the invoice (paid/sent), as the API returns it. */
+  footer_text?: string | null;
+  /** The footer that will be written once a held/waiting invoice charges. */
+  footer_preview?: string | null;
   diff_json: InvoiceDiff | null;
   first_seen_at: IsoDateTime;
   updated_at: IsoDateTime;

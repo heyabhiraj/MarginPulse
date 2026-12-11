@@ -236,3 +236,29 @@ describe("Margin Pulse (Task 16): unit-aware labels", () => {
     expect(document.querySelector(".hero-sub")!.textContent).toContain("min ·");
   });
 });
+
+describe("Margin Pulse (Task 18): Portal link row action", () => {
+  it("a customer row's Portal link POSTs the portal route on click and opens the URL in a new tab", async () => {
+    const url = "https://billing.stripe.com/p/session/test_row";
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).replace(/\?.*$/, "");
+      const body =
+        init?.method === "POST" && path === "/api/v1/customers/ec_bluefin/portal"
+          ? { url }
+          : path === LIST
+            ? marginList([bluefin, lantern])
+            : null;
+      const status = body ? 200 : 404;
+      return { ok: status < 400, status, headers: new Headers(), json: async () => body ?? { detail: "Not Found" } };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    renderPage();
+    const btn = await screen.findByRole("button", { name: "Portal link for Bluefin Health" });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/portal"))).toBe(false);
+    await userEvent.click(btn);
+    await waitFor(() => expect(open).toHaveBeenCalledWith(url, "_blank", "noopener"));
+    expect(push).not.toHaveBeenCalled();
+  });
+});

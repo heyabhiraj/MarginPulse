@@ -165,6 +165,8 @@ export const retryDeal = (dealId: string) => post<Deal>(`/deals/${id(dealId)}/re
 
 export const listInvoices = () => api<InvoiceList>("/invoices");
 export const recheckInvoice = (invoiceId: string) => post<Invoice>(`/invoices/${id(invoiceId)}/recheck`);
+/** A short-lived Stripe Customer Portal session URL: request it on click, never prefetch. */
+export const createPortalLink = (endCustomerId: string) => post<{ url: string }>(`/customers/${id(endCustomerId)}/portal`);
 export const correctInvoice = (invoiceId: string) => post<Invoice>(`/invoices/${id(invoiceId)}/correct`);
 export const releaseInvoice = (invoiceId: string, reason: string) =>
   post<Invoice>(`/invoices/${id(invoiceId)}/release`, { reason });
