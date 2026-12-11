@@ -1,14 +1,18 @@
 """Live rehearsal of the self-serve journey (spec §1 criterion 2) against a running dev API and a Stripe sandbox.
 
-Registers a fresh company, connects the Stripe test key, builds a token plan (net-30 "Growth" and card "Card"),
-creates a Checkout link (checked as a link only), adds a net-30 customer on a test clock, records usage through the
-Python SDK with cost components, waits for the margin, sets and triggers a usage alert, tries a 10% discount (blocked
-by the margin floor) and a small one (applied) with a quote PDF, advances the test clock past the period end and waits
-for the net-30 invoice to be verified (held invoices are corrected) and SENT with the verified footer, which is read
-back from Stripe itself. The hash chains must verify.
+Registers "Acme AI" with a known login (SELF_SERVE_DEMO_EMAIL, default finance@acme-ai.example, and the DEMO_PASSWORD
+password; a unique +suffix when that email is already taken), connects the Stripe test key, builds a NO-FEE token plan
+(net-30 "Growth": first 1,000,000 tokens at $0.002/1K, then $0.0015/1K) and a card plan "Card", creates a Checkout link
+(checked as a link only), adds a net-30 customer on a test clock, records usage through the Python SDK with costs of
+about 70% of the price (llm + embedding, so the margin is about 30%), sets and triggers a usage alert, checks that a 10%
+discount is blocked by the 25% floor and a 2% one is applied, quotes it (a usage-only quote) and fetches the PDF,
+advances the test clock past the period end and waits for the net-30 invoice to be verified (held invoices are
+corrected) and SENT with the verified footer, which is read back from Stripe itself. The hash chains must verify.
+The prepared company is left for the showcase: sign in with its email to show the footer, Sent/due and the portal.
 
 The key is SELF_SERVE_STRIPE_KEY if set, else STRIPE_SECRET_KEY (one shared sandbox). It is read from the environment,
-sent only in the connection PUT body and never printed. Live keys are refused before any request.
+sent only in the connection PUT body and never printed; neither is the password. Live keys are refused before any
+request.
 
 Run: make rehearse-selfserve     (MP_URL overrides http://localhost:8000)
 Prints one line per step, `SELF-SERVE REHEARSAL OK in Ns` on success; exits 1 with the last observed state on failure.
@@ -24,17 +28,20 @@ import httpx
 from scripts.rehearse import Clock, RehearsalError, poll
 
 BASE_URL = os.environ.get("MP_URL", "http://localhost:8000")
-PASSWORD = "rehearsal-password-1"
+COMPANY = "Acme AI"
+DEFAULT_EMAIL = "finance@acme-ai.example"
 FOOTER_PREFIX = "Verified against the usage ledger by MarginPulse"
 CHECKOUT_PREFIX = "https://checkout.stripe.com/"
 ALERT_THRESHOLD = 1_000_000
-# (event id suffix, tokens, {component: USD}); totals 1,030,000 tokens and $8.40 cost
-USAGE = [("a", 500_000, {"model": "2.80", "infra": "1.28"}),
-         ("b", 500_000, {"model": "2.80", "infra": "1.28"}),
-         ("c", 30_000, {"model": "0.17", "infra": "0.07"})]
+# (event id suffix, tokens, {component: USD}): 1,030,000 tokens priced $2.045 (no fee) costing $1.4315, 70% of the
+# price, so the margin is ~30%: a 10% discount falls under the 25% floor (blocked), a 2% one stays above it.
+USAGE = [("a", 500_000, {"llm": "0.60", "embedding": "0.10"}),
+         ("b", 500_000, {"llm": "0.60", "embedding": "0.10"}),
+         ("c", 30_000, {"llm": "0.027", "embedding": "0.0045"})]
 TOTAL_TOKENS = sum(u[1] for u in USAGE)
 BLOCKED_PERCENT, ALLOWED_PERCENT = 10, 2
-GROWTH = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
+MARGIN_BPS_RANGE = (2600, 3400)  # ~30%: far enough from the floor for 2% to pass and 10% to fail
+GROWTH = {"name": "Growth", "platform_fee_cents": 0, "unit": "tokens",
           "collection": {"method": "send_invoice", "days_until_due": 30},
           "tiers": [{"up_to_display": 1_000_000, "unit_amount_micros": 2000},
                     {"up_to_display": None, "unit_amount_micros": 1500}]}
@@ -71,8 +78,23 @@ def _tail(invoices: list[dict]) -> str:
     return ", ".join(f"{i['status']}(ledger={i.get('ledger_quantity')})" for i in invoices) or "no invoices"
 
 
-def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sdk_factory=None,
-        invoice_reader: Callable[[str], dict] | None = None, teammate_client: httpx.Client | None = None) -> float:
+def register(client: httpx.Client, *, email: str, password: str, stamp: int) -> str:
+    """Registers COMPANY with `email`; when an earlier run already took it, with `local+<stamp>@domain` instead.
+    Returns the email that signs in. The password is never printed."""
+    body = {"company_name": COMPANY, "email": email, "password": password}
+    resp = client.post("/api/v1/auth/register", json=body)
+    if resp.status_code == 409:
+        local, _, domain = email.partition("@")
+        taken, email = email, f"{local}+{stamp}@{domain}"
+        say(f"{taken} is already registered (an earlier run); using {email}")
+        resp = client.post("/api/v1/auth/register", json={**body, "email": email})
+    _ok(resp, "register")
+    return email
+
+
+def run(client: httpx.Client, *, stripe_key: str, password: str, email: str = DEFAULT_EMAIL,
+        clock: Clock | None = None, sdk_factory=None, invoice_reader: Callable[[str], dict] | None = None,
+        teammate_client: httpx.Client | None = None) -> float:
     if sdk_factory is None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
         from marginpulse import MarginPulse as sdk_factory  # noqa: N813
@@ -80,14 +102,13 @@ def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sd
     invoice_reader = invoice_reader or stripe_invoice_reader(stripe_key)
     start = clock.now()
     stamp = int(time.time())
-    email, company = f"owner{stamp}@rehearsal.example", f"Rehearsal Co {stamp}"
-    mate_email = f"finance{stamp}@rehearsal.example"
+    domain = email.partition("@")[2] or "acme-ai.example"
+    mate_email = f"teammate{stamp}@{domain}"
 
-    _ok(client.post("/api/v1/auth/register", json={"company_name": company, "email": email, "password": PASSWORD}),
-        "register")
+    email = register(client, email=email, password=password, stamp=stamp)
     me = _ok(client.get("/api/v1/auth/me"), "me")
     features = me["tenant"].get("features", {})
-    say(f"registered {company} (tenant {me['tenant']['id']})")
+    say(f"registered {COMPANY} (tenant {me['tenant']['id']}); sign in as {email}, password: same as DEMO_PASSWORD")
 
     team = _ok(client.post("/api/v1/team", json={"email": mate_email, "role": "finance_admin"}), "add teammate")
     mate = teammate_client if teammate_client is not None else httpx.Client(base_url=str(client.base_url), timeout=30)
@@ -100,7 +121,8 @@ def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sd
 
     growth = _ok(client.post("/api/v1/plans", json=GROWTH), "create Growth plan")
     card = _ok(client.post("/api/v1/plans", json=CARD), "create Card plan")
-    say(f"created plans {growth['plan_key']} (net-30) and {card['plan_key']} (card); unit tokens, tiers per 1K")
+    say(f"created plans {growth['plan_key']} (net-30, no platform fee) and {card['plan_key']} (card); unit tokens, "
+        "tiers per 1K")
 
     link = _ok(client.post("/api/v1/setup/checkout-link", json={
         "name": "Card Buyer", "country": "US", "external_ref": f"card-{stamp}", "plan_key": card["plan_key"]}),
@@ -149,6 +171,10 @@ def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sd
     per = body["unit"]["per"]
     say(f"margin {row['margin_bps'] / 100:.1f}% ({row['status']}): price {row['price_micros_per_min']} / cost "
         f"{row['cost_micros_per_min']} micros per {per:,} tokens; cost mix {row['cost_mix_micros_per_min']}")
+    low, high = MARGIN_BPS_RANGE
+    if not low <= row["margin_bps"] <= high:
+        raise RehearsalError(f"margin {row['margin_bps'] / 100:.1f}% is not ~30% ({low / 100:.0f}-{high / 100:.0f}%): "
+                             "the 10% blocked / 2% applied check would not hold")
 
     if alerts_on:
         _, _row = poll(margin_row, lambda s: any(a["end_customer_id"] == cid for a in s[0]["alerts"]),
@@ -184,7 +210,8 @@ def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sd
         pdf = client.get(f"/api/v1/deals/{applied['id']}/quote/pdf")
         if pdf.status_code != 200 or not pdf.content.startswith(b"%PDF") or len(pdf.content) < 1024:
             raise RehearsalError(f"quote PDF invalid: HTTP {pdf.status_code}, {len(pdf.content)} bytes")
-        say(f"quote {quoted['stripe_quote_id']} created; PDF fetched ({len(pdf.content):,} bytes)")
+        say(f"quote {quoted['stripe_quote_id']} created for the no-fee plan (usage price + coupon); PDF fetched "
+            f"({len(pdf.content):,} bytes)")
     else:
         say("quote: skipped (feature off)")
 
@@ -225,11 +252,16 @@ def run(client: httpx.Client, *, stripe_key: str, clock: Clock | None = None, sd
     if not (res["calls"]["ok"] and res["audit"]["ok"]):
         raise RehearsalError(f"audit chains broken: calls.ok={res['calls']['ok']} audit.ok={res['audit']['ok']}")
     say("call ledger and audit chains verify")
+    say(f"prepared company {COMPANY}: sign in as {email} (password: same as DEMO_PASSWORD)")
     return clock.now() - start
 
 
 def pick_key(env=os.environ) -> str:
     return (env.get("SELF_SERVE_STRIPE_KEY") or env.get("STRIPE_SECRET_KEY") or "").strip()
+
+
+def demo_email(env=os.environ) -> str:
+    return (env.get("SELF_SERVE_DEMO_EMAIL") or "").strip() or DEFAULT_EMAIL
 
 
 def main() -> int:
@@ -240,9 +272,10 @@ def main() -> int:
     if "_live_" in key:
         print("SELF-SERVE REHEARSAL FAILED: refusing a live Stripe key", file=sys.stderr)
         return 1
+    from app.config import settings  # DEMO_PASSWORD (min 12 characters), as `make rehearse` uses it
     try:
         with httpx.Client(base_url=BASE_URL, timeout=60) as client:
-            elapsed = run(client, stripe_key=key)
+            elapsed = run(client, stripe_key=key, password=settings.demo_password, email=demo_email())
     except RehearsalError as exc:
         print(f"SELF-SERVE REHEARSAL FAILED: {exc}", file=sys.stderr)
         return 1

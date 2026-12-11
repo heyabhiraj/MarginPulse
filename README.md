@@ -43,10 +43,17 @@ Self-serve companies receive their Stripe events by a pull in the worker (every 
 
 1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.
 2. Dry run: `make stop && make demo-reset && make dev`, then `make rehearse` (expects `REHEARSAL OK`).
-3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then start the frontend.
+3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then `make rehearse-selfserve` (expects `SELF-SERVE REHEARSAL OK`) to prepare the self-serve company "Acme AI" for step 7, then start the frontend. Aurva stays unadvanced; only Acme AI's test clock is advanced. Acme AI's login is `SELF_SERVE_DEMO_EMAIL` from `.env` (default `finance@acme-ai.example`) with the `DEMO_PASSWORD` password; the script prints the email (with a `+suffix` if an earlier run on this database took it).
 4. Once before the show, click through the whole UI path on a fresh reset with two browser profiles (the `DEMO_EMAIL` finance admin and the `DEMO_SALES_EMAIL` deal-desk user, for the two-person approval), then reset again with step 3.
 5. On stage, show Margin Pulse, a customer and the Deal Desk *before* advancing the clock: the advance rolls every customer into a new billing period, so usage starts again from zero. Don't switch Shadow/Enforce mid-demo (in Shadow mode held invoices can't be corrected or released).
 6. If an invoice stays "Verifying" after the clock advance, a webhook was missed (`stripe listen` does not retry a failed delivery, e.g. after a Wi-Fi drop): find the `invoice.created` event id in `.superpowers/run/stripe-listen.log` and run `stripe events resend <evt_id>`, or reset with step 3 and run the demo again.
+7. Self-serve segment (after Aurva):
+   1. Register a new company live at `/register` (not the prepared one). In onboarding enter the Stripe test key, pick tokens and build a **no-fee** token plan (platform fee $0; e.g. first 1,000,000 tokens at $0.002/1K, then $0.0015/1K; send invoice, net 30). A no-fee plan keeps the snippet's ~30 % margin, so the Deal Desk numbers below hold.
+   2. **Add customer** (net-30) on that plan. Only once the customer exists, run the usage snippet from onboarding for it. Switch the company to **Enforce** on Setup.
+   3. Margin Pulse shows price and cost per 1K tokens; with a usage alert set on the customer below the usage sent (set it before the usage crosses it), the alert banner appears about a minute later.
+   4. Deal Desk: a 10 % discount is blocked by the 25 % floor; a 2 % discount is applied. Create its quote and open the PDF.
+   5. For the verified-invoice footer, Sent / due date and the customer portal, sign in as the company prepared by `make rehearse-selfserve` in step 3 (run after the final `make demo-reset`): its clock is already advanced and its net-30 invoice is verified and sent. Don't advance the clock for the live company.
+   6. Don't edit a plan that already has customers; build a new plan instead.
 
 ### Integration
 
