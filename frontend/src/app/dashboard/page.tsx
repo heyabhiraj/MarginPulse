@@ -9,7 +9,7 @@ import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
 import type { MarginList, MarginStatus } from "../../lib/types";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
-import { useCurrentUser } from "../../lib/useCurrentUser";
+import { isFinanceAdmin, useCurrentUser } from "../../lib/useCurrentUser";
 import { loadOnboardingState, onboards } from "./onboarding/_onboarding/steps";
 import { floorCrossings, hasCalls, statusMap } from "./_pulse/model";
 import {
@@ -42,14 +42,15 @@ function useFloorAnnouncement(data?: MarginList): string {
 }
 
 /**
- * A self-serve company that hasn't finished onboarding steps 1–4 has no margin to show yet: send it to the wizard.
- * Checked once per visit; seeded workspaces never go there.
+ * A self-serve company that hasn't finished onboarding steps 1–4 has no margin to show yet: send its finance admins
+ * to the wizard. Deal-desk users can't connect Stripe or create plans, so they stay here (the sidebar still offers
+ * Get started). Checked once per visit; seeded workspaces never go there.
  */
 function useOnboardingRedirect(): void {
   const user = useCurrentUser();
   const router = useRouter();
   useEffect(() => {
-    if (!user || !onboards(user)) return;
+    if (!user || !onboards(user) || !isFinanceAdmin(user)) return;
     let live = true;
     loadOnboardingState(user)
       .then((state) => {

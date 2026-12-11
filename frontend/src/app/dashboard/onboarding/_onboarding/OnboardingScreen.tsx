@@ -468,17 +468,22 @@ function AddCustomerForm({ plan, onAdded }: { plan: Plan; onAdded(): void }) {
   );
 }
 
+type PendingCheckout = { url: string; name: string };
+
 function CustomerStep({
   plans,
   customers,
+  pending,
+  onCheckout,
   onAdded,
 }: {
   plans: Plan[];
   customers: MarginSnapshot[];
+  pending: PendingCheckout | null;
+  onCheckout(pending: PendingCheckout): void;
   onAdded(): void;
 }) {
   const [planKey, setPlanKey] = useState(plans[0]?.plan_key ?? "");
-  const [pending, setPending] = useState<{ url: string; name: string } | null>(null);
   if (!plans.length) return <Gate icon="info">{PLAN_FIRST}</Gate>;
   const plan = plans.find((p) => p.plan_key === planKey) ?? plans[0];
   const invoice = plan.collection.method === "send_invoice";
@@ -520,7 +525,7 @@ function CustomerStep({
                 Your ID for this customer; usage events send it as <code>customer</code>.
               </>
             }
-            onCreated={(url, customer) => setPending({ url, name: customer.name })}
+            onCreated={(url, customer) => onCheckout({ url, name: customer.name })}
           />
           {pending && !customers.length ? (
             <div className="ob-pending">
@@ -623,9 +628,17 @@ function ApiKeyBox({ onCreated, created }: { onCreated(key: NewApiKey): void; cr
   );
 }
 
-function UsageStep({ view, customerRef }: { view: UnitView; customerRef: string | null }) {
-  // The key exists only in this component's state: never stored or logged.
-  const [created, setCreated] = useState<NewApiKey | null>(null);
+function UsageStep({
+  view,
+  customerRef,
+  created,
+  onKey,
+}: {
+  view: UnitView;
+  customerRef: string | null;
+  created: NewApiKey | null;
+  onKey(key: NewApiKey): void;
+}) {
   // A fresh timestamp when the step opens (the API refuses events more than 5 minutes in the future).
   const [occurredAt] = useState(() => new Date().toISOString());
   if (!customerRef) return <Gate icon="info">{CUSTOMER_FIRST}</Gate>;
@@ -637,7 +650,7 @@ function UsageStep({ view, customerRef }: { view: UnitView; customerRef: string 
         Send one usage event with what it cost you. Run any snippet; the check above turns green when MarginPulse
         receives it.
       </p>
-      <ApiKeyBox created={created} onCreated={setCreated} />
+      <ApiKeyBox created={created} onCreated={onKey} />
       <CodeTabs snippets={snippets} label="Snippet language" />
       <p className="ob-notes">
         <span>{withCode(CUSTOMER_NOTE)}</span>
@@ -722,11 +735,21 @@ export function OnboardingScreen() {
   const finance = isFinanceAdmin(user);
   const ids = useId();
 
+  // Only a self-serve company onboards here: nothing polls until `/auth/me` says so, and never for seeded ones.
+  // `/setup/status` asks Stripe for the account on every call, so it polls fast only while the first usage event
+  // is awaited, then every 30 s (a mode change refreshes it at once).
+  const active = onboards(user);
   const [fastCustomers, setFastCustomers] = useState(true);
-  const connection = usePoll(getStripeConnection, SLOW_POLL_MS);
-  const plans = usePoll(getPlans, SLOW_POLL_MS);
-  const margin = usePoll(getMarginCustomers, fastCustomers ? CUSTOMERS_POLL_MS : SLOW_POLL_MS);
-  const status = usePoll(getSetupStatus, STATUS_POLL_MS);
+  const [fastStatus, setFastStatus] = useState(true);
+  const connection = usePoll(getStripeConnection, SLOW_POLL_MS, active);
+  const plans = usePoll(getPlans, SLOW_POLL_MS, active);
+  const margin = usePoll(getMarginCustomers, fastCustomers ? CUSTOMERS_POLL_MS : SLOW_POLL_MS, active);
+  const status = usePoll(getSetupStatus, fastStatus ? STATUS_POLL_MS : SLOW_POLL_MS, active);
+
+  // Lifted out of steps 3 and 4, whose panels unmount when collapsed: a Checkout link waiting to be paid, and an API
+  // key shown once (React state only: never stored or logged).
+  const [pendingCheckout, setPendingCheckout] = useState<PendingCheckout | null>(null);
+  const [createdKey, setCreatedKey] = useState<NewApiKey | null>(null);
 
   // The PUT's answer shows straight away; the next connection poll confirms it.
   const [justConnected, setJustConnected] = useState<StripeConnected | null>(null);
@@ -767,7 +790,9 @@ export function OnboardingScreen() {
   }, [open]);
 
   const customersDone = state?.done[2] ?? false;
+  const firstUsageDone = state?.done[3] ?? false;
   useEffect(() => setFastCustomers(!customersDone), [customersDone]);
+  useEffect(() => setFastStatus(!firstUsageDone), [firstUsageDone]);
 
   // One polite announcement per step that turns done while the page is open (never on load, never per poll).
   const [announcement, setAnnouncement] = useState("");
@@ -953,9 +978,19 @@ export function OnboardingScreen() {
           />
         );
       case 3:
-        return <CustomerStep plans={list.plans} customers={customers} onAdded={margin.refresh} />;
+        return (
+          <CustomerStep
+            plans={list.plans}
+            customers={customers}
+            pending={pendingCheckout}
+            onCheckout={setPendingCheckout}
+            onAdded={margin.refresh}
+          />
+        );
       case 4:
-        return <UsageStep view={view} customerRef={firstCustomer?.external_ref ?? null} />;
+        return (
+          <UsageStep view={view} customerRef={firstCustomer?.external_ref ?? null} created={createdKey} onKey={setCreatedKey} />
+        );
       case 5:
         return (
           <GoLiveStep
@@ -993,6 +1028,7 @@ export function OnboardingScreen() {
                   className="ob-toggle"
                   aria-expanded={isOpen}
                   aria-controls={panelId}
+                  aria-current={isCurrent ? "step" : undefined}
                   onClick={() => setOpen(isOpen ? null : n)}
                 >
                   <span className="ob-num" aria-hidden="true">

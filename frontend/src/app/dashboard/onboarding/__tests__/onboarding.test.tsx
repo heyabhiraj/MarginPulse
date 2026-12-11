@@ -652,6 +652,62 @@ describe("Onboarding wizard", () => {
     expect(nav.push).toHaveBeenCalledWith("/dashboard");
   });
 
+  it("keeps a new API key and its snippets when step 4 is collapsed and reopened", async () => {
+    mockApi(
+      routes({ connection: CONNECTED, plans: tokenPlans([GROWTH_NET30]), customers: [ACME_C1] }, {
+        [CREATE_KEY]: { body: { id: 7, name: "Onboarding", api_key: "mp_live_fresh123", created_at: "2026-12-11T10:00:00Z" } },
+      }),
+    );
+    renderOnboarding();
+
+    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    fireEvent.click(await screen.findByRole("button", { name: "Create API key" }));
+    expect(await screen.findByText("mp_live_fresh123")).toBeTruthy();
+
+    fireEvent.click(stepButton("Send first usage")); // collapse
+    expect(isOpen("Send first usage")).toBe(false);
+    fireEvent.click(stepButton("Connect Stripe"));
+    expect(isOpen("Connect Stripe")).toBe(true);
+    fireEvent.click(stepButton("Send first usage")); // reopen
+    expect(isOpen("Send first usage")).toBe(true);
+
+    expect(await screen.findByText("mp_live_fresh123")).toBeTruthy();
+    expect(screen.queryByText(/You already have an API key/)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Python" }));
+    expect(screen.getByRole("tabpanel").textContent).toContain('MarginPulse("mp_live_fresh123"');
+  });
+
+  it("keeps a created Checkout link when step 3 is collapsed and reopened", async () => {
+    mockApi(
+      routes({ connection: CONNECTED, plans: tokenPlans([STARTER_CARD]) }, {
+        [CHECKOUT]: { body: { url: "https://checkout.stripe.com/c/pay/cs_test_1" } },
+      }),
+    );
+    renderOnboarding();
+
+    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Contoso Law" } });
+    fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "acme_c1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
+    await screen.findByText(/Waiting for Contoso Law to pay/);
+
+    fireEvent.click(stepButton("First customer"));
+    fireEvent.click(stepButton("First customer"));
+    expect(screen.getByText(/Waiting for Contoso Law to pay/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open Checkout/ }).getAttribute("href")).toBe("https://checkout.stripe.com/c/pay/cs_test_1");
+  });
+
+  it("marks the current step's header with aria-current=step", async () => {
+    mockApi(routes({ connection: CONNECTED }));
+    renderOnboarding();
+
+    await waitFor(() => expect(isOpen("Unit and first plan")).toBe(true));
+    expect(stepButton("Unit and first plan").getAttribute("aria-current")).toBe("step");
+    for (const title of ["Connect Stripe", "First customer", "Send first usage", "Go live"]) {
+      expect(stepButton(title).getAttribute("aria-current")).toBeNull();
+    }
+  });
+
   it("won't finish before the first usage arrives", async () => {
     mockApi(routes({ connection: CONNECTED, plans: tokenPlans([GROWTH_NET30]), customers: [ACME_C1] }));
     renderOnboarding();
@@ -686,6 +742,82 @@ describe("Onboarding wizard", () => {
   });
 });
 
+// --- polling --------------------------------------------------------------------------------------------
+
+describe("Onboarding status polling", () => {
+  const fake = () =>
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  it("polls /setup/status every 3 s while waiting for the first usage event, and slows to 30 s once it arrives", async () => {
+    fake();
+    let firstCall = false;
+    const api = mockApi(
+      routes({ connection: CONNECTED, plans: tokenPlans([GROWTH_NET30]), customers: [ACME_C1] }, {
+        [STATUS]: () => ({ body: status(firstCall) }),
+      }),
+    );
+    renderOnboarding();
+
+    await screen.findByText("Waiting for your first usage event…");
+    const start = callsTo(api, STATUS).length;
+    await advance(3000);
+    expect(callsTo(api, STATUS).length).toBe(start + 1);
+    firstCall = true;
+    await advance(3000);
+    expect(callsTo(api, STATUS).length).toBe(start + 2);
+    await screen.findByText("First usage received");
+
+    const done = callsTo(api, STATUS).length;
+    await advance(27_000);
+    expect(callsTo(api, STATUS).length).toBe(done);
+    await advance(3_000);
+    expect(callsTo(api, STATUS).length).toBe(done + 1);
+  });
+
+  it("doesn't poll /setup/status every 3 s once the first usage arrived, but refreshes once after a mode change", async () => {
+    fake();
+    let mode: SetupStatus["mode"] = "shadow";
+    const api = mockApi(
+      routes({ connection: CONNECTED, plans: tokenPlans([GROWTH_NET30]), customers: [ACME_C1], firstCall: true }, {
+        [STATUS]: () => ({ body: status(true, mode) }),
+        [MODE]: (body) => {
+          mode = (body as { mode: SetupStatus["mode"] }).mode;
+          return { body: { mode } };
+        },
+      }),
+    );
+    renderOnboarding();
+
+    await waitFor(() => expect(isOpen("Go live")).toBe(true));
+    const loaded = callsTo(api, STATUS).length;
+    await advance(9000);
+    expect(callsTo(api, STATUS).length).toBe(loaded);
+
+    const enforce = screen.getByRole("radio", { name: /Enforce: block & hold/ });
+    await waitFor(() => expect(enforce.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(enforce);
+    await waitFor(() => expect(callsTo(api, MODE)).toHaveLength(1));
+    await waitFor(() => expect(callsTo(api, STATUS).length).toBe(loaded + 1));
+    await advance(9000);
+    expect(callsTo(api, STATUS).length).toBe(loaded + 1);
+  });
+
+  it("never polls for a seeded workspace", async () => {
+    fake();
+    const api = mockApi(routes({ me: { ...OWNER, tenant: AURVA } }));
+    renderOnboarding();
+
+    await screen.findByRole("heading", { name: "This workspace is already set up" });
+    await advance(10_000);
+    for (const key of [STATUS, CONNECTION, PLANS, MARGIN]) expect(callsTo(api, key)).toEqual([]);
+  });
+});
+
 // --- redirect and nav -------------------------------------------------------------------------------------
 
 describe("Onboarding entry points", () => {
@@ -698,6 +830,20 @@ describe("Onboarding entry points", () => {
       </ToastProvider>,
     );
     await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/dashboard/onboarding"));
+  });
+
+  it("Margin Pulse doesn't bounce a deal-desk user, who can't do steps 1–2", async () => {
+    nav.pathname = "/dashboard";
+    const api = mockApi(routes({ me: SALES }));
+    render(
+      <ToastProvider>
+        <MarginPulsePage />
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(callsTo(api, ME)).toHaveLength(1));
+    await flush();
+    expect(nav.replace).not.toHaveBeenCalled();
+    expect(callsTo(api, STATUS)).toEqual([]);
   });
 
   it("Margin Pulse stays put once steps 1–4 are done, and for seeded workspaces", async () => {
