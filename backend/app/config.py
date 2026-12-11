@@ -1,9 +1,18 @@
 import math
+import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _env_file() -> str | Path | None:
+    # MARGINPULSE_ENV_FILE overrides the env file path; empty string means no env file.
+    override = os.environ.get("MARGINPULSE_ENV_FILE")
+    if override is not None:
+        return override or None
+    return Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
@@ -15,6 +24,16 @@ class Settings(BaseSettings):
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
     stripe_price_id: str | None = None
+    stripe_api_version: str | None = None
+    voice_meter_event_name: str = "voice_minutes"
+    demo_console: bool = False
+    rate_limit_per_minute: int = Field(default=600, gt=0)
+    login_rate_limit_per_minute: int = Field(default=10, gt=0)
+    worker_interval_seconds: float = Field(default=2.0, gt=0)
+    verification_recheck_seconds: int = Field(default=30, gt=0)
+    verification_max_wait_seconds: int = Field(default=3000, gt=0)
+    demo_sales_email: str = "sales@aurva.example"
+    demo_sales_password: str = Field(default="mp_demo_password_change_me", min_length=12)
     stripe_meter_event_name: str = "marginpulse_usage"
     session_secret: str = Field(default="replace-this-demo-session-secret", min_length=32)
     demo_email: str = "owner@example.com"
@@ -27,8 +46,9 @@ class Settings(BaseSettings):
     pricing_simulation_price: float = Field(default=0.25, gt=0, le=1_000_000, allow_inf_nan=False)
     leakage_report_price: float = Field(default=1.0, gt=0, le=1_000_000, allow_inf_nan=False)
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[2] / ".env",
+        env_file=_env_file(),
         env_file_encoding="utf-8",
+        extra="ignore",
     )
 
     @field_validator("customer_analysis_unit_price", "pricing_simulation_price", "leakage_report_price")

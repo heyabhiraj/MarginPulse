@@ -1,0 +1,119 @@
+/* =========================================================================
+   S1 Margin Pulse + S2 Customer detail (UX spec §5; visuals from docs/design/prototype.html #pulse, #customer).
+   Page-local: imported by the two screens only. Tokens and shared components live in app/globals.css.
+   ========================================================================= */
+
+/* ---------- S1 layout ---------- */
+.pulse{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.pulse-lower{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px;align-items:start}
+
+/* ---------- hero band ---------- */
+.hero{position:relative;overflow:hidden;border-radius:var(--r-xl);background:var(--hero-gradient);color:#fff;padding:22px 32px 26px;box-shadow:var(--shadow-card)}
+.shell .hero h1{color:#fff;font-size:var(--fs-20);font-weight:700;letter-spacing:-.3px}
+.hero-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;position:relative;z-index:1}
+.hero-live{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--fs-12);font-weight:600;background:rgba(255,255,255,.12);padding:6px 12px;border-radius:var(--r-pill);color:#fff}
+.hero-live .live{color:#fff;padding:0;font-weight:600}
+.hero-live .live-dot,.hero-live .live-dot::after{background:var(--brand-300)}
+.hero-live .live.paused .live-dot{background:#c5cdca}
+.hero-period{white-space:nowrap}
+.hero-grid{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:40px;align-items:end;margin-top:14px}
+.hero-label{font-size:var(--fs-14);color:rgba(255,255,255,.92);font-weight:500}
+.hero-value{font-family:var(--font-display);font-size:var(--fs-40);font-weight:800;letter-spacing:-1.2px;line-height:1.1;margin:2px 0 6px -4px;padding:0 4px;display:inline-block;font-variant-numeric:tabular-nums}
+.hero-sub{color:rgba(255,255,255,.92);font-size:var(--fs-14)}
+.hero-sub b{font-weight:600;color:#fff}
+.hero .flash{animation-name:flashDark}
+.gauge{padding-bottom:4px}
+.gauge-track{position:relative;height:12px;border-radius:6px;background:rgba(255,255,255,.16);margin-top:30px}
+.gauge-fill{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:rgba(255,255,255,.42);transition:width var(--t-base) var(--ease)}
+.gauge-floor{position:absolute;top:-8px;bottom:-8px;border-left:2px dashed var(--brand-300)}
+.gauge-floor span{position:absolute;bottom:calc(100% + 4px);left:-4px;font-size:var(--fs-12);font-weight:600;white-space:nowrap;color:#fff}
+.gauge-dot{position:absolute;top:50%;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;background:#fff;box-shadow:0 0 0 4px rgba(218,246,175,.55);transition:left var(--t-base) var(--ease)}
+.gauge-scale{display:flex;justify-content:space-between;font-size:var(--fs-12);color:rgba(255,255,255,.86);margin-top:8px}
+.hero-shape{position:absolute;pointer-events:none;z-index:0}
+.hero-shape.a{width:240px;height:240px;border-radius:50%;right:-60px;top:-110px;background:rgba(218,246,175,.10)}
+.hero-shape.b{width:120px;height:120px;border-radius:28px;right:220px;bottom:-70px;transform:rotate(24deg);background:rgba(255,255,255,.06)}
+.hero-shape.c{width:64px;height:64px;border-radius:50%;right:120px;top:26px;border:2px solid rgba(255,255,255,.10)}
+@keyframes flashDark{0%{background-color:rgba(218,246,175,.28)}100%{background-color:rgba(218,246,175,0)}}
+
+/* ---------- customers table ---------- */
+.cust-cell{display:flex;align-items:center;gap:8px}
+.cust-name{font-weight:600;color:var(--text-primary)}
+.pulse .dt tbody tr[data-href]:hover .cust-name{color:var(--brand-900)}
+
+/* ---------- cost mix + latest calls ---------- */
+.pulse .mix-row,.pulse .mix-axis{grid-template-columns:136px minmax(0,1fr) 60px}
+.ticker{list-style:none;margin:0;padding:0 24px 12px}
+.ticker li{display:grid;grid-template-columns:108px minmax(0,1fr) 52px 64px;gap:8px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);animation:enter var(--t-enter) var(--ease) both}
+.ticker li:last-child{border-bottom:0}
+.ticker time{color:var(--text-muted);font-size:var(--fs-12)}
+.ticker .t-cust{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- entrance (once, on mount; UX spec §10) ---------- */
+.pulse>.hero,.pulse>.strip,.pulse>.card,.pulse>.tiles,.pulse-lower>.card,.cust .card{animation:enter var(--t-enter) var(--ease) both}
+
+/* ---------- S2 customer detail ---------- */
+.back{display:inline-flex;align-items:center;gap:6px;color:var(--text-secondary);text-decoration:none;font-weight:600;margin-bottom:10px;border-radius:6px;min-height:32px}
+.shell .back{color:var(--text-secondary)}
+.back:hover,.shell .back:hover{color:var(--brand-700)}
+.title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.meta{display:flex;flex-wrap:wrap;gap:6px 12px;color:var(--text-secondary);margin-top:8px;align-items:center}
+.meta .sep{color:var(--line-strong)}
+.meta code{color:var(--text-primary)}
+.meta .stripe-link{display:inline-flex;gap:4px;align-items:center;font-weight:600;text-decoration:none;border-radius:4px}
+.meta .stripe-link:hover{text-decoration:underline}
+.meta .stripe-link code{color:inherit}
+.paused-note{display:inline-flex;align-items:center;gap:6px;color:var(--text-muted);font-weight:600}
+.cust{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.cust-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px;align-items:start}
+.math-bar{padding:28px 0 8px}
+.math-note{margin-top:12px}
+.cost-mix-one{padding-bottom:16px}
+.ctable td .sw,.ctable th .sw{margin-right:8px;vertical-align:-1px}
+.ctable tr.total th,.ctable tr.total td{border-top:1px solid var(--line)}
+.hist{list-style:none;margin:0;padding:0 24px 12px}
+.hist li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid var(--line)}
+.hist li:last-child{border-bottom:0}
+.hist time{color:var(--text-muted);font-size:var(--fs-12);padding-top:3px}
+.hist .h-main{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.hist .h-sub{font-size:var(--fs-12);color:var(--text-muted);margin-top:4px;overflow-wrap:anywhere}
+.scroll-y{max-height:440px;overflow:auto;border-top:1px solid var(--line)}
+.sk-card{padding:24px;display:flex;flex-direction:column}
+
+/* ---------- responsive (UX spec §9) ---------- */
+@media (max-width:1279px){ .pulse-lower{grid-template-columns:minmax(0,1fr)} }
+@media (max-width:1023px){
+  .hero-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .cust-grid{grid-template-columns:minmax(0,1fr)}
+  .dt.cards .c-mid{display:none}
+}
+@container page (max-width:1100px){ .cust-grid,.pulse-lower{grid-template-columns:minmax(0,1fr)} }
+@container page (max-width:900px){ .tiles{grid-template-columns:repeat(2,minmax(0,1fr))} .hero-grid{grid-template-columns:minmax(0,1fr);gap:12px} .col-sec{display:none} }
+@media (max-width:767px){
+  .hero{padding:20px}
+  .hero-value{font-size:var(--fs-32)}
+  .pulse .mix-row,.pulse .mix-axis{grid-template-columns:88px minmax(0,1fr) 52px;gap:8px}
+  .ticker{padding:0 16px 8px}
+  .ticker li{grid-template-columns:96px minmax(0,1fr) 44px 56px}
+  .hist{padding:0 16px 8px}
+  .page-head .actions{width:100%}
+  .page-head .actions .btn{flex:1 1 0}
+}
+/* customers table → stacked cards below 640px (name, margin bar, status, chevron) */
+@media (max-width:639px){
+  .dt.cards thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+  .dt.cards,.dt.cards tbody{display:block}
+  .dt.cards tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name go" "bar go" "status go";gap:8px 12px;padding:16px;border-bottom:1px solid var(--line)}
+  .dt.cards tbody tr:last-child{border-bottom:0}
+  .dt.cards tbody tr>*{padding:0!important;border:0!important}
+  .dt.cards .c-name{grid-area:name;white-space:normal}
+  .dt.cards .c-margin{grid-area:bar}
+  .dt.cards .c-status{grid-area:status}
+  .dt.cards .c-go{grid-area:go;align-self:center}
+  .dt.cards .c-hide{display:none}
+  .dt.cards .mbar{width:auto;flex:1}
+}
+
+@media (prefers-reduced-motion: reduce){
+  .hero .flash{animation:none!important}
+  .gauge-fill,.gauge-dot{transition:none}
+}

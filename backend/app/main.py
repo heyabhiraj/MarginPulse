@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 import logging
@@ -7,7 +6,7 @@ import secrets
 import threading
 import time
 import uuid
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -25,10 +24,20 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.analytics import analyze_customers, detect_margin_leakage, parse_customer_csv, simulate_pricing
-from app.billing import PRICES, configured_api_key, flush_meter_outbox, hash_api_key, record_usage, request_fingerprint
+from app.billing import PRICES, configured_api_key, hash_api_key, record_usage, request_fingerprint
 from app.config import settings
+from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
+from app.routers import calls as calls_router
+from app.routers import audit as audit_router
+from app.routers import deals as deals_router
+from app.routers import demo as demo_router
+from app.routers import invoices as invoices_router
+from app.routers import margin as margin_router
+from app.routers import setup as setup_router
+from app.stripe_gateway import get_gateway
+from app.webhooks import apply_legacy_billing, handle_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
@@ -59,34 +68,33 @@ def initialize_database() -> None:
         key_hash = hash_api_key(configured_api_key())
         if not db.scalar(select(APIKey).where(APIKey.key_hash == key_hash)):
             db.add(APIKey(customer_id=settings.demo_customer_id, key_hash=key_hash, name="Demo API key"))
-        demo_user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == settings.demo_customer_id))
+        owner_email = settings.demo_email.lower()
+        demo_user = db.scalar(select(DashboardUser).where(DashboardUser.email == owner_email))
         if demo_user:
-            demo_user.email = settings.demo_email.lower()
+            demo_user.customer_id = settings.demo_customer_id
+            demo_user.role = "finance_admin"
             demo_user.password_hash = hash_password(settings.demo_password)
         else:
-            db.add(DashboardUser(customer_id=settings.demo_customer_id, email=settings.demo_email.lower(),
+            db.add(DashboardUser(customer_id=settings.demo_customer_id, email=owner_email, role="finance_admin",
                                  password_hash=hash_password(settings.demo_password)))
+        if settings.app_env == "development":
+            sales_email = settings.demo_sales_email.lower()
+            sales_user = db.scalar(select(DashboardUser).where(DashboardUser.email == sales_email))
+            if sales_user:
+                sales_user.customer_id = settings.demo_customer_id
+                sales_user.role = "deal_desk"
+                sales_user.password_hash = hash_password(settings.demo_sales_password)
+            else:
+                db.add(DashboardUser(customer_id=settings.demo_customer_id, email=sales_email, role="deal_desk",
+                                     password_hash=hash_password(settings.demo_sales_password)))
         db.commit()
-
-
-async def meter_worker() -> None:
-    while True:
-        await asyncio.sleep(30)
-        try:
-            with SessionLocal() as db:
-                flush_meter_outbox(db)
-        except Exception:
-            logger.exception("Meter outbox processing failed")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Meter delivery, invoice rechecks and the legacy outbox run in the separate worker process (app/worker.py).
     initialize_database()
-    worker = asyncio.create_task(meter_worker())
     yield
-    worker.cancel()
-    with suppress(asyncio.CancelledError):
-        await worker
 
 
 app = FastAPI(title="MarginPulse API", version="1.0.0", lifespan=lifespan)
@@ -125,7 +133,7 @@ async def request_context(request: Request, call_next):
                 db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
                 last_rate_cleanup = now
             db.commit()
-        limit = 10 if request.url.path == "/api/v1/auth/login" else 120
+        limit = settings.login_rate_limit_per_minute if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
         if request_count > limit:
             return JSONResponse(
                 status_code=429,
@@ -155,32 +163,6 @@ async def structured_validation_error(request: Request, exc: RequestValidationEr
     )
 
 
-def authenticate(
-    request: Request,
-    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
-    db: Session = Depends(get_db),
-) -> str:
-    if x_api_key:
-        key = db.scalar(select(APIKey).where(APIKey.key_hash == hash_api_key(x_api_key), APIKey.revoked_at.is_(None)))
-        if key:
-            return key.customer_id
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if user and verify_dashboard_session(token, user.session_version):
-        return user.customer_id
-    raise HTTPException(status_code=401, detail="A valid API key or dashboard session is required")
-
-
-def require_dashboard_user(request: Request, db: Session) -> DashboardUser:
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if not user or not verify_dashboard_session(token, user.session_version):
-        raise HTTPException(status_code=401, detail="A valid dashboard session is required")
-    return user
-
-
 def require_idempotency(value: str | None) -> str:
     if not value or not value.strip() or len(value) > 255:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required (maximum 255 characters)")
@@ -200,6 +182,15 @@ def decode_result(event: UsageEvent) -> dict:
     return json.loads(event.result_json)
 
 
+app.include_router(calls_router.router)
+app.include_router(margin_router.router)
+app.include_router(deals_router.router)
+app.include_router(invoices_router.router)
+app.include_router(audit_router.router)
+app.include_router(setup_router.router)
+app.include_router(demo_router.router)
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -210,7 +201,7 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
     user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    session_token = create_dashboard_session(user.customer_id, user.session_version)
+    session_token = create_dashboard_session(user.customer_id, user.session_version, user.id)
     result = JSONResponse({"user": {"email": user.email, "customer_id": user.customer_id}})
     result.set_cookie(
         "marginpulse_session", session_token, max_age=SESSION_MAX_AGE, httponly=True,
@@ -221,12 +212,10 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
 
 @app.get("/api/v1/auth/me")
 def dashboard_identity(request: Request, db: Session = Depends(get_db)):
-    token = request.cookies.get("marginpulse_session")
-    customer_id = verify_dashboard_session(token) if token else None
-    user = db.scalar(select(DashboardUser).where(DashboardUser.customer_id == customer_id)) if customer_id else None
-    if not user or not verify_dashboard_session(token, user.session_version):
+    user = session_user(request, db)
+    if not user:
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
-    return {"email": user.email, "customer_id": customer_id}
+    return {"email": user.email, "customer_id": user.customer_id, "role": user.role}
 
 
 @app.post("/api/v1/auth/logout")
@@ -525,6 +514,15 @@ def create_checkout_session(customer_id: str = Depends(authenticate)):
     return {"checkout_url": session.url}
 
 
+def _optional_gateway(request: Request):
+    """The Stripe gateway, or None when Stripe is not configured (honours test dependency overrides)."""
+    factory = request.app.dependency_overrides.get(get_gateway, get_gateway)
+    try:
+        return factory()
+    except HTTPException:
+        return None
+
+
 @app.post("/api/v1/billing/webhook")
 async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db)):
     if not settings.stripe_webhook_secret or not stripe_signature:
@@ -548,26 +546,20 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
     )
     snapshot = {field: data[field] for field in snapshot_fields if field in data}
+    gateway = _optional_gateway(request)
+    if gateway is not None:
+        try:
+            handle_event(db, gateway, event, now=int(time.time()))
+        except Exception:
+            db.rollback()  # no BillingEvent row: Stripe's retry must be processed, not deduplicated
+            logger.exception("Stripe event %s could not be handled", event["id"])
+            raise HTTPException(status_code=500, detail="Stripe event could not be processed")
     db.add(BillingEvent(
         stripe_event_id=event["id"], event_type=event_type, customer_id=customer,
         status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
         data_json=json.dumps(snapshot),
     ))
-    if customer:
-        billing_state = db.get(TenantBilling, customer) or TenantBilling(customer_id=customer)
-        if event_type.startswith("customer.subscription."):
-            billing_state.stripe_subscription_id = data.get("id")
-            billing_state.subscription_status = str(data.get("status") or ("canceled" if event_type == "customer.subscription.deleted" else "unknown"))
-            period_end = data.get("current_period_end")
-            billing_state.current_period_end = datetime.fromtimestamp(period_end, timezone.utc) if period_end else None
-        elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
-            billing_state.payment_status = "paid"
-        elif event_type == "invoice.payment_failed":
-            billing_state.payment_status = "payment_failed"
-            if billing_state.subscription_status == "active":
-                billing_state.subscription_status = "past_due"
-        if db.get(TenantBilling, customer) is None:
-            db.add(billing_state)
+    apply_legacy_billing(db, event, customer)
     try:
         db.commit()
     except IntegrityError:

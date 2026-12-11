@@ -9,3 +9,4 @@ node_modules/
 frontend/next-env.d.ts
 frontend/tsconfig.tsbuildinfo
 coverage/
+.superpowers/run/

@@ -1,0 +1,311 @@
+"""LiveStripeGateway against a mocked `stripe.StripeClient` — offline; shapes follow docs/spike-notes.md."""
+
+from unittest.mock import MagicMock
+
+import pytest
+import stripe
+from fastapi import HTTPException
+
+from app import stripe_gateway
+from app.config import settings
+from app.stripe_gateway import DuplicateMeterEvent, InvoiceLine, LiveStripeGateway, get_gateway
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    mock = MagicMock(name="StripeClient()")
+    ctor = MagicMock(name="StripeClient", return_value=mock)
+    monkeypatch.setattr(stripe, "StripeClient", ctor)
+    mock.ctor = ctor
+    return mock
+
+
+@pytest.fixture()
+def gw(client):
+    return LiveStripeGateway("sk_test_123", "2025-11-17.clover")
+
+
+def _usage_line(**over):
+    line = {"id": "il_usage", "amount": 1440, "quantity": 120, "metadata": {},
+            "period": {"start": 1796836020, "end": 1799514420},
+            "pricing": {"type": "price_details", "unit_amount_decimal": "12",
+                        "price_details": {"price": "price_std", "product": "prod_1"}},
+            "parent": {"type": "subscription_item_details",
+                       "subscription_item_details": {"subscription_item": "si_1", "proration": False}}}
+    return {**line, **over}
+
+
+def _invoice(status="draft", lines=None):
+    lines = lines if lines is not None else [
+        _usage_line(),
+        {"id": "il_fee", "amount": 50000, "quantity": 1, "metadata": {},
+         "period": {"start": 1799514421, "end": 1802192821},
+         "pricing": {"type": "price_details", "price_details": {"price": "price_platform", "product": "prod_2"}}},
+        {"id": "il_credit", "amount": -100, "quantity": 1, "metadata": {"marginpulse_verification": "in_1"},
+         "period": {"start": 1799514000, "end": 1799514000}, "pricing": None,
+         "parent": {"type": "invoice_item_details", "invoice_item_details": {"invoice_item": "ii_1"}}},
+    ]
+    return {"id": "in_1", "customer": "cus_1", "status": status, "billing_reason": "subscription_cycle",
+            "total": 51340, "lines": {"data": lines, "has_more": False}}
+
+
+def test_client_is_pinned_to_the_configured_api_version(client, gw):
+    client.ctor.assert_called_once_with("sk_test_123", stripe_version="2025-11-17.clover")
+
+
+def test_empty_api_version_uses_the_sdk_default(client):
+    LiveStripeGateway("sk_test_123", "")
+    client.ctor.assert_called_once_with("sk_test_123", stripe_version=None)
+
+
+def test_send_meter_event_params(client, gw):
+    gw.send_meter_event(event_name="voice_minutes", stripe_customer_id="cus_1", value=120,
+                        identifier="mpb_abc", timestamp=1796836100)
+    client.v1.billing.meter_events.create.assert_called_once_with({
+        "event_name": "voice_minutes",
+        "payload": {"stripe_customer_id": "cus_1", "value": "120"},
+        "identifier": "mpb_abc",
+        "timestamp": 1796836100,
+    })
+
+
+def test_duplicate_identifier_raises_duplicate_meter_event(client, gw):
+    client.v1.billing.meter_events.create.side_effect = stripe.InvalidRequestError(
+        "An event already exists with identifier mpb_abc", None)
+    with pytest.raises(DuplicateMeterEvent):
+        gw.send_meter_event(event_name="voice_minutes", stripe_customer_id="cus_1", value=1,
+                            identifier="mpb_abc", timestamp=1)
+
+
+def test_other_invalid_request_errors_propagate(client, gw):
+    client.v1.billing.meter_events.create.side_effect = stripe.InvalidRequestError("No such customer", "payload")
+    with pytest.raises(stripe.InvalidRequestError):
+        gw.send_meter_event(event_name="voice_minutes", stripe_customer_id="cus_x", value=1,
+                            identifier="mpb_abc", timestamp=1)
+
+
+def test_meter_event_total_sums_summaries_over_a_minute_aligned_window(client, gw):
+    client.v1.billing.meters.event_summaries.list.return_value = {
+        "data": [{"aggregated_value": 100.0}, {"aggregated_value": 20.0}]}
+    total = gw.meter_event_total(meter_id="mtr_1", stripe_customer_id="cus_1", start=1000, end=1100)
+    assert total == 120 and isinstance(total, int)
+    client.v1.billing.meters.event_summaries.list.assert_called_once_with(
+        "mtr_1", {"customer": "cus_1", "start_time": 960, "end_time": 1140})
+
+
+def test_get_invoice_parses_basil_line_shapes(client, gw):
+    client.v1.invoices.retrieve.return_value = _invoice()
+    inv = gw.get_invoice("in_1")
+    client.v1.invoices.retrieve.assert_called_once_with("in_1")
+    assert (inv.id, inv.customer, inv.status, inv.billing_reason, inv.total_cents, inv.card_last4) == (
+        "in_1", "cus_1", "draft", "subscription_cycle", 51340, None)
+    usage, fee, credit = inv.lines
+    assert usage == InvoiceLine(id="il_usage", price_id="price_std", quantity=120, amount_cents=1440,
+                                period_start=1796836020, period_end=1799514420, metadata={})
+    # per-line periods differ: the licensed line is billed for the NEXT period
+    assert (fee.price_id, fee.period_start, fee.period_end) == ("price_platform", 1799514421, 1802192821)
+    assert (credit.price_id, credit.amount_cents, credit.metadata) == (None, -100, {"marginpulse_verification": "in_1"})
+    client.v1.invoice_payments.list.assert_not_called()  # last4 only looked up for paid invoices
+
+
+def test_get_invoice_reads_card_last4_through_invoice_payments(client, gw):
+    client.v1.invoices.retrieve.return_value = _invoice(status="paid")
+    client.v1.invoice_payments.list.return_value = {"data": [
+        {"status": "paid", "payment": {"type": "payment_intent",
+                                       "payment_intent": {"id": "pi_1", "latest_charge": "ch_1"}}}]}
+    client.v1.charges.retrieve.return_value = {"payment_method_details": {"card": {"last4": "4242"}}}
+    assert gw.get_invoice("in_1").card_last4 == "4242"
+    client.v1.invoice_payments.list.assert_called_once_with(
+        {"invoice": "in_1", "expand": ["data.payment.payment_intent"]})
+    client.v1.charges.retrieve.assert_called_once_with("ch_1")
+
+
+def test_card_last4_is_none_when_unavailable(client, gw):
+    client.v1.invoices.retrieve.return_value = _invoice(status="paid")
+    client.v1.invoice_payments.list.side_effect = stripe.PermissionError("restricted key")
+    assert gw.get_invoice("in_1").card_last4 is None
+
+
+def test_get_subscription_uses_the_metered_item_period(client, gw):
+    client.v1.subscriptions.retrieve.return_value = {
+        "id": "sub_1", "customer": "cus_1", "status": "active", "test_clock": "clock_1",
+        "items": {"data": [
+            {"price": {"id": "price_platform", "recurring": {"usage_type": "licensed"}},
+             "current_period_start": 1796836021, "current_period_end": 1799514421},
+            {"price": {"id": "price_std", "recurring": {"usage_type": "metered"}},
+             "current_period_start": 1796836020, "current_period_end": 1799514420},
+        ]}}
+    sub = gw.get_subscription("sub_1")
+    client.v1.subscriptions.retrieve.assert_called_once_with("sub_1")
+    assert (sub.id, sub.customer, sub.status, sub.price_ids, sub.period_start, sub.period_end, sub.test_clock) == (
+        "sub_1", "cus_1", "active", ("price_platform", "price_std"), 1796836020, 1799514420, "clock_1")
+
+
+def test_get_subscription_falls_back_to_the_first_item(client, gw):
+    client.v1.subscriptions.retrieve.return_value = {
+        "id": "sub_1", "customer": {"id": "cus_1"}, "status": "active", "test_clock": None,
+        "items": {"data": [{"price": {"id": "price_platform", "recurring": {"usage_type": "licensed"}},
+                            "current_period_start": 10, "current_period_end": 20}]}}
+    sub = gw.get_subscription("sub_1")
+    assert (sub.customer, sub.period_start, sub.period_end, sub.test_clock) == ("cus_1", 10, 20, None)
+
+
+def test_finalize_and_pay_skips_finalize_when_already_open(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_invoice(status="open"), _invoice(status="paid")]
+    client.v1.invoice_payments.list.return_value = {"data": []}
+    inv = gw.finalize_and_pay("in_1")
+    client.v1.invoices.finalize_invoice.assert_not_called()
+    client.v1.invoices.pay.assert_called_once_with("in_1")
+    assert inv.status == "paid"
+
+
+def test_finalize_and_pay_finalizes_a_draft_without_auto_advance(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_invoice(status="draft"), _invoice(status="paid")]
+    client.v1.invoices.finalize_invoice.return_value = {"id": "in_1", "status": "open"}
+    client.v1.invoice_payments.list.return_value = {"data": []}
+    gw.finalize_and_pay("in_1")
+    client.v1.invoices.finalize_invoice.assert_called_once_with("in_1", {"auto_advance": False})
+    client.v1.invoices.pay.assert_called_once_with("in_1")
+
+
+def test_finalize_and_pay_does_not_pay_twice(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_invoice(status="paid"), _invoice(status="paid")]
+    client.v1.invoice_payments.list.return_value = {"data": []}
+    gw.finalize_and_pay("in_1")
+    client.v1.invoices.finalize_invoice.assert_not_called()
+    client.v1.invoices.pay.assert_not_called()
+
+
+def test_hold_and_invoice_item(client, gw):
+    client.v1.invoice_items.create.return_value = {"id": "ii_9"}
+    gw.hold_invoice("in_1")
+    client.v1.invoices.update.assert_called_once_with("in_1", {"auto_advance": False})
+    item = gw.add_invoice_item(customer="cus_1", invoice_id="in_1", amount_cents=-100, description="Correction",
+                               metadata={"marginpulse_verification": "in_1"}, idempotency_key="in_1:0:-100")
+    assert item == "ii_9"
+    client.v1.invoice_items.create.assert_called_once_with({
+        "customer": "cus_1", "invoice": "in_1", "amount": -100, "currency": "usd", "description": "Correction",
+        "metadata": {"marginpulse_verification": "in_1"}}, {"idempotency_key": "mp-correction-in_1:0:-100"})
+
+
+def test_create_customer_sends_name_and_address_and_attaches_the_card(client, gw):
+    client.v1.customers.create.return_value = {"id": "cus_9"}
+    client.v1.payment_methods.attach.return_value = {"id": "pm_9"}
+    address = {"line1": "510 Townsend St", "city": "San Francisco", "state": "CA", "postal_code": "94103",
+               "country": "US"}
+    cid = gw.create_customer(name="Bluefin Health", email=None, metadata={"external_ref": "cc_bluefin"},
+                             test_clock="clock_1", payment_method="pm_card_visa", address=address)
+    assert cid == "cus_9"
+    client.v1.customers.create.assert_called_once_with({
+        "name": "Bluefin Health", "metadata": {"external_ref": "cc_bluefin"}, "address": address,
+        "test_clock": "clock_1"})
+    client.v1.payment_methods.attach.assert_called_once_with("pm_card_visa", {"customer": "cus_9"})
+    client.v1.customers.update.assert_called_once_with(
+        "cus_9", {"invoice_settings": {"default_payment_method": "pm_9"}})
+
+
+def test_create_subscription_charges_off_session_with_the_customer_card(client, gw):
+    client.v1.customers.retrieve.return_value = {"id": "cus_9", "invoice_settings": {"default_payment_method": "pm_9"}}
+    client.v1.subscriptions.create.return_value = {
+        "id": "sub_9", "customer": "cus_9", "status": "active", "test_clock": "clock_1",
+        "items": {"data": [
+            {"price": {"id": "price_platform", "recurring": {"usage_type": "licensed"}},
+             "current_period_start": 1, "current_period_end": 2},
+            {"price": {"id": "price_std", "recurring": {"usage_type": "metered"}},
+             "current_period_start": 1, "current_period_end": 2}]}}
+    sub = gw.create_subscription(customer="cus_9", price_ids=["price_platform", "price_std"],
+                                 metered_price_ids=["price_std"], metadata={"tenant_id": "aurva"})
+    client.v1.subscriptions.create.assert_called_once_with({
+        "customer": "cus_9",
+        "items": [{"price": "price_platform", "quantity": 1}, {"price": "price_std"}],
+        "metadata": {"tenant_id": "aurva"},
+        "default_payment_method": "pm_9",
+        "off_session": True,
+    })
+    assert sub.id == "sub_9" and sub.price_ids == ("price_platform", "price_std")
+
+
+def test_customer_now_uses_the_test_clock(client, gw, monkeypatch):
+    client.v1.customers.retrieve.return_value = {"id": "cus_1", "test_clock": "clock_1"}
+    client.v1.test_helpers.test_clocks.retrieve.return_value = {"id": "clock_1", "frozen_time": 1796836021}
+    assert gw.customer_now("cus_1") == 1796836021
+    client.v1.customers.retrieve.return_value = {"id": "cus_2", "test_clock": None}
+    monkeypatch.setattr(stripe_gateway.time, "time", lambda: 1234.9)
+    assert gw.customer_now("cus_2") == 1234
+
+
+def test_get_gateway_requires_a_key(monkeypatch):
+    monkeypatch.setattr(settings, "stripe_secret_key", None)
+    with pytest.raises(HTTPException) as err:
+        get_gateway()
+    assert err.value.status_code == 503 and err.value.detail == "Stripe is not configured"
+
+
+def test_get_gateway_returns_a_live_gateway(client, monkeypatch):
+    stripe_gateway._live_gateway.cache_clear()
+    monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_456")
+    monkeypatch.setattr(settings, "stripe_api_version", "2025-11-17.clover")
+    try:
+        assert isinstance(get_gateway(), LiveStripeGateway)
+        client.ctor.assert_called_once_with("sk_test_456", stripe_version="2025-11-17.clover")
+    finally:
+        stripe_gateway._live_gateway.cache_clear()
+
+
+def test_ensure_price_creates_a_graduated_metered_price_on_the_meter(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.billing.meters.list.return_value = {"data": [{"id": "mtr_1", "event_name": "voice_minutes"}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    spec = {"type": "metered", "meter_event_name": "voice_minutes", "interval": "month",
+            "tiers": [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": None, "unit_amount_cents": 9}]}
+    assert gw.ensure_price(lookup_key="mp_minutes_standard_v1", product_name="Voice minutes", spec=spec) == "price_new"
+    client.v1.prices.create.assert_called_once_with({
+        "currency": "usd", "lookup_key": "mp_minutes_standard_v1", "product_data": {"name": "Voice minutes"},
+        "recurring": {"interval": "month", "usage_type": "metered", "meter": "mtr_1"},
+        "billing_scheme": "tiered", "tiers_mode": "graduated",
+        "tiers": [{"up_to": 10000, "unit_amount_decimal": "12"}, {"up_to": "inf", "unit_amount_decimal": "9"}]})
+    client.v1.billing.meters.create.assert_not_called()
+
+
+def test_ensure_price_reuses_the_lookup_key(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_old"}]}
+    spec = {"type": "licensed", "unit_amount": 50000, "interval": "month"}
+    assert gw.ensure_price(lookup_key="mp_platform_fee_v1", product_name="Platform fee", spec=spec) == "price_old"
+    client.v1.prices.create.assert_not_called()
+
+
+def test_schedule_plan_change_keeps_the_current_phase_until_effective_at(client, gw):
+    client.v1.subscriptions.retrieve.return_value = {
+        "id": "sub_1", "schedule": None,
+        "items": {"data": [
+            {"price": {"id": "price_platform", "recurring": {"usage_type": "licensed"}}, "quantity": 1},
+            {"price": {"id": "price_std", "recurring": {"usage_type": "metered"}}}]}}
+    client.v1.subscription_schedules.create.return_value = {
+        "id": "sub_sched_1", "current_phase": {"start_date": 100, "end_date": 200},
+        "phases": [{"start_date": 100, "end_date": 200, "discounts": [{"coupon": "co_1", "discount": None}]}]}
+    client.v1.prices.retrieve.side_effect = lambda p: {"id": p, "recurring": {
+        "usage_type": "metered" if p == "price_prem" else "licensed"}}
+    sid = gw.schedule_plan_change(subscription_id="sub_1", new_price_ids=["price_platform", "price_prem"],
+                                  effective_at=200, idempotency_key="deal_1")
+    assert sid == "sub_sched_1"
+    client.v1.subscription_schedules.create.assert_called_once_with(
+        {"from_subscription": "sub_1"}, {"idempotency_key": "mp-schedule-deal_1"})
+    client.v1.subscription_schedules.update.assert_called_once_with("sub_sched_1", {
+        "end_behavior": "release", "proration_behavior": "none",
+        "phases": [
+            {"items": [{"price": "price_platform", "quantity": 1}, {"price": "price_std"}],
+             "start_date": 100, "end_date": 200, "discounts": [{"coupon": "co_1"}]},
+            {"items": [{"price": "price_platform", "quantity": 1}, {"price": "price_prem"}],
+             "duration": {"interval": "month", "interval_count": 1}},
+        ]})
+
+
+def test_checkout_session_collects_address_and_omits_metered_quantity(client, gw):
+    client.v1.checkout.sessions.create.return_value = {"url": "https://checkout.stripe.com/c/pay/cs_1"}
+    url = gw.create_checkout_session(price_ids=["price_platform", "price_std"], metered_price_ids=["price_std"],
+                                     success_url="https://app/ok", cancel_url="https://app/no", metadata={"a": "b"})
+    assert url == "https://checkout.stripe.com/c/pay/cs_1"
+    params = client.v1.checkout.sessions.create.call_args.args[0]
+    assert params["mode"] == "subscription" and params["billing_address_collection"] == "required"
+    assert params["line_items"] == [{"price": "price_platform", "quantity": 1}, {"price": "price_std"}]
+    assert params["metadata"] == {"a": "b"}

@@ -1,0 +1,62 @@
+/* =========================================================================
+   S3 Deal Desk (UX spec §5; visuals from docs/design/prototype.html #deals).
+   Page-local: imported by the Deal Desk only. Tokens and shared components (verdict, math, seg, dialog, strip,
+   counter, gate, actor) live in app/globals.css.
+   ========================================================================= */
+
+.deals{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.deal-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px;align-items:start}
+
+/* ---------- request form ---------- */
+.pct-row{display:flex;align-items:center;gap:16px}
+.pct-row .control{width:128px;flex:none}
+.pct-row .input{padding-right:36px;font-variant-numeric:tabular-nums;font-weight:600}
+.req-by{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:var(--r-md);background:var(--surface-sunken);flex-wrap:wrap;overflow-wrap:anywhere}
+.form-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding-top:4px}
+.form-foot .btn .ic{font-size:16px}
+
+/* ---------- plan options (R-48: each plan shows its tiers and fee) ---------- */
+.seg.plan-opts.block{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;padding:0;background:none;border-radius:0;margin-bottom:6px}
+.seg.plan-opts.block [role="radio"]{height:auto;min-height:44px;padding:12px 14px;border:1.5px solid var(--line);border-radius:var(--r-md);background:var(--surface);flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;white-space:normal;text-align:left;font-weight:500}
+.seg.plan-opts.block [role="radio"]:hover{border-color:var(--line-strong)}
+.seg.plan-opts.block [aria-checked="true"]{border-color:var(--brand-700);background:var(--brand-100);box-shadow:none}
+.seg.plan-opts.block [role="radio"]:focus-visible{border-radius:var(--r-md);box-shadow:var(--focus-ring)}
+.po-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;font-family:var(--font-display);font-weight:700;color:var(--text-primary)}
+.po-tiers,.po-fee{font-size:var(--fs-12);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+
+/* ---------- verdict extras ---------- */
+.verdict-dates{display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border-radius:var(--r-md);background:var(--brand-100);color:var(--brand-1100);margin-bottom:16px;font-weight:600}
+.verdict-dates .ic{font-size:18px;flex:none;margin-top:1px}
+.verdict .math{margin-top:4px}
+
+/* ---------- pending approvals ---------- */
+.pend-list{list-style:none;margin:0;padding:0 24px 12px}
+.pend-list li{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;padding:14px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.pend-list li:last-child{border-bottom:0}
+.pend-main{min-width:0;flex:1 1 280px}
+.pend-sub{font-size:var(--fs-12);color:var(--text-muted);margin-top:4px;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
+.pend-actions{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.card-head h2[tabindex="-1"]:focus{outline:none}
+.card-head h2[tabindex="-1"]:focus-visible{box-shadow:var(--focus-ring);border-radius:4px}
+
+/* ---------- request history ---------- */
+.deal-hist .hist-verdict{white-space:normal;min-width:220px}
+.hist-fix{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;max-width:360px}
+.hist-fix>.small{color:var(--critical-text);flex:1 1 180px}
+.hist-fix .btn .ic{font-size:14px}
+
+/* ---------- approve dialog ---------- */
+.approve-field{margin:20px 0 0}
+
+/* ---------- responsive (UX spec §9) ---------- */
+@media (max-width:1279px){ .deal-grid{grid-template-columns:minmax(0,1fr)} }
+@container page (max-width:1100px){ .deal-grid{grid-template-columns:minmax(0,1fr)} }
+@media (max-width:767px){
+  .form-foot.sticky{position:sticky;bottom:0;z-index:5;background:var(--surface);margin:0 -24px -24px;padding:12px 24px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);border-radius:0 0 var(--r-lg) var(--r-lg)}
+  .form-foot.sticky .btn{flex:1;min-height:44px}
+  .pend-actions{align-items:stretch;width:100%}
+  .pend-actions .btn{min-height:44px}
+}
+@media (max-width:420px){ .pct-row{flex-wrap:wrap} .pct-row .control{width:100%} }
+/* A click on the aria-disabled submit for a blocked plan change flags its reason (Task 19 minor). */
+.form-foot .hint-flag{color:var(--critical-text);font-weight:600}

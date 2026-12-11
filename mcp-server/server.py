@@ -1,7 +1,10 @@
+import dataclasses
 import json
 import os
 import uuid
+from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.analytics import (
@@ -13,7 +16,11 @@ from app.analytics import (
 from app.billing import configured_api_key, hash_api_key, record_usage, request_fingerprint
 from app.database import SessionLocal
 from app.main import initialize_database
-from app.models import APIKey, UsageEvent
+from app import deals, money
+from app.deps import Principal
+from app.margin import cost_basis, customer_snapshot
+from app.models import APIKey, EndCustomer, MarginPolicy, PricingPlan, UsageEvent
+from app.stripe_gateway import get_gateway
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("MarginPulse")
@@ -92,6 +99,73 @@ def simulate_pricing(rows: list[dict], price_increase_pct: float, idempotency_ke
     customer_id = _tenant(api_key)
     result = simulate_pricing_service(rows, price_increase_pct)
     return _record(customer_id, "pricing_simulation", 1, result, idempotency_key, {"rows": rows, "price_increase_pct": price_increase_pct})
+
+
+def _gateway():
+    return get_gateway()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _customer(db, tenant_id: str, customer_ref: str) -> EndCustomer | None:
+    return db.scalar(select(EndCustomer).where(EndCustomer.tenant_id == tenant_id, EndCustomer.external_ref == customer_ref))
+
+
+def _error(message: str) -> dict:
+    return {"status": "error", "error": message}
+
+
+@mcp.tool()
+def get_margin(customer_ref: str, api_key: str | None = None) -> dict:
+    """Current-period margin snapshot for an end customer, with the cost basis and minimum viable price."""
+    tenant_id = _tenant(api_key)
+    with SessionLocal() as db:
+        ec = _customer(db, tenant_id, customer_ref)
+        if ec is None:
+            return _error(f"unknown customer '{customer_ref}'")
+        pol = db.get(MarginPolicy, tenant_id)
+        plan = db.scalar(select(PricingPlan).where(PricingPlan.tenant_id == tenant_id, PricingPlan.plan_key == ec.plan_key))
+        if pol is None or plan is None:
+            return _error("margin policy or pricing plan not configured")
+        snapshot = dataclasses.asdict(customer_snapshot(db, ec=ec, policy=pol, plan=plan))
+        basis = cost_basis(db, tenant_id=tenant_id, end_customer_id=ec.id, now=_now(), policy=pol)
+        return {**snapshot, "basis": dataclasses.asdict(basis),
+                "min_price_micros_per_min": money.min_price_micros(basis.micros_per_min, pol.floor_bps)}
+
+
+def _propose(api_key: str | None, customer_ref: str, **request) -> dict:
+    tenant_id = _tenant(api_key)
+    principal = Principal(tenant_id, "agent", "agent:mcp", "integration")
+    try:
+        gateway = _gateway()
+    except HTTPException as exc:
+        return _error(str(exc.detail))
+    with SessionLocal() as db:
+        ec = _customer(db, tenant_id, customer_ref)
+        if ec is None:
+            return _error(f"unknown customer '{customer_ref}'")
+        try:
+            deal = deals.submit_request(db, gateway, principal=principal, end_customer_id=ec.id,
+                                        requester_kind="agent", now=_now(), **request)
+        except HTTPException as exc:
+            return _error(str(exc.detail))
+        item = deals.deal_item(db, deal)
+        return {"deal_id": deal.id, "status": deal.status,
+                "explanation": (deal.decision_json or {}).get("explanation"), "effective_at": item["effective_at"]}
+
+
+@mcp.tool()
+def propose_discount(customer_ref: str, percent_off: int, duration: str = "once", api_key: str | None = None) -> dict:
+    """Propose a discount. The margin policy decides; an agent can never approve an override."""
+    return _propose(api_key, customer_ref, kind="discount", percent_off=percent_off, duration=duration, plan_key=None)
+
+
+@mcp.tool()
+def propose_reprice(customer_ref: str, plan_key: str, api_key: str | None = None) -> dict:
+    """Propose moving a customer to another plan, effective after the notice period."""
+    return _propose(api_key, customer_ref, kind="reprice", percent_off=None, duration=None, plan_key=plan_key)
 
 
 if __name__ == "__main__":

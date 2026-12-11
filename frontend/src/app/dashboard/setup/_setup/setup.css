@@ -1,0 +1,46 @@
+/* =========================================================================
+   S6 Setup (UX spec §5 S6; visuals from docs/design/prototype.html #setup).
+   Page-local: imported by the Setup screen only. Shared pieces (CodeTabs, seg, gate, co-form) live in globals.css.
+   ========================================================================= */
+
+.setup{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.setup-chips{display:flex;gap:8px;flex-wrap:wrap}
+.steps{list-style:none;margin:0;padding:0;display:grid;gap:16px}
+.step{display:grid;grid-template-columns:40px minmax(0,1fr);gap:16px;padding:20px 24px}
+.step-num{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-family:var(--font-display);font-weight:800;background:var(--surface-sunken);color:var(--text-secondary);font-size:var(--fs-16)}
+.step.done .step-num{background:var(--good-tint);color:var(--good-text)}
+.step-main{min-width:0}
+.step-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-height:40px}
+.step-status{display:flex;align-items:center;gap:8px;color:var(--text-secondary);margin-top:4px;flex-wrap:wrap}
+.step-note{font-size:var(--fs-12);color:var(--text-muted);margin-top:10px}
+.step-link{display:inline-flex;align-items:center;gap:6px;margin-top:8px;font-weight:600}
+
+/* live checks: icon + the API's own words */
+.checks{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:6px}
+.check{display:flex;align-items:flex-start;gap:8px;color:var(--text-secondary);overflow-wrap:anywhere}
+.check>.ic{font-size:18px;flex:none;margin-top:1px}
+.check.ok{color:var(--good-text);font-weight:600}
+.check.fail{color:var(--critical-text);font-weight:600}
+.check.wait>.ic{color:var(--brand-700)}
+
+.key-row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:12px;font-size:var(--fs-12);color:var(--text-secondary)}
+.tier-mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
+.tier-mini>div{border:1px solid var(--line);border-radius:var(--r-md);padding:12px 14px;font-size:var(--fs-12);color:var(--text-secondary);font-variant-numeric:tabular-nums;display:flex;flex-direction:column;gap:2px}
+.tier-mini strong{font-family:var(--font-display);color:var(--text-primary);font-size:var(--fs-14);margin-bottom:2px}
+.mode-row{margin-top:12px}
+.mode-desc{font-size:var(--fs-12);color:var(--text-muted);margin-top:8px;max-width:560px}
+.step .gate{margin-top:6px}
+
+.setup-side{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.4fr);gap:16px;align-items:start}
+.setup-side .card{padding:20px 24px}
+.setup-side h2{margin-bottom:6px}
+.setup-side p{color:var(--text-secondary)}
+.side-checkout .co-form{margin-top:16px}
+
+@container page (max-width:1000px){ .setup-side{grid-template-columns:minmax(0,1fr)} .tier-mini{grid-template-columns:minmax(0,1fr)} }
+@media (max-width:767px){
+  .step{padding:16px;grid-template-columns:32px minmax(0,1fr);gap:12px}
+  .step-num{width:32px;height:32px;font-size:var(--fs-14)}
+  .seg.mode{display:flex;flex-direction:column;border-radius:var(--r-lg)}
+  .seg.mode [role="radio"]{justify-content:flex-start;border-radius:var(--r-md)}
+}

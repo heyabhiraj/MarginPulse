@@ -1,0 +1,58 @@
+/* =========================================================================
+   S5 Audit trail (UX spec §5 S5; visuals from docs/design/prototype.html #audit).
+   Page-local: imported by the Audit screen only. Tokens, pills and empty states live in app/globals.css.
+   ========================================================================= */
+
+.audit{display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
+.audit>.page-head{margin-bottom:4px}
+.chain{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.chain-row,.chain-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.chain-note{font-size:var(--fs-12)}
+.chain-reason{color:var(--critical-text);overflow-wrap:anywhere}
+.audit-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.audit-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.fchip{height:36px;padding:0 14px;border-radius:var(--r-pill);border:1px solid var(--line-strong);background:var(--surface);font-weight:600;color:var(--text-secondary);display:inline-flex;align-items:center;gap:8px;cursor:pointer;transition:background var(--t-fast),border-color var(--t-fast),color var(--t-fast)}
+.fchip:hover{border-color:var(--brand-700);color:var(--text-primary)}
+.fchip[aria-pressed="true"]{background:var(--brand-900);border-color:var(--brand-900);color:#fff}
+.fchip:focus-visible{border-radius:var(--r-pill)}
+.audit .search{width:280px;max-width:100%}
+
+/* ---------- timeline ---------- */
+.tl-day{font-family:var(--font-display);font-weight:700;font-size:var(--fs-14);color:var(--text-secondary);padding:16px 24px 6px;display:flex;gap:8px;align-items:center}
+.tl{list-style:none;margin:0;padding:0 24px 8px}
+.ev{display:grid;grid-template-columns:52px 32px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px 0;border-bottom:1px solid var(--line)}
+.ev:last-child{border-bottom:0}
+.ev time{color:var(--text-muted);font-size:var(--fs-12);padding-top:6px;font-variant-numeric:tabular-nums}
+.ev-ic{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:var(--surface-sunken);color:var(--text-secondary);font-size:16px}
+.ev-ic.agent{background:#eef1fb;color:#2f3f8f}
+.ev-ic.user{background:var(--brand-100);color:var(--brand-900)}
+.ev-text{padding-top:5px;overflow-wrap:anywhere}
+.ev-meta{font-size:var(--fs-12);color:var(--text-muted);margin-top:2px;overflow-wrap:anywhere}
+.ev-toggle{height:32px;padding:0 10px;border:0;background:none;border-radius:var(--r-sm);color:var(--brand-700);font-weight:600;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer}
+.ev-toggle:hover{background:var(--brand-100)}
+.ev-toggle .ic{transition:transform var(--t-fast)}
+.ev-toggle[aria-expanded="true"] .ic{transform:rotate(90deg)}
+.ev-details{grid-column:3/-1;background:var(--surface-sunken);border-radius:var(--r-md);padding:12px 16px;margin-top:4px}
+.ev-details dl{display:grid;grid-template-columns:minmax(120px,max-content) minmax(0,1fr);gap:6px 16px;margin:0;font-size:var(--fs-12)}
+.ev-details dt{color:var(--text-muted)}
+.ev-details dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ev-raw{margin-top:10px}
+.ev-details pre{margin:10px 0 0;padding:12px;border-radius:var(--r-sm);background:#0f1f1c;color:#e6f2ea;font-size:var(--fs-12);overflow:auto;max-height:260px}
+.gap-row{display:flex;gap:10px;align-items:center;padding:12px 14px;margin:8px 0;border-radius:var(--r-md);border:1px dashed var(--critical);background:var(--critical-tint);color:var(--critical-text);font-weight:600;font-size:var(--fs-12)}
+.gap-row:focus{outline:none}
+.gap-row:focus-visible{box-shadow:var(--focus-ring)}
+
+@media (max-width:767px){ .chain{align-items:flex-start} .chain-row,.chain-note{justify-content:flex-start} }
+@media (max-width:639px){
+  .ev{grid-template-columns:32px minmax(0,1fr)}
+  .ev time{grid-column:2;padding-top:0;order:3}
+  .ev-toggle{grid-column:2;justify-self:start;order:4}
+  .ev-details{grid-column:1/-1;order:5}
+  .audit .search,.audit-search{width:100%}
+  .tl{padding:0 16px 8px}
+  .tl-day{padding:16px 16px 6px}
+}
+@media (prefers-reduced-motion: reduce){
+  .ev-toggle .ic,.fchip{transition:none}
+}

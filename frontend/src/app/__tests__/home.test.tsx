@@ -6,19 +6,25 @@ import Home from "../page";
 afterEach(cleanup);
 
 describe("marketing homepage", () => {
-  it("introduces the product and links to the dashboard", () => {
+  it("leads with the Margin Guard pitch and links to the dashboard", () => {
     render(<Home />);
 
-    expect(screen.getByRole("heading", { name: /know what every customer actually earns/i })).toBeTruthy();
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe("Your voice agents are priced per minute. Your costs aren't.");
+    expect(
+      screen.getByText("MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong."),
+    ).toBeTruthy();
     expect(screen.getByRole("link", { name: /open dashboard/i }).getAttribute("href")).toBe("/dashboard");
     expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeTruthy();
   });
 
-  it("includes the FAQs and keeps product assumptions explicit", () => {
+  it("keeps the FAQs, with the Margin Guard answers", () => {
     render(<Home />);
 
     const faq = screen.getByRole("region", { name: /before you dive in/i });
-    expect(within(faq).getByText(/does the pricing simulator predict churn/i)).toBeTruthy();
-    expect(within(faq).getByText(/is the sample data real/i)).toBeTruthy();
+    expect(within(faq).getByText(/what does marginpulse check/i)).toBeTruthy();
+    expect(within(faq).getByText(/what happens in shadow mode/i)).toBeTruthy();
+    expect(within(faq).getByText(/is the demo data real/i)).toBeTruthy();
+    expect(within(faq).getByText(/quick check from a csv/i)).toBeTruthy();
   });
 });

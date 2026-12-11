@@ -1,0 +1,56 @@
+/* =========================================================================
+   S4 Invoices + verification drawer (UX spec §5 S4; visuals from docs/design/prototype.html #invoices).
+   Page-local: imported by the Invoices screen only. Tokens, stepper, strip, drawer, dialog, gate and counter
+   live in app/globals.css.
+   ========================================================================= */
+
+.inv{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.inv>.page-head{margin-bottom:0}
+.min-pair{display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.min-pair .diff{color:var(--critical-text);font-weight:700;display:inline-flex;align-items:center;gap:2px}
+.after-pill{font-size:var(--fs-12);color:var(--text-muted);margin-left:6px;font-variant-numeric:tabular-nums}
+.inv-id{display:block;font-size:var(--fs-12);color:var(--text-muted);font-weight:400}
+.only-cards{display:none!important}
+.inv-table code{font-size:var(--fs-12)}
+
+/* ---------- drawer ---------- */
+.inv-title-id{font-size:var(--fs-14);font-weight:600}
+.inv-hold{margin-bottom:20px}
+.diff-table th,.diff-table td{padding:8px 10px!important}
+.diff-table th:first-child,.diff-table td:first-child{padding-left:0!important}
+.diff-table th:last-child,.diff-table td:last-child{padding-right:0!important}
+.diff-pos{color:var(--critical-text);font-weight:700}
+.diff-row-total th,.diff-row-total td{font-weight:700;border-top:1px solid var(--line-strong)}
+.cause{margin-top:16px}
+.cause-text{flex:1;min-width:200px;display:grid;gap:4px}
+.footnote{font-size:var(--fs-12);color:var(--text-muted);margin-top:12px;line-height:1.5}
+.inv-done{display:flex;gap:6px;align-items:center;color:var(--good-text)}
+.gate-foot{flex-basis:100%;font-size:var(--fs-12);color:var(--text-muted);display:flex;gap:6px;align-items:center}
+.inv-err{flex-basis:100%}
+.release-field{margin-top:16px}
+
+/* ---------- status legend ---------- */
+.legend-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px 24px;padding:0 24px 24px;list-style:none;margin:0}
+.legend-grid li{display:flex;flex-direction:column;gap:4px;align-items:flex-start;font-size:var(--fs-12);color:var(--text-secondary)}
+.inv details.card>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 24px;border-radius:var(--r-lg)}
+.inv details.card>summary::-webkit-details-marker{display:none}
+.inv details.card>summary .ic{transition:transform var(--t-fast)}
+.inv details.card[open]>summary .ic{transform:rotate(180deg)}
+
+/* ---------- responsive (UX spec §9): table → stacked cards below 640px ---------- */
+@media (max-width:639px){
+  .inv .dt.cards thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
+  .inv .dt.cards,.inv .dt.cards tbody{display:block}
+  .inv .dt.cards tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name go" "bar go" "status go";gap:8px 12px;padding:16px;border-bottom:1px solid var(--line)}
+  .inv .dt.cards tbody tr:last-child{border-bottom:0}
+  .inv .dt.cards tbody tr>*{padding:0!important;border:0!important}
+  .inv .dt.cards .c-name{grid-area:name;white-space:normal}
+  .inv .dt.cards .c-margin{grid-area:bar;text-align:left}
+  .inv .dt.cards .c-status{grid-area:status}
+  .inv .dt.cards .c-go{grid-area:go;align-self:center}
+  .inv .dt.cards .c-hide{display:none}
+  .inv .dt.cards .only-cards{display:block!important}
+}
+@media (prefers-reduced-motion: reduce){
+  .inv details.card>summary .ic{transition:none}
+}

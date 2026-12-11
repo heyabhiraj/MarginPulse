@@ -17,7 +17,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    environment:
+    environment: &backend-env
       APP_ENV: ${APP_ENV:-development}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
       DATABASE_URL: postgresql+psycopg://marginpulse:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/marginpulse
@@ -25,13 +25,23 @@ services:
       DEMO_CUSTOMER_ID: ${DEMO_CUSTOMER_ID:-demo}
       DEMO_EMAIL: ${DEMO_EMAIL:-owner@example.com}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-mp_demo_password_change_me}
+      DEMO_SALES_EMAIL: ${DEMO_SALES_EMAIL:-sales@aurva.example}
+      DEMO_SALES_PASSWORD: ${DEMO_SALES_PASSWORD:-mp_demo_password_change_me}
+      DEMO_CONSOLE: ${DEMO_CONSOLE:-false}
       SESSION_SECRET: ${SESSION_SECRET:-replace-this-demo-session-secret}
       DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://localhost:3000}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:-}
+      STRIPE_API_VERSION: ${STRIPE_API_VERSION:-}
       STRIPE_METER_EVENT_NAME: ${STRIPE_METER_EVENT_NAME:-marginpulse_usage}
+      VOICE_METER_EVENT_NAME: ${VOICE_METER_EVENT_NAME:-voice_minutes}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
+      WORKER_INTERVAL_SECONDS: ${WORKER_INTERVAL_SECONDS:-2.0}
+      VERIFICATION_RECHECK_SECONDS: ${VERIFICATION_RECHECK_SECONDS:-30}
+      VERIFICATION_MAX_WAIT_SECONDS: ${VERIFICATION_MAX_WAIT_SECONDS:-3000}
       CUSTOMER_ANALYSIS_UNIT_PRICE: ${CUSTOMER_ANALYSIS_UNIT_PRICE:-0.05}
       PRICING_SIMULATION_PRICE: ${PRICING_SIMULATION_PRICE:-0.25}
       LEAKAGE_REPORT_PRICE: ${LEAKAGE_REPORT_PRICE:-1.00}
@@ -48,6 +58,16 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
 
   frontend:
     build:

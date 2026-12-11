@@ -1,5 +1,44 @@
 # Architecture and operational flow
 
+Margin Guard (design spec section 7). Every call is stored in a hash-chained ledger, claimed into meter batches, and sent to Stripe by the worker. Stripe webhooks drive invoice verification; deals are checked by a pure policy function before anything reaches Stripe.
+
+```text
+Voice platform / simulator ──POST /api/v1/calls──► FastAPI ─► calls (ledger, chained) ─┐
+AI agent (MCP stdio) ─────────────────────────────►   │                                │ claim
+Dashboard (Next.js, session cookie) ──────────────►   │                                ▼
+                                                      │                         meter_batches
+                                                      │                                │ send (worker)
+                                                      ├─ policy (pure) ◄─ deals ──► Stripe: Coupon / Schedule
+                                                      ├─ margin (read models)          ▼
+Stripe ──webhooks──► /api/v1/billing/webhook ─► dispatcher ─► verification ─► Stripe: hold / item / finalize / pay
+Worker process (python -m app.worker): claim+send meter batches · recheck waiting verifications · legacy outbox
+```
+
+## Modules (backend `app/`)
+
+| Module | Responsibility | Depends on |
+|---|---|---|
+| `money.py` | parse USD to micros; graduated tier charge; rounding helpers | none |
+| `chain.py` | append to / verify a per-tenant hash chain | models |
+| `audit.py` | `record_audit(...)` (uses chain) | chain |
+| `calls.py` | validate + ingest call records | money, chain, models |
+| `stripe_gateway.py` | the only module that imports `stripe`; a Protocol plus real implementation | stripe SDK |
+| `metering.py` | claim batches, send via gateway, backoff, dead-letter | gateway, models |
+| `catalog.py` | ensure meter/products/prices; seed demo clock and customers | gateway |
+| `margin.py` | cost basis, per-customer snapshot, status | money, models |
+| `policy.py` | pure R1/R2 functions, no DB, no Stripe | money |
+| `deals.py` | evaluate/submit/override requests; apply via gateway | policy, margin, gateway, audit |
+| `verification.py` | R4 state machine | money, gateway, audit |
+| `webhooks.py` | event dispatch (including legacy handling) | verification, models |
+| `deps.py` | auth dependencies (`authenticate`, `require_dashboard_user`, `current_principal`) | models, security |
+| `routers/*.py` | thin HTTP layers: calls, margin, deals, invoices, audit, setup, demo | services |
+| `demo.py` | simulator, stripe-sync check, clock advance, duplicate injection (dev only) | calls, gateway |
+| `worker.py` | loop | metering, verification, billing |
+
+`main.py` keeps the app, middleware and legacy routes and includes the routers; the meter worker lives in `worker.py` so scaling the API never creates duplicate senders. Failure behaviour (fail closed wherever money moves) and the security posture are in spec section 10.
+
+## Original MVP internals (CSV analytics)
+
 ```text
 Next.js dashboard ── session cookie ──┐
 REST clients ─────── API key ─────────┼─ FastAPI ─ shared app.analytics ─ PostgreSQL

@@ -1,0 +1,191 @@
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.audit import record_audit
+from app.clock import get_now
+from app.config import settings
+from app.database import get_db
+from app.deps import Principal, current_principal, require_finance_admin, require_session
+from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan
+from app.stripe_gateway import StripeGateway, get_gateway, get_optional_gateway
+
+log = logging.getLogger(__name__)
+router = APIRouter()
+
+UNKNOWN_COUNTRY = "ZZ"
+
+
+class ModeBody(BaseModel):
+    mode: Literal["shadow", "enforce"]
+
+
+class CheckoutBody(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    country: str = Field(pattern=r"^[A-Za-z]{2}$")
+    external_ref: str = Field(min_length=1, max_length=100)
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _policy(db: Session, tenant_id: str) -> MarginPolicy:
+    policy = db.get(MarginPolicy, tenant_id)
+    if policy is None:
+        raise HTTPException(status_code=404, detail="Margin policy not configured")
+    return policy
+
+
+def _stripe_check(gateway: StripeGateway | None) -> dict:
+    """Never raises and never echoes the key or raw exception text."""
+    if gateway is None:
+        return {"key": "stripe", "ok": False, "detail": "Add STRIPE_SECRET_KEY to .env"}
+    try:
+        summary = gateway.account_summary()
+        label = "Live mode" if summary.get("livemode") else "Test mode"
+        return {"key": "stripe", "ok": True, "detail": f"{label} · {summary['id']}"}
+    except Exception:  # noqa: BLE001 - detail is deliberately generic
+        log.warning("Stripe account check failed", exc_info=True)
+        return {"key": "stripe", "ok": False, "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
+
+
+@router.get("/api/v1/setup/status")
+def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), principal: Principal = Depends(current_principal),
+                 db: Session = Depends(get_db), now: datetime = Depends(get_now)):
+    tid = principal.tenant_id
+    policy = _policy(db, tid)
+
+    plans = {p.plan_key: p for p in db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all()}
+    plans_ok = all(k in plans and plans[k].stripe_metered_price_id for k in ("standard", "premium"))
+
+    if policy.first_call_at is not None:
+        elapsed = max(0, int((now - _aware(policy.first_call_at)).total_seconds()))
+        first_call = {"key": "first_call", "ok": True, "detail": f"First call received {elapsed}s ago"}
+    else:
+        first_call = {"key": "first_call", "ok": False, "detail": "Waiting for your first call…"}
+
+    # Global: BillingEvent has no tenant_id; reflects Stripe events for the whole deployment (one Stripe account per deployment).
+    last_event = db.scalar(select(func.max(BillingEvent.created_at)))
+    webhook_age = None if last_event is None else max(0, int((now - _aware(last_event)).total_seconds()))
+    webhooks_ok = webhook_age is not None and _aware(last_event) >= now - timedelta(hours=24)
+
+    dead = db.scalar(select(func.count()).select_from(MeterBatch).where(
+        MeterBatch.tenant_id == tid, MeterBatch.status == "dead")) or 0
+
+    checks = [
+        _stripe_check(gateway),
+        {"key": "meter", "ok": bool(policy.stripe_meter_id),
+         "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
+         else "Meter voice_minutes not found — run make stripe-bootstrap"},
+        {"key": "plans", "ok": plans_ok,
+         "detail": "Standard, Premium synced" if plans_ok else "Run make stripe-bootstrap to create plans"},
+        first_call,
+        {"key": "webhooks", "ok": webhooks_ok,
+         "detail": f"Last Stripe event {webhook_age}s ago" if webhooks_ok
+         else ("No Stripe events yet — run make webhooks" if webhook_age is None
+               else f"Last Stripe event {webhook_age}s ago")},
+        {"key": "meter_delivery", "ok": dead == 0,
+         "detail": "All usage delivered to Stripe" if dead == 0
+         else f"{dead} meter batches failed — check Stripe key"},
+    ]
+    ttfc = None
+    if policy.first_call_at is not None:
+        ttfc = int((_aware(policy.first_call_at) - _aware(policy.created_at)).total_seconds())
+    return {
+        "checks": checks,
+        "mode": policy.enforcement_mode,
+        "time_to_first_call_seconds": ttfc,
+        "policy": {
+            "floor_bps": policy.floor_bps, "notice_days": policy.notice_days,
+            "default_cost_micros_per_min": policy.default_cost_micros_per_min,
+            "min_basis_minutes": policy.min_basis_minutes,
+        },
+    }
+
+
+@router.put("/api/v1/setup/mode")
+def set_mode(body: ModeBody, principal: Principal = Depends(require_finance_admin), db: Session = Depends(get_db)):
+    policy = _policy(db, principal.tenant_id)
+    previous = policy.enforcement_mode
+    policy.enforcement_mode = body.mode
+    record_audit(db, tenant_id=principal.tenant_id, actor=principal.actor, actor_kind=principal.kind,
+                 action="policy.mode_changed", subject_type="margin_policy", subject_id=principal.tenant_id,
+                 details={"from": previous, "to": body.mode})
+    db.commit()
+    return {"mode": policy.enforcement_mode}
+
+
+@router.post("/api/v1/setup/checkout-link")
+def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_session),
+                  db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway)):
+    tid = principal.tenant_id
+    if db.scalar(select(EndCustomer.id).where(EndCustomer.tenant_id == tid, EndCustomer.external_ref == body.external_ref)):
+        raise HTTPException(status_code=409, detail="A customer with this external reference already exists")
+    standard = db.get(PricingPlan, (tid, "standard"))
+    if standard is None or not standard.stripe_metered_price_id or not standard.stripe_platform_price_id:
+        raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap")
+    country = body.country.upper()
+    origin = settings.dashboard_origin.rstrip("/")
+    try:
+        url = gateway.create_checkout_session(
+            price_ids=[standard.stripe_platform_price_id, standard.stripe_metered_price_id],
+            metered_price_ids=[standard.stripe_metered_price_id],
+            success_url=f"{origin}/dashboard?checkout=success",
+            cancel_url=f"{origin}/dashboard/setup?checkout=cancelled",
+            metadata={"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country},
+        )
+    except Exception:  # noqa: BLE001 - never leak Stripe error text
+        log.warning("Checkout session creation failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Stripe could not create the Checkout session")
+    record_audit(db, tenant_id=tid, actor=principal.actor, actor_kind=principal.kind,
+                 action="checkout.link_created", subject_type="checkout", subject_id=body.external_ref,
+                 details={"external_ref": body.external_ref, "name": body.name, "country": country})
+    db.commit()
+    return {"url": url}
+
+
+@router.post("/api/v1/setup/sync-stripe")
+def sync_stripe(principal: Principal = Depends(require_finance_admin), db: Session = Depends(get_db),
+                gateway: StripeGateway = Depends(get_gateway)):
+    tid = principal.tenant_id
+    plan_by_price = {p.stripe_metered_price_id: p.plan_key for p in db.scalars(
+        select(PricingPlan).where(PricingPlan.tenant_id == tid)).all() if p.stripe_metered_price_id}
+    if not plan_by_price:
+        raise HTTPException(status_code=409, detail="Plans are not synced — run make stripe-bootstrap")
+    try:
+        subs = gateway.list_managed_subscriptions(price_ids=list(plan_by_price))
+    except Exception:  # noqa: BLE001
+        log.warning("Listing Stripe subscriptions failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Stripe could not list subscriptions")
+    # Global on purpose: stripe_customer_id / stripe_subscription_id are globally unique, so a Stripe customer
+    # can belong to only one tenant; importing it into a second tenant would violate the constraint.
+    known_subs = set(db.scalars(select(EndCustomer.stripe_subscription_id)).all())
+    known_customers = set(db.scalars(select(EndCustomer.stripe_customer_id)).all())
+    imported = 0
+    for sub in subs:
+        if sub.id in known_subs or sub.customer in known_customers:
+            continue
+        plan_key = next((plan_by_price[p] for p in sub.price_ids if p in plan_by_price), None)
+        if plan_key is None:
+            continue
+        ec = EndCustomer(
+            tenant_id=tid, external_ref=sub.customer, name=sub.customer, country=UNKNOWN_COUNTRY,
+            plan_key=plan_key, stripe_customer_id=sub.customer, stripe_subscription_id=sub.id,
+            stripe_clock_id=sub.test_clock, period_start=sub.period_start, period_end=sub.period_end)
+        db.add(ec)
+        db.flush()
+        known_subs.add(sub.id)
+        known_customers.add(sub.customer)
+        record_audit(db, tenant_id=tid, actor=principal.actor, actor_kind=principal.kind,
+                     action="customer.imported", subject_type="end_customer", subject_id=ec.id,
+                     details={"stripe_customer_id": sub.customer, "stripe_subscription_id": sub.id,
+                              "plan_key": plan_key})
+        imported += 1
+    db.commit()
+    return {"imported": imported}
