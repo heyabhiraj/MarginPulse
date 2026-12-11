@@ -22,7 +22,10 @@ function signInError(error: unknown): string {
 
 /** S0 — split layout: brand gradient panel + form (UX spec §5). */
 function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
-  const [email, setEmail] = useState(process.env.NEXT_PUBLIC_DEMO_EMAIL ?? "finance@aurva.example");
+  const financeEmail = process.env.NEXT_PUBLIC_DEMO_EMAIL ?? "finance@aurva.example";
+  const salesEmail = process.env.NEXT_PUBLIC_DEMO_SALES_EMAIL ?? "sales@aurva.example";
+  const demoPassword = process.env.NEXT_PUBLIC_DEMO_PASSWORD ?? ""; // optional; sandbox demos only
+  const [email, setEmail] = useState(financeEmail);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +70,18 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
         <div className="login-card">
           <h1>Welcome back</h1>
           <p className="sub">Sign in to your workspace</p>
+          <div className="demo-logins" role="group" aria-label="Demo accounts">
+            <span className="demo-logins-label">Demo accounts (Stripe sandbox)</span>
+            <div className="demo-logins-row">
+              <button type="button" className="btn btn-secondary" onClick={() => { setEmail(financeEmail); setPassword(demoPassword); }}>
+                Finance admin
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => { setEmail(salesEmail); setPassword(demoPassword); }}>
+                Sales (deal desk)
+              </button>
+            </div>
+            <small>Pick a role to fill the form, then sign in. Finance approves overrides; sales requests them.</small>
+          </div>
           <form onSubmit={submit} noValidate>
             <div className="field">
               <label htmlFor="li-email">Work email</label>
