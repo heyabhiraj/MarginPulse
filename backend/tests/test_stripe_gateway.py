@@ -301,6 +301,52 @@ def test_ensure_price_uses_the_given_product(client, gw):
         "recurring": {"interval": "month"}, "unit_amount": 1000})
 
 
+FP_SPEC = {"type": "licensed", "unit_amount": 2000, "interval": "month", "product": "mp_acme_growth",
+           "fingerprint": "0123456789abcdef"}
+
+
+def test_ensure_price_reuses_a_price_with_the_same_fingerprint(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_same", "metadata": {"mp_fingerprint": "0123456789abcdef"}}]}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_same"
+    client.v1.prices.create.assert_not_called()
+    client.v1.prices.update.assert_not_called()
+
+
+def test_ensure_price_replaces_a_stale_price_and_transfers_the_lookup_key(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_stale", "metadata": {"mp_fingerprint": "ffffffffffffffff"}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    client.v1.prices.create.assert_called_once_with({
+        "currency": "usd", "lookup_key": "mp_acme_growth_fee_v1", "product": "mp_acme_growth",
+        "recurring": {"interval": "month"}, "unit_amount": 2000,
+        "metadata": {"mp_fingerprint": "0123456789abcdef"}, "transfer_lookup_key": True})
+    client.v1.prices.update.assert_called_once_with("price_stale", {"active": False})  # an uncommitted version's price
+
+
+def test_ensure_price_treats_a_price_without_fingerprint_as_stale(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_legacy", "metadata": {}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    assert client.v1.prices.create.call_args.args[0]["transfer_lookup_key"] is True
+
+
+def test_ensure_price_fingerprints_a_new_price(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC)
+    params = client.v1.prices.create.call_args.args[0]
+    assert params["metadata"] == {"mp_fingerprint": "0123456789abcdef"} and "transfer_lookup_key" not in params
+    assert "fingerprint" not in params
+    client.v1.prices.update.assert_not_called()
+
+
+def test_ensure_price_tolerates_a_failed_stale_archive(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_stale", "metadata": {"mp_fingerprint": "ffffffffffffffff"}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    client.v1.prices.update.side_effect = stripe.APIConnectionError("network down")
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+
+
 def test_ensure_product_creates_it_with_the_given_id_when_missing(client, gw):
     client.v1.products.retrieve.side_effect = stripe.InvalidRequestError(
         "No such product: 'mp_acme_growth'", "id", code="resource_missing", http_status=404)

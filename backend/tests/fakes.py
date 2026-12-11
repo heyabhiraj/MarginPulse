@@ -17,6 +17,7 @@ class FakeStripeGateway:
         self.meters: dict[str, str] = {}
         self.prices: dict[str, str] = {}
         self.products: dict[str, str] = {}  # product id -> name
+        self.price_specs: dict[str, dict] = {}  # price id -> the spec it was created with
         self.archived: set[str] = set()  # archived price ids
         self.held: set[str] = set()
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
@@ -96,10 +97,18 @@ class FakeStripeGateway:
         return product_id
 
     def ensure_price(self, *, lookup_key, product_name, spec) -> str:
+        """Same reuse rule as the live gateway: by lookup key, and by fingerprint when the spec carries one."""
         self._record("ensure_price", lookup_key=lookup_key, product_name=product_name, spec=spec)
-        if lookup_key not in self.prices:
-            self.prices[lookup_key] = self._next("price")
-        return self.prices[lookup_key]
+        current = self.prices.get(lookup_key)
+        fingerprint = spec.get("fingerprint")
+        if current is not None and (fingerprint is None or self.price_specs[current].get("fingerprint") == fingerprint):
+            return current
+        price_id = self._next("price")
+        self.prices[lookup_key] = price_id  # a mismatch transfers the lookup key to the new price
+        self.price_specs[price_id] = dict(spec)
+        if current is not None:
+            self.archived.add(current)  # the stale price is archived
+        return price_id
 
     def archive_price(self, price_id) -> None:
         self._record("archive_price", price_id=price_id)

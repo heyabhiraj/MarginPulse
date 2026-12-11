@@ -29,6 +29,11 @@ class DuplicateMeterEvent(Exception):
     """Stripe already holds a meter event with this identifier (ruling R-26: the earlier send succeeded)."""
 
 
+def is_stripe_error(exc: BaseException) -> bool:
+    """True for errors Stripe (or this gateway, on Stripe's behalf) raised; their text may echo request data."""
+    return isinstance(exc, (stripe.StripeError, InvalidStripeKey, AccountUnavailable, DuplicateMeterEvent))
+
+
 @dataclass(frozen=True)
 class SubscriptionInfo:
     id: str
@@ -233,10 +238,18 @@ class LiveStripeGateway:
         """`spec`: {"type": "licensed", "unit_amount", "interval"} or
         {"type": "metered", "meter_event_name", "tiers": [{"up_to", "unit_amount_decimal"}], "interval"}
         (`unit_amount_decimal`: cents per meter unit as text, from `money.stripe_unit_amount_decimal`).
-        An optional `spec["product"]` attaches the price to that Product instead of creating one from `product_name`."""
+        An optional `spec["product"]` attaches the price to that Product instead of creating one from `product_name`.
+
+        Without `spec["fingerprint"]` (Aurva's bootstrap) any active price holding the lookup key is reused. With one,
+        it is reused only when its `metadata.mp_fingerprint` matches; otherwise a new price takes the lookup key over
+        (`transfer_lookup_key`) and the stale one, left by an attempt that was never committed, is archived."""
+        fingerprint = spec.get("fingerprint")
         existing = self._v1.prices.list({"lookup_keys": [lookup_key], "active": True, "limit": 1})["data"]
+        stale = None
         if existing:
-            return existing[0]["id"]
+            if fingerprint is None or (existing[0].get("metadata") or {}).get("mp_fingerprint") == fingerprint:
+                return existing[0]["id"]
+            stale = existing[0]["id"]
         params = {"currency": "usd", "lookup_key": lookup_key, "recurring": {"interval": spec["interval"]}}
         if spec.get("product"):
             params["product"] = spec["product"]
@@ -251,7 +264,17 @@ class LiveStripeGateway:
                 for t in spec["tiers"]])
         else:
             params["unit_amount"] = spec["unit_amount"]
-        return self._v1.prices.create(params)["id"]
+        if fingerprint is not None:
+            params["metadata"] = {"mp_fingerprint": fingerprint}
+        if stale is not None:
+            params["transfer_lookup_key"] = True
+        price_id = self._v1.prices.create(params)["id"]
+        if stale is not None:
+            try:  # best effort: the stale price no longer holds the lookup key, so nothing will pick it again
+                self.archive_price(stale)
+            except stripe.StripeError as exc:
+                log.warning("Stale price %s could not be archived (%s)", stale, type(exc).__name__)
+        return price_id
 
     def archive_price(self, price_id: str) -> None:
         """Archived prices keep billing existing subscriptions; they just can't be used for new ones."""

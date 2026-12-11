@@ -1,12 +1,15 @@
 """Plan builder (self-serve spec §4): meter, product and prices in the company's own Stripe; GET /plans per unit."""
 
 import json
+import logging
+import re
 
 import pytest
+import stripe
 from sqlalchemy import select
 
 from app.models import AuditEvent, MarginPolicy, PricingPlan, Tenant
-from app.plans import plan_key_for
+from app.plans import plan_key_for, price_fingerprint
 from tests.conftest import SELFSERVE_API_KEY, connect_key
 
 GROWTH = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
@@ -56,7 +59,11 @@ def test_create_token_plan_sends_decimal_tiers(api, acme, fake_stripe, db):
     assert ("ensure_product", {"product_id": "mp_acme_legal_x7k2_growth", "name": "Growth"}) in fake_stripe.calls
     [fee] = _prices(fake_stripe, "licensed")
     assert fee["lookup_key"] == "mp_acme_legal_x7k2_growth_fee_v1"
-    assert fee["spec"] == {"type": "licensed", "unit_amount": 1000, "interval": "month", "product": "mp_acme_legal_x7k2_growth"}
+    fee_spec = {"type": "licensed", "unit_amount": 1000, "interval": "month", "product": "mp_acme_legal_x7k2_growth"}
+    assert fee["spec"] == {**fee_spec, "fingerprint": price_fingerprint(fee_spec)}
+    assert re.fullmatch(r"[0-9a-f]{16}", fee["spec"]["fingerprint"])
+    metered_spec = {k: v for k, v in metered["spec"].items() if k != "fingerprint"}
+    assert metered["spec"]["fingerprint"] == price_fingerprint(metered_spec) != fee["spec"]["fingerprint"]
 
     db.expire_all()
     assert db.get(Tenant, acme.tenant_id).usage_unit == "tokens"
@@ -159,6 +166,13 @@ def test_at_most_three_plans(api, acme, db):
     r = api.post("/api/v1/plans", json=_plan("Enterprise"))
     assert r.status_code == 409 and _message(r) == "A company can have at most 3 plans."
     assert len(db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == TID)).all()) == 3
+
+
+def test_duplicate_name_is_checked_before_the_plan_cap(api, acme):
+    for name in ("Growth", "Scale", "Pro"):
+        assert api.post("/api/v1/plans", json=_plan(name)).status_code == 201
+    r = api.post("/api/v1/plans", json=_plan("Growth"))
+    assert r.status_code == 409 and _message(r) == "A plan named Growth already exists."
 
 
 def test_same_plan_key_conflicts(api, acme, fake_stripe):
@@ -298,8 +312,24 @@ def test_edit_cannot_change_unit(api, acme):
     assert r.status_code == 409 and _message(r) == "Your unit is already tokens."
 
 
-def test_stripe_failure_writes_nothing_and_retry_is_idempotent(api, acme, fake_stripe, db):
-    fake_stripe.fail_next["ensure_price"] = RuntimeError("Stripe said no: sk_test_acme")
+def _metered_fails_once(monkeypatch, fake, exc=None):
+    """The metered price fails once, after the fee price already exists in Stripe (a partial failure)."""
+    real, state = fake.ensure_price, {"failed": False}
+
+    def ensure_price(**kwargs):
+        if kwargs["spec"]["type"] == "metered" and not state["failed"]:
+            state["failed"] = True
+            raise exc or stripe.APIConnectionError("network down")
+        return real(**kwargs)
+    monkeypatch.setattr(fake, "ensure_price", ensure_price)
+
+
+FEE_V1 = "mp_acme_legal_x7k2_growth_fee_v1"
+USAGE_V1 = "mp_acme_legal_x7k2_growth_usage_v1"
+
+
+def test_stripe_failure_writes_nothing_and_retry_is_idempotent(api, acme, fake_stripe, db, monkeypatch):
+    _metered_fails_once(monkeypatch, fake_stripe, stripe.InvalidRequestError("No such key: sk_test_acme", None))
     r = api.post("/api/v1/plans", json=GROWTH)
     assert r.status_code == 502 and _message(r) == "Stripe could not save this plan."
     assert "sk_test" not in r.text
@@ -307,26 +337,101 @@ def test_stripe_failure_writes_nothing_and_retry_is_idempotent(api, acme, fake_s
     assert db.get(PricingPlan, (TID, "growth")) is None
     assert db.get(MarginPolicy, TID).stripe_meter_id is None
     assert db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == TID, AuditEvent.action == "plan.created")).all() == []
+    fee_v1 = fake_stripe.prices[FEE_V1]  # made before the metered price failed
 
-    assert api.post("/api/v1/plans", json=GROWTH).status_code == 201
+    r = api.post("/api/v1/plans", json=GROWTH)  # identical retry: the fee price is reused
+    assert r.status_code == 201 and r.json()["stripe"]["platform_price_id"] == fee_v1
     products = [kw["product_id"] for m, kw in fake_stripe.calls if m == "ensure_product"]
     assert products == ["mp_acme_legal_x7k2_growth", "mp_acme_legal_x7k2_growth"]
-    assert sorted(fake_stripe.prices) == ["mp_acme_legal_x7k2_growth_fee_v1", "mp_acme_legal_x7k2_growth_usage_v1"]
+    assert sorted(fake_stripe.prices) == [FEE_V1, USAGE_V1] and len(fake_stripe.price_specs) == 2
+    assert fake_stripe.archived == set()
     db.expire_all()
-    assert db.get(PricingPlan, (TID, "growth")).stripe_metered_price_id == fake_stripe.prices["mp_acme_legal_x7k2_growth_usage_v1"]
+    assert db.get(PricingPlan, (TID, "growth")).stripe_metered_price_id == fake_stripe.prices[USAGE_V1]
 
 
-def test_edit_stripe_failure_keeps_the_current_version(api, acme, fake_stripe, db):
+def test_retry_with_a_changed_fee_gets_a_new_fee_price(api, acme, fake_stripe, db, monkeypatch):
+    _metered_fails_once(monkeypatch, fake_stripe)
+    assert api.post("/api/v1/plans", json=GROWTH).status_code == 502
+    stale = fake_stripe.prices[FEE_V1]
+    assert fake_stripe.price_specs[stale]["unit_amount"] == 1000
+
+    r = api.post("/api/v1/plans", json=_plan("Growth", platform_fee_cents=2000))
+    assert r.status_code == 201
+    fee = r.json()["stripe"]["platform_price_id"]
+    assert fee != stale and fake_stripe.price_specs[fee]["unit_amount"] == 2000
+    assert fake_stripe.prices[FEE_V1] == fee and stale in fake_stripe.archived  # lookup key moved, stale archived
+    db.expire_all()
+    plan = db.get(PricingPlan, (TID, "growth"))
+    assert (plan.platform_fee_cents, plan.stripe_platform_price_id) == (2000, fee)
+
+
+def test_edit_never_reuses_a_stale_uncommitted_v2_price(api, acme, fake_stripe, db):
+    api.post("/api/v1/plans", json=GROWTH)
+    # An earlier edit died between Stripe and the commit, leaving a v2 metered price with other tiers.
+    stale = fake_stripe.ensure_price(
+        lookup_key="mp_acme_legal_x7k2_growth_usage_v2", product_name="Growth",
+        spec={"type": "metered", "meter_event_name": "mp_usage_acme_legal_x7k2", "interval": "month",
+              "product": "mp_acme_legal_x7k2_growth", "tiers": [{"up_to": None, "unit_amount_decimal": "0.0009"}],
+              "fingerprint": "ffffffffffffffff"})
+    edit = _plan("Growth", tiers=[{"up_to_display": None, "unit_amount_micros": 1800}])
+    r = api.put("/api/v1/plans/growth", json=edit)
+    assert r.status_code == 200 and r.json()["version"] == 2
+    metered = r.json()["stripe"]["metered_price_id"]
+    assert metered != stale and stale in fake_stripe.archived
+    assert fake_stripe.price_specs[metered]["tiers"] == [{"up_to": None, "unit_amount_decimal": "0.00018"}]
+    assert fake_stripe.prices["mp_acme_legal_x7k2_growth_usage_v2"] == metered
+
+
+def test_edit_stripe_failure_keeps_the_current_version(api, acme, fake_stripe, db, monkeypatch):
     v1 = api.post("/api/v1/plans", json=GROWTH).json()
-    fake_stripe.fail_next["archive_price"] = RuntimeError("boom")
+    _metered_fails_once(monkeypatch, fake_stripe)
     r = api.put("/api/v1/plans/growth", json=_plan("Growth", platform_fee_cents=2000))
     assert r.status_code == 502 and _message(r) == "Stripe could not save this plan."
+    assert fake_stripe.archived == set()  # the live version's prices are untouched by a failed edit
     db.expire_all()
     plan = db.get(PricingPlan, (TID, "growth"))
     assert (plan.version, plan.platform_fee_cents, plan.previous_prices) == (1, 1000, None)
     assert plan.stripe_metered_price_id == v1["stripe"]["metered_price_id"]
-    assert api.put("/api/v1/plans/growth", json=_plan("Growth", platform_fee_cents=2000)).json()["version"] == 2
-    assert len([k for k in fake_stripe.prices if k.endswith("_v2")]) == 2  # the retry reused the v2 prices
+    fee_v2 = fake_stripe.prices["mp_acme_legal_x7k2_growth_fee_v2"]
+    r = api.put("/api/v1/plans/growth", json=_plan("Growth", platform_fee_cents=2000))
+    assert r.json()["version"] == 2 and r.json()["stripe"]["platform_price_id"] == fee_v2  # the retry reused it
+    assert fake_stripe.archived == {v1["stripe"]["platform_price_id"], v1["stripe"]["metered_price_id"]}
+
+
+def test_old_prices_are_archived_after_the_commit_best_effort(api, acme, fake_stripe, db, caplog):
+    v1 = api.post("/api/v1/plans", json=GROWTH).json()["stripe"]
+    seen = []
+    real = fake_stripe.archive_price
+
+    def archive_price(price_id):
+        db.expire_all()
+        seen.append(db.get(PricingPlan, (TID, "growth")).version)  # what is committed when Stripe archives
+        return real(price_id)
+    fake_stripe.archive_price = archive_price
+    fake_stripe.fail_next["archive_price"] = stripe.APIConnectionError("network down: sk_test_acme")
+    with caplog.at_level(logging.WARNING, logger="app.plans"):
+        r = api.put("/api/v1/plans/growth", json=_plan("Growth", platform_fee_cents=2000))
+    assert r.status_code == 200 and r.json()["version"] == 2
+    assert seen == [2, 2]  # both archives ran after v2 was committed
+    assert fake_stripe.archived == {v1["metered_price_id"]}  # the fee archive failed; the next one still ran
+    assert "APIConnectionError" in caplog.text and "sk_test" not in caplog.text
+    db.expire_all()
+    assert db.get(PricingPlan, (TID, "growth")).version == 2
+
+
+def test_stripe_errors_log_type_only_and_bugs_log_a_traceback(api, acme, fake_stripe, caplog, monkeypatch):
+    fake_stripe.fail_next["ensure_meter"] = stripe.AuthenticationError("Invalid API Key provided: sk_test_acme")
+    with caplog.at_level(logging.WARNING, logger="app.plans"):
+        assert api.post("/api/v1/plans", json=GROWTH).status_code == 502
+    [record] = [r for r in caplog.records if r.name == "app.plans"]
+    assert "AuthenticationError" in record.getMessage() and record.exc_info is None and "sk_test" not in caplog.text
+    caplog.clear()
+    fake_stripe.fail_next["ensure_meter"] = ValueError("a bug")
+    with caplog.at_level(logging.WARNING, logger="app.plans"):
+        r = api.post("/api/v1/plans", json=GROWTH)
+    assert r.status_code == 502 and _message(r) == "Stripe could not save this plan."
+    [record] = [r for r in caplog.records if r.name == "app.plans"]
+    assert record.exc_info is not None and record.exc_info[0] is ValueError
 
 
 def test_seeded_tenant_cannot_use_plan_builder(api, tenant, fake_stripe):

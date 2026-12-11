@@ -1,16 +1,19 @@
 """Plan builder (self-serve spec §4): a company's usage plans, created in its own Stripe account.
 
 Each plan is one Product (`mp_<tenant>_<plan key>`), an optional flat monthly fee Price and a graduated metered
-Price on the company's one meter. Prices are looked up by versioned lookup keys, so a retry after a Stripe failure
-reuses what was already created. Every Stripe call happens before any database write; the plan row, the policy's
-meter id, the tenant's unit and the audit event are then committed together.
+Price on the company's one meter. Prices are looked up by versioned lookup keys and carry a fingerprint of what they
+charge, so a retry after a Stripe failure reuses a price only when it charges exactly the same, never the old amount
+of a changed body. Every Stripe call that creates something happens before any database write; the plan row, the
+policy's meter id, the tenant's unit and the audit event are then committed together.
 
-Editing creates new Prices (version + 1) and archives the old ones. Archived prices keep billing existing
-subscriptions, and stay priceable through `PricingPlan.previous_prices`.
+Editing creates new Prices (version + 1); the old ones are archived after the commit, best effort, so a failed edit
+never archives the live version's prices. Archived prices keep billing existing subscriptions, and stay priceable
+through `PricingPlan.previous_prices`.
 
 Seeded tenants (Aurva) keep their catalog from `make stripe-bootstrap`; only self-serve companies use the builder.
 """
 
+import hashlib
 import logging
 import re
 from typing import Annotated, Literal
@@ -23,10 +26,11 @@ from sqlalchemy.orm import Session
 
 from app import money
 from app.audit import record_audit
+from app.chain import canonical_json
 from app.deps import Principal
 from app.models import MarginPolicy, PricingPlan, Tenant
 from app.money import MICROS_PER_USD, Tier, stripe_unit_amount_decimal, tiers_from_json, tiers_to_json
-from app.stripe_gateway import StripeGateway
+from app.stripe_gateway import StripeGateway, is_stripe_error
 from app.units import UnitSpec, meter_event_name, unit_spec
 
 log = logging.getLogger(__name__)
@@ -82,6 +86,12 @@ def _lookup_key(tenant_id: str, plan_key: str, kind: Literal["fee", "usage"], ve
     return f"mp_{_stripe_tid(tenant_id)}_{plan_key}_{kind}_v{version}"
 
 
+def price_fingerprint(spec: dict) -> str:
+    """16 hex chars of sha256 over the canonical JSON of everything that defines a price (amounts, tiers, meter,
+    interval, product). A price whose fingerprint differs is never reused for a lookup key."""
+    return hashlib.sha256(canonical_json(spec).encode()).hexdigest()[:16]
+
+
 # --- validation ---------------------------------------------------------------------------------------------
 
 def require_self_serve(db: Session, tenant_id: str) -> Tenant:
@@ -122,9 +132,15 @@ def _collection(body: CollectionIn) -> tuple[str, int | None]:
 
 # --- Stripe -------------------------------------------------------------------------------------------------
 
+def _fingerprinted(spec: dict) -> dict:
+    return {**spec, "fingerprint": price_fingerprint(spec)}
+
+
 def _sync_stripe(gateway: StripeGateway, *, tenant: Tenant, unit: UnitSpec, plan_key: str, body: PlanIn,
-                 version: int, archive: list[str]) -> dict:
-    """Meter, Product, fee and metered Prices for one plan version, then archive `archive`. No database access."""
+                 version: int) -> dict:
+    """Meter, Product, fee and metered Prices for one plan version. No database access.
+
+    Prices carry a fingerprint of their spec, so a retry reuses a price only when it charges exactly this."""
     event_name = meter_event_name(tenant)
     meter_id = gateway.ensure_meter(event_name=event_name, display_name=f"MarginPulse {unit.plural}")
     product_id = gateway.ensure_product(product_id=product_id_for(tenant.id, plan_key), name=body.name)
@@ -132,27 +148,40 @@ def _sync_stripe(gateway: StripeGateway, *, tenant: Tenant, unit: UnitSpec, plan
     if body.platform_fee_cents > 0:
         fee_price = gateway.ensure_price(
             lookup_key=_lookup_key(tenant.id, plan_key, "fee", version), product_name=body.name,
-            spec={"type": "licensed", "unit_amount": body.platform_fee_cents, "interval": "month",
-                  "product": product_id})
+            spec=_fingerprinted({"type": "licensed", "unit_amount": body.platform_fee_cents, "interval": "month",
+                                 "product": product_id}))
     stripe_tiers = [{"up_to": t.up_to_display,
                      "unit_amount_decimal": stripe_unit_amount_decimal(t.unit_amount_micros, unit.per)}
                     for t in body.tiers]
     metered_price = gateway.ensure_price(
         lookup_key=_lookup_key(tenant.id, plan_key, "usage", version), product_name=body.name,
-        spec={"type": "metered", "meter_event_name": event_name, "tiers": stripe_tiers, "interval": "month",
-              "product": product_id})
-    for price_id in archive:  # only after the new prices exist
-        gateway.archive_price(price_id)
+        spec=_fingerprinted({"type": "metered", "meter_event_name": event_name, "tiers": stripe_tiers,
+                             "interval": "month", "product": product_id}))
     return {"meter_id": meter_id, "product_id": product_id, "fee_price": fee_price, "metered_price": metered_price}
 
 
 def _sync_or_502(gateway: StripeGateway, *, tenant: Tenant, plan_key: str, **kwargs) -> dict:
-    """`_sync_stripe`, with any Stripe failure answered as 502 (nothing has been written to the database yet)."""
+    """`_sync_stripe`, with any failure answered as 502 (nothing has been written to the database yet).
+
+    A Stripe error is logged by type only (its text can echo request data); anything else is a bug and is logged
+    with its traceback."""
     try:
         return _sync_stripe(gateway, tenant=tenant, plan_key=plan_key, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - never echo Stripe error text (it can name the key)
-        log.warning("Stripe could not save plan %s of tenant %s (%s)", plan_key, tenant.id, type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - the answer never echoes the error text
+        log.warning("Stripe could not save plan %s of tenant %s (%s)", plan_key, tenant.id, type(exc).__name__,
+                    exc_info=None if is_stripe_error(exc) else exc)
         raise HTTPException(status_code=502, detail=STRIPE_FAILED) from None
+
+
+def _archive_after_commit(gateway: StripeGateway, *, tenant_id: str, plan_key: str, price_ids: list[str]) -> None:
+    """Archive the replaced version's prices once the new version is committed. Best effort: a price left active
+    is harmless (nothing new uses it), while archiving before the commit could strand the live version."""
+    for price_id in price_ids:
+        try:
+            gateway.archive_price(price_id)
+        except Exception as exc:  # noqa: BLE001 - logged by type only, never the error text
+            log.warning("Old price %s of plan %s (tenant %s) could not be archived (%s)", price_id, plan_key,
+                        tenant_id, type(exc).__name__)
 
 
 def _apply(db: Session, plan: PricingPlan, tenant: Tenant, *, unit: str, label: str | None, body: PlanIn,
@@ -196,15 +225,15 @@ def create_plan(db: Session, gateway: StripeGateway, *, principal: Principal, bo
     _check_tiers(body.tiers)
     unit, label = _resolve_unit(tenant, body)
     plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all()
-    if len(plans) >= MAX_PLANS:
-        raise HTTPException(status_code=409, detail=TOO_MANY)
     plan_key = plan_key_for(body.name)
     existing = next((p for p in plans if p.plan_key == plan_key), None)
     if existing is not None:
         raise HTTPException(status_code=409, detail=f"A plan named {existing.name} already exists.")
+    if len(plans) >= MAX_PLANS:
+        raise HTTPException(status_code=409, detail=TOO_MANY)
 
     synced = _sync_or_502(gateway, tenant=tenant, plan_key=plan_key, unit=unit_spec(unit, label), body=body,
-                          version=1, archive=[])
+                          version=1)
     plan = PricingPlan(tenant_id=tid, plan_key=plan_key)
     db.add(plan)
     _apply(db, plan, tenant, unit=unit, label=label, body=body, version=1, synced=synced)
@@ -224,13 +253,15 @@ def update_plan(db: Session, gateway: StripeGateway, *, principal: Principal, pl
     version = plan.version + 1
     old = [p for p in (plan.stripe_platform_price_id, plan.stripe_metered_price_id) if p]
     synced = _sync_or_502(gateway, tenant=tenant, plan_key=plan_key, unit=unit_spec(unit, label), body=body,
-                          version=version, archive=old)
+                          version=version)
     previous = {"version": plan.version, "metered_price_id": plan.stripe_metered_price_id,
                 "platform_price_id": plan.stripe_platform_price_id, "tiers": plan.tiers_json,
                 "platform_fee_cents": plan.platform_fee_cents}
     plan.previous_prices = [*(plan.previous_prices or []), previous]  # a new list, so the JSON change is saved
     _apply(db, plan, tenant, unit=unit, label=label, body=body, version=version, synced=synced)
-    return _commit(db, principal=principal, action="plan.updated", plan=plan)
+    _commit(db, principal=principal, action="plan.updated", plan=plan)
+    _archive_after_commit(gateway, tenant_id=tid, plan_key=plan_key, price_ids=old)
+    return plan
 
 
 # --- read ---------------------------------------------------------------------------------------------------
