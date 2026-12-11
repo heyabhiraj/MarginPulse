@@ -22,7 +22,7 @@ function signInError(error: unknown): string {
 
 /** S0 — split layout: brand gradient panel + form (UX spec §5). */
 function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(process.env.NEXT_PUBLIC_DEMO_EMAIL ?? "finance@aurva.example");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
