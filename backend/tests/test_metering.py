@@ -1,10 +1,12 @@
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from app.metering import MAX_ATTEMPTS, SendReport, claim_batches, run_metering_tick, send_due_batches
+from app.metering import (MAX_ATTEMPTS, SendReport, claim_batches, resolve_clock_times, run_metering_tick,
+                          send_due_batches)
 from app.models import AuditEvent, Call, EndCustomer, MeterBatch
 from app.stripe_gateway import DuplicateMeterEvent
 from tests.factories import add_calls
+from tests.fakes import FakeStripeGateway
 
 def test_claim_groups_calls_per_customer(db, tenant):
     add_calls(db, tenant.customers["bluefin"], minutes=30, cost_micros_per_min=125_000, calls=3)
@@ -261,3 +263,142 @@ def test_claim_without_clock_times_skips_clocked_customers(db, tenant):
     assert db.query(MeterBatch).count() == 1
     unclaimed = db.query(Call).filter(Call.meter_batch_id.is_(None)).all()
     assert {c.end_customer_id for c in unclaimed} == {tenant.customers["bluefin"].id}
+
+
+# --- per-tenant scoping (self-serve Task 9) ----------------------------------------------------------------------
+
+ACME = "acme-legal-x7k2"
+ACME_EVENT = "mp_usage_acme_legal_x7k2"
+
+
+def _both(db, tenant, selfserve):
+    add_calls(db, tenant.customers["bluefin"], minutes=30, cost_micros_per_min=125_000, calls=3)
+    add_calls(db, selfserve.customer, minutes=12_500, cost_micros_per_min=10, calls=2)
+
+
+def test_claim_batches_is_tenant_scoped(db, tenant, selfserve):
+    _both(db, tenant, selfserve)
+    batches = claim_batches(db, now=1000, tenant_id=ACME)
+    assert [(b.tenant_id, b.stripe_customer_id, b.value) for b in batches] == [(ACME, "cus_acme1", 12_500)]
+    assert db.query(Call).filter(Call.tenant_id == "aurva", Call.meter_batch_id.is_(None)).count() == 3
+    assert claim_batches(db, now=1001, tenant_id=ACME) == []
+    assert [b.tenant_id for b in claim_batches(db, now=1002, tenant_id="aurva")] == ["aurva"]
+
+
+def test_send_due_batches_is_tenant_scoped(db, tenant, selfserve):
+    _both(db, tenant, selfserve)
+    claim_batches(db, now=1000)  # both tenants claimed (e.g. by the legacy single-gateway tick)
+    acme_gw = FakeStripeGateway()
+    report = send_due_batches(db, acme_gw, event_name=ACME_EVENT, now=1000, tenant_id=ACME)
+    assert report == SendReport(sent=1, failed=0, dead=0)
+    assert [(e["stripe_customer_id"], e["event_name"]) for e in acme_gw.meter_events] == [("cus_acme1", ACME_EVENT)]
+    db.expire_all()
+    assert {b.tenant_id: b.status for b in db.query(MeterBatch)} == {ACME: "sent", "aurva": "pending"}
+
+
+def test_resolve_clock_times_is_tenant_scoped(db, tenant, selfserve):
+    tenant.customers["bluefin"].stripe_clock_id = "clock_aurva"
+    selfserve.customer.stripe_clock_id = "clock_acme"
+    db.commit()
+    _both(db, tenant, selfserve)
+    acme_gw = FakeStripeGateway()
+    acme_gw.now = 7_000
+    assert resolve_clock_times(db, acme_gw, tenant_id=ACME) == {"clock_acme": 7_000}
+    assert [k["stripe_customer_id"] for n, k in acme_gw.calls if n == "customer_now"] == ["cus_acme1"]
+
+
+def test_run_metering_tick_for_one_tenant_uses_its_event_name_and_clock(db, tenant, selfserve, fake_stripe):
+    selfserve.customer.stripe_clock_id = "clock_acme"
+    db.commit()
+    _both(db, tenant, selfserve)
+    acme_gw = FakeStripeGateway()
+    acme_gw.now = 7_000
+    report = run_metering_tick(db, acme_gw, now=90_000, tenant_id=ACME, event_name=ACME_EVENT)
+    assert report == SendReport(sent=1, failed=0, dead=0)
+    assert acme_gw.meter_events == [{"event_name": ACME_EVENT, "stripe_customer_id": "cus_acme1", "value": 12_500,
+                                     "identifier": acme_gw.meter_events[0]["identifier"], "timestamp": 7_000}]
+    assert db.query(Call).filter(Call.tenant_id == "aurva", Call.meter_batch_id.is_(None)).count() == 3
+    assert fake_stripe.calls == []  # nothing of Aurva's was touched
+
+
+def test_run_metering_tick_without_event_name_uses_the_voice_meter(db, tenant, fake_stripe):
+    add_calls(db, tenant.customers["lantern"], minutes=12, cost_micros_per_min=45_000, calls=2)
+    assert run_metering_tick(db, fake_stripe, now=1000, tenant_id="aurva").sent == 1
+    assert {e["event_name"] for e in fake_stripe.meter_events} == {"voice_minutes"}
+
+
+def test_tenant_scoped_tick_resends_a_claimed_batch_with_the_same_identifier(db, tenant, selfserve):
+    """Exactly once per tenant: a batch claimed before a crash is resent with its identifier, never re-claimed."""
+    _both(db, tenant, selfserve)
+    [claimed] = claim_batches(db, now=100, tenant_id=ACME)  # worker "dies" here
+    acme_gw = FakeStripeGateway()
+    run_metering_tick(db, acme_gw, now=200, tenant_id=ACME, event_name=ACME_EVENT)
+    assert [e["identifier"] for e in acme_gw.meter_events] == [claimed.identifier]
+    assert db.query(MeterBatch).filter(MeterBatch.tenant_id == ACME).count() == 1
+    # the retry of an event Stripe already has resolves as a duplicate (sent), and the value counts once
+    db.get(MeterBatch, claimed.id).status = "pending"
+    db.commit()
+    assert run_metering_tick(db, acme_gw, now=300, tenant_id=ACME, event_name=ACME_EVENT).sent == 1
+    assert len(acme_gw.meter_events) == 1
+
+
+# --- revoked key (backend polish item 10) ------------------------------------------------------------------
+
+import stripe  # noqa: E402
+
+import app.metering as metering  # noqa: E402
+
+MASKED = "Invalid API Key provided: sk_test_****abcd"
+
+
+@pytest.fixture()
+def no_key_memory(monkeypatch):
+    monkeypatch.setattr(metering, "_key_rejected_logged", set())
+
+
+@pytest.mark.parametrize("exc", [stripe.AuthenticationError(MASKED),
+                                 stripe.PermissionError("The provided key 'rk_test_****abcd' does not have the "
+                                                        "required permissions for this endpoint")])
+def test_rejected_key_never_consumes_attempts(db, tenant, fake_stripe, no_key_memory, caplog, exc):
+    add_calls(db, tenant.customers["bluefin"], minutes=7, cost_micros_per_min=125_000, calls=1)
+    add_calls(db, tenant.customers["lantern"], minutes=5, cost_micros_per_min=45_000, calls=1)
+    claim_batches(db, now=1000)
+    with caplog.at_level("INFO", logger="app.metering"):
+        for i in range(3):
+            fake_stripe.fail_next["send_meter_event"] = exc
+            report = send_due_batches(db, fake_stripe, event_name="voice_minutes", now=1000 + 2 * i)
+            assert report == SendReport(sent=0, failed=1, dead=0)
+    db.expire_all()
+    batches = db.query(MeterBatch).all()
+    assert {(b.status, b.attempts, b.next_attempt_at) for b in batches} == {("pending", 0, 1000)}  # still due
+    assert all("sk_test" not in (b.last_error or "") and "rk_test" not in (b.last_error or "") for b in batches)
+    failed = [b for b in batches if b.last_error]
+    assert len(failed) == 1 and failed[0].last_error.startswith(f"{type(exc).__name__}: ")
+    # one send per tick (the rest would fail the same way) and one log line for the whole outage
+    assert sum(n == "send_meter_event" for n, _ in fake_stripe.calls) == 3
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+    assert "_test_" not in caplog.text
+    # the key works again: both batches go out on the next tick
+    assert send_due_batches(db, fake_stripe, event_name="voice_minutes", now=1010).sent == 2
+
+
+def test_rejected_key_never_reaches_the_dead_letter_audit(db, tenant, fake_stripe, no_key_memory):
+    add_calls(db, tenant.customers["lantern"], minutes=5, cost_micros_per_min=45_000, calls=1)
+    claim_batches(db, now=0)
+    for attempt in range(1, MAX_ATTEMPTS + 3):
+        fake_stripe.fail_next["send_meter_event"] = stripe.AuthenticationError(MASKED)
+        send_due_batches(db, fake_stripe, event_name="voice_minutes", now=10_000 * attempt)
+    assert db.query(MeterBatch).one().status == "pending"
+    assert not db.query(AuditEvent).filter_by(action="meter.batch_dead").all()
+
+
+def test_rejected_key_on_a_clock_lookup_is_logged_once(db, tenant, fake_stripe, no_key_memory, caplog):
+    ec = tenant.customers["bluefin"]
+    ec.stripe_clock_id = "clock_1"
+    db.commit()
+    add_calls(db, ec, minutes=7, cost_micros_per_min=125_000, calls=1)
+    with caplog.at_level("INFO", logger="app.metering"):
+        for _ in range(3):
+            fake_stripe.fail_next["customer_now"] = stripe.AuthenticationError(MASKED)
+            assert resolve_clock_times(db, fake_stripe) == {}
+    assert len(caplog.records) == 1 and "_test_" not in caplog.text

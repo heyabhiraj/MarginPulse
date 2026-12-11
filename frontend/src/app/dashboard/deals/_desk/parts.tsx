@@ -6,8 +6,9 @@ import { Actor } from "../../../../components/Actor";
 import { Dialog } from "../../../../components/Drawer";
 import { Icon } from "../../../../components/Icon";
 import { StatusPill } from "../../../../components/StatusPill";
-import { clock, day, pct, timeTitle, usdPerMin } from "../../../../lib/format";
+import { clock, day, pct, timeTitle, usdPerUnit } from "../../../../lib/format";
 import type { Deal, Me } from "../../../../lib/types";
+import { MINUTES_VIEW, type UnitView } from "../../../../lib/units";
 import { requestText } from "../../_pulse/model";
 import {
   MIN_REASON,
@@ -34,7 +35,11 @@ function gateProps(gate: Gate, gateId: string) {
 
 // --- pending approvals ----------------------------------------------------------------------------------
 
+/** `$0.125/min`, `$0.012/1K tokens`: a price with what it covers. */
+const priceText = (micros: number, view: UnitView) => `${usdPerUnit(micros, view.unit)}${view.suffix}`;
+
 type PendingProps = {
+  view?: UnitView;
   deals: Deal[] | undefined;
   user: Me | null;
   loading: boolean;
@@ -44,7 +49,7 @@ type PendingProps = {
 };
 
 export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(function PendingApprovals(
-  { deals, user, loading, errorText, onApprove },
+  { deals, user, loading, errorText, onApprove, view = MINUTES_VIEW },
   headingRef,
 ) {
   const list = deals ?? [];
@@ -57,7 +62,7 @@ export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(fun
     body = (
       <ul className="pend-list">
         {list.map((deal) => (
-          <PendingItem key={deal.id} deal={deal} gate={canApprove(deal, user)} onApprove={onApprove} />
+          <PendingItem key={deal.id} deal={deal} gate={canApprove(deal, user)} onApprove={onApprove} view={view} />
         ))}
       </ul>
     );
@@ -83,7 +88,7 @@ export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(fun
   );
 });
 
-function PendingItem({ deal, gate, onApprove }: { deal: Deal; gate: Gate; onApprove: PendingProps["onApprove"] }) {
+function PendingItem({ deal, gate, onApprove, view }: { deal: Deal; gate: Gate; onApprove: PendingProps["onApprove"]; view: UnitView }) {
   const gateId = useId();
   const d = deal.decision;
   return (
@@ -100,7 +105,7 @@ function PendingItem({ deal, gate, onApprove }: { deal: Deal; gate: Gate; onAppr
           </span>
           {d ? (
             <span>
-              · Blocked: {usdPerMin(d.price_micros_per_min)}/min vs lowest {usdPerMin(d.min_price_micros_per_min)}/min
+              · Blocked: {priceText(d.price_micros_per_min, view)} vs lowest {priceText(d.min_price_micros_per_min, view)}
             </span>
           ) : null}
         </p>
@@ -142,6 +147,7 @@ type HistoryProps = {
   busy: ReadonlySet<string>;
   onRetry(deal: Deal): void;
   onRequestOverride(deal: Deal): void;
+  onCreateQuote(deal: Deal): void;
 };
 
 /**
@@ -176,7 +182,7 @@ function useApplyingSince(deals: Deal[]): ReadonlyMap<string, number> {
   return since;
 }
 
-export function RequestHistory({ deals, user, loading, errorText, busy, onRetry, onRequestOverride }: HistoryProps) {
+export function RequestHistory({ deals, user, loading, errorText, busy, onRetry, onRequestOverride, onCreateQuote }: HistoryProps) {
   const list = deals ?? [];
   const applyingSince = useApplyingSince(list);
   const now = Date.now();
@@ -210,6 +216,7 @@ export function RequestHistory({ deals, user, loading, errorText, busy, onRetry,
                 busy={busy.has(deal.id)}
                 onRetry={onRetry}
                 onRequestOverride={onRequestOverride}
+                onCreateQuote={onCreateQuote}
               />
             ))}
           </tbody>
@@ -237,6 +244,7 @@ function HistoryRow({
   busy,
   onRetry,
   onRequestOverride,
+  onCreateQuote,
 }: {
   deal: Deal;
   /** Failed, or stuck in `applying` for over 30 s (I4): a deal applying right now shows only its pill. */
@@ -245,10 +253,12 @@ function HistoryRow({
   busy: boolean;
   onRetry(deal: Deal): void;
   onRequestOverride(deal: Deal): void;
+  onCreateQuote(deal: Deal): void;
 }) {
   const gateId = useId();
   const scheduled = deal.kind === "reprice" && deal.status === "applied" && deal.effective_at != null;
   const gate = canRetry(deal, user);
+  const quotable = (user?.tenant?.features.quotes ?? false) && (deal.status === "applied" || deal.status === "overridden");
   const what = `${requestText(deal)} for ${customerOf(deal)}`;
   return (
     <tr>
@@ -315,7 +325,31 @@ function HistoryRow({
           </span>
         ) : null}
       </td>
-      <td>{deal.stripe_object_id ? <code>{deal.stripe_object_id}</code> : <span className="muted">—</span>}</td>
+      <td>
+        {deal.stripe_object_id ? <code>{deal.stripe_object_id}</code> : <span className="muted">—</span>}
+        {quotable && deal.quote_pdf_url ? (
+          <div className="hist-fix">
+            <a href={deal.quote_pdf_url} target="_blank" rel="noopener noreferrer">
+              Quote PDF ↗<span className="sr-only"> for {customerOf(deal)}</span>
+            </a>
+          </div>
+        ) : null}
+        {quotable && !deal.quote_pdf_url ? (
+          <div className="hist-fix">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-disabled={busy || undefined}
+              onClick={() => {
+                if (!busy) onCreateQuote(deal);
+              }}
+            >
+              {busy ? "Creating quote…" : "Create quote"}
+              <span className="sr-only"> {what}</span>
+            </button>
+          </div>
+        ) : null}
+      </td>
     </tr>
   );
 }
@@ -323,6 +357,7 @@ function HistoryRow({
 // --- approve dialog -------------------------------------------------------------------------------------
 
 type ApproveDialogProps = {
+  view?: UnitView;
   deal: Deal | null;
   busy: boolean;
   /** Message from the backend (403/422/409), shown under the reason. */
@@ -333,7 +368,7 @@ type ApproveDialogProps = {
 };
 
 /** UX spec S3 override dialog: reason ≥ 10 characters with a counter, one consequence line, Approve once / Cancel. */
-export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFocus }: ApproveDialogProps) {
+export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFocus, view = MINUTES_VIEW }: ApproveDialogProps) {
   const [reason, setReason] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const ids = useId();
@@ -391,8 +426,8 @@ export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFo
             <div className="strip crit">
               <Icon name="ban" />
               <p>
-                Blocked: would charge <strong className="num">{usdPerMin(d.price_micros_per_min)}/min</strong> against a
-                lowest price of <strong className="num">{usdPerMin(d.min_price_micros_per_min)}/min</strong> (margin{" "}
+                Blocked: would charge <strong className="num">{priceText(d.price_micros_per_min, view)}</strong> against a
+                lowest price of <strong className="num">{priceText(d.min_price_micros_per_min, view)}</strong> (margin{" "}
                 {pct(d.margin_bps_after)}).
               </p>
             </div>

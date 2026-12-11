@@ -1,0 +1,75 @@
+/* =========================================================================
+   Onboarding (self-serve spec §10): five collapsible step cards.
+   Page-local: imported by the onboarding screen only. Shared pieces (CodeTabs, seg, gate, co-form, TierEditor)
+   live in globals.css; the plan form brings plans.css with PlanForm.
+   ========================================================================= */
+
+.ob-steps{list-style:none;margin:0;padding:0;display:grid;gap:12px;max-width:880px}
+.ob-step{padding:0;overflow:hidden}
+.ob-step.current{border-color:var(--brand-500)}
+
+.ob-h{margin:0}
+.ob-toggle{width:100%;display:flex;align-items:center;gap:14px;padding:16px 20px;border:0;background:transparent;text-align:left;font:inherit;color:inherit;cursor:pointer;min-height:64px;border-radius:var(--r-lg)}
+.ob-toggle:hover .ob-title{color:var(--brand-900)}
+.ob-toggle:focus-visible{border-radius:var(--r-lg)}
+.ob-num{width:36px;height:36px;border-radius:50%;flex:none;display:grid;place-items:center;font-family:var(--font-display);font-weight:800;background:var(--surface-sunken);color:var(--text-secondary);font-size:var(--fs-14)}
+.ob-step.current .ob-num{background:var(--brand-900);color:#fff}
+.ob-step.done .ob-num{background:var(--good-tint);color:var(--good-text)}
+.ob-title{flex:1;min-width:0;font-family:var(--font-display);font-weight:700;font-size:var(--fs-16);letter-spacing:-.2px}
+.ob-state{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-body);font-size:var(--fs-12);font-weight:600;color:var(--text-muted);white-space:nowrap}
+.ob-state.ok{color:var(--good-text)}
+.ob-state.now{color:var(--brand-900)}
+.ob-state .ic{font-size:16px}
+.ob-chev{font-size:18px;color:var(--text-muted);flex:none}
+
+.ob-summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:0 20px 14px 70px;margin-top:-6px}
+.ob-status{margin:0}
+.ob-line{display:inline-flex;align-items:flex-start;gap:8px;color:var(--text-secondary);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.ob-line>.ic{font-size:18px;flex:none;margin-top:1px}
+.ob-line.ok{color:var(--good-text);font-weight:600}
+.ob-line.wait>.ic{color:var(--brand-700)}
+.ob-link{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+
+.ob-panel{padding:4px 20px 20px 70px;border-top:1px solid var(--line);padding-top:20px}
+.ob-panel[hidden]{display:none}
+.ob-text{color:var(--text-secondary);margin:0 0 16px;max-width:640px}
+.ob-text code,.ob-notes code{font-size:var(--fs-12)}
+.ob-gate{margin:0;flex-wrap:wrap}
+.ob-gate .ic{flex:none}
+.ob-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:4px}
+.ob-err{margin:-8px 0 12px}
+
+.ob-form{max-width:560px}
+.ob-perms{margin:0 0 16px;border:1px solid var(--line);border-radius:var(--r-md);padding:10px 14px;background:var(--surface-sunken)}
+.ob-perms summary{cursor:pointer;font-weight:600;font-size:var(--fs-12);color:var(--text-secondary)}
+.ob-perms dl{margin:10px 0 6px;display:grid;gap:8px}
+.ob-perms dl>div{display:grid;grid-template-columns:56px minmax(0,1fr);gap:8px;font-size:var(--fs-12)}
+.ob-perms dt{font-weight:700;color:var(--text-primary)}
+.ob-perms dd{margin:0;color:var(--text-secondary)}
+
+.ob-plan-pick{margin-bottom:16px}
+.ob-customer{max-width:560px}
+.ob-pending{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:16px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md)}
+
+.ob-keyrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:4px}
+.ob-keyrow .ob-text{margin:0}
+.ob-keyrow .field-err{flex-basis:100%}
+.ob-secret{border:1px solid var(--line);background:var(--surface-sunken);border-radius:var(--r-md);padding:12px 14px;display:grid;gap:6px;max-width:640px}
+.ob-secret p{margin:0}
+.ob-key{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ob-key code{font-weight:700;overflow-wrap:anywhere;min-width:0;color:var(--text-primary)}
+.ob-notes{display:flex;flex-direction:column;gap:4px;margin:12px 0 0;font-size:var(--fs-12);color:var(--text-secondary)}
+
+.ob-mode{margin-bottom:8px}
+.ob-mode-desc{font-size:var(--fs-12);color:var(--text-muted);margin:0 0 16px;max-width:560px}
+
+.ob-sk{display:flex;align-items:center;gap:14px;padding:16px 20px;min-height:64px}
+
+@media (max-width:767px){
+  .ob-toggle{padding:14px 16px;gap:10px}
+  .ob-num{width:32px;height:32px}
+  .ob-summary{padding:0 16px 12px 16px}
+  .ob-panel{padding:16px}
+  .seg.ob-mode{display:flex;flex-direction:column;border-radius:var(--r-lg)}
+  .seg.ob-mode [role="radio"]{justify-content:flex-start;border-radius:var(--r-md)}
+}

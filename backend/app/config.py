@@ -21,17 +21,28 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./marginpulse.db"
     demo_api_key: str = Field(default="mp_demo_key_change_me", min_length=12)
     demo_customer_id: str = "demo"
+    demo_company_name: str = "Aurva Voice"
+    # Fernet key that encrypts stored Stripe keys; rotating it invalidates them (companies must reconnect).
+    marginpulse_secret_key: str | None = Field(default=None, repr=False)
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
     stripe_price_id: str | None = None
     stripe_api_version: str | None = None
     voice_meter_event_name: str = "voice_minutes"
     demo_console: bool = False
+    feature_quotes: bool = True  # env FEATURE_QUOTES; off → quote routes answer 404, no quote fields or links
+    feature_usage_alerts: bool = True  # env FEATURE_USAGE_ALERTS; off → alert routes answer 404, no banners
+    feature_cancel_at_source: bool = True  # env FEATURE_CANCEL_AT_SOURCE; off → its routes answer 404
     rate_limit_per_minute: int = Field(default=600, gt=0)
     login_rate_limit_per_minute: int = Field(default=10, gt=0)
     worker_interval_seconds: float = Field(default=2.0, gt=0)
     verification_recheck_seconds: int = Field(default=30, gt=0)
     verification_max_wait_seconds: int = Field(default=3000, gt=0)
+    event_pull_seconds: int = Field(default=5, gt=0)  # how often the worker pulls each self-serve tenant's events
+    # A pulled event that keeps failing with a permanent error is skipped (recorded + audited) once it has failed at
+    # least this many times over at least this many seconds; transient Stripe and database errors are never skipped.
+    event_skip_after_attempts: int = Field(default=5, gt=0)
+    event_skip_after_seconds: int = Field(default=120, gt=0)
     demo_sales_email: str = "sales@aurva.example"
     demo_sales_password: str = Field(default="mp_demo_password_change_me", min_length=12)
     stripe_meter_event_name: str = "marginpulse_usage"
@@ -74,6 +85,8 @@ class Settings(BaseSettings):
                 raise ValueError("Production requires PostgreSQL with a non-default database password")
             if self.auto_migrate:
                 raise ValueError("Production requires AUTO_MIGRATE=false; run migrations as a deployment step")
+            if not self.marginpulse_secret_key:
+                raise ValueError("Production requires MARGINPULSE_SECRET_KEY to encrypt stored Stripe keys")
         return self
 
 

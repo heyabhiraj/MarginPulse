@@ -6,13 +6,15 @@ import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 
 import "./pulse.css";
 import { LiveIndicator } from "../../../components/AppShell";
-import { COST_COMPONENTS, CostMixBar, CostMixLegend } from "../../../components/CostMixBar";
+import { CostMixBar, CostMixLegend, mixParts, partValue } from "../../../components/CostMixBar";
 import { Icon } from "../../../components/Icon";
 import { MarginBar } from "../../../components/MarginBar";
 import { MetricTile, useFlashOnChange } from "../../../components/MetricTile";
 import { StatusPill } from "../../../components/StatusPill";
-import { clock, day, int, pct, pctCompact, periodLabel, timeTitle, usd, usdPerMin } from "../../../lib/format";
+import { clock, day, int, pct, pctCompact, periodLabel, timeTitle, usd, usdPerUnit } from "../../../lib/format";
 import type { LatestCall, MarginList, MarginSnapshot } from "../../../lib/types";
+import { MINUTES_VIEW, capitalUnit, pricePer, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
+import { PortalButton } from "./PortalButton";
 import {
   DEFAULT_SORT,
   countryName,
@@ -25,6 +27,7 @@ import {
   mixTotal,
   planName,
   sortCustomers,
+  totalUsd,
   type Sort,
   type SortKey,
 } from "./model";
@@ -81,15 +84,16 @@ export function Hero({ data, withCalls, loading, error, updatedAt }: HeroProps) 
   const margin = withCalls ? (t?.margin_bps ?? null) : null;
   const flash = useFlashOnChange(margin);
   const period = data?.period;
-  let sub: ReactNode = "No calls this period yet";
+  const view = unitFromSpec(data?.unit);
+  let sub: ReactNode = view.unit === "minutes" ? "No calls this period yet" : "No usage this period yet";
   if (loading) sub = "Loading this period…";
   else if (!data) sub = "Waiting for MarginPulse to answer";
   else if (withCalls && t) {
     sub = (
       <>
-        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> min ·{" "}
-        <Flash value={t.revenue_cents}><b>{usd(t.revenue_cents, { whole: true })}</b></Flash> billed so far · cost{" "}
-        <Flash value={t.cost_micros}><b>{usd(microsToCents(t.cost_micros), { whole: true })}</b></Flash>
+        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> {shortUnit(view, t.minutes)} ·{" "}
+        <Flash value={t.revenue_cents}><b>{totalUsd(t.revenue_cents, view)}</b></Flash> billed so far · cost{" "}
+        <Flash value={t.cost_micros}><b>{totalUsd(microsToCents(t.cost_micros), view)}</b></Flash>
       </>
     );
   }
@@ -147,28 +151,34 @@ export function PulseTiles({ data, loading }: { data?: MarginList; loading: bool
   if (loading || !data) {
     return (
       <div className="tiles">
-        {["Minutes", "Revenue (this period)", "Cost", "Below floor"].map((label) => (
+        {[capitalUnit(unitFromSpec(data?.unit)), "Revenue (this period)", "Cost", "Below floor"].map((label) => (
           <MetricTile key={label} label={label} value="" loading />
         ))}
       </div>
     );
   }
   const { totals, customers, policy } = data;
+  const view = unitFromSpec(data.unit);
   const below = totals.below_floor_count;
   return (
     <div className="tiles">
-      <MetricTile label="Minutes" icon="phone" value={int(totals.minutes)} sub="Billable minutes this period" />
+      <MetricTile
+        label={capitalUnit(view)}
+        icon={view.unit === "minutes" ? "phone" : "zap"}
+        value={int(totals.minutes)}
+        sub={`Billable ${view.plural} this period`}
+      />
       <MetricTile
         label="Revenue (this period)"
         icon="receipt"
-        value={usd(totals.revenue_cents, { whole: true })}
+        value={totalUsd(totals.revenue_cents, view)}
         sub="Platform fees + usage tiers"
       />
       <MetricTile
         label="Cost"
         icon="layers"
-        value={usd(microsToCents(totals.cost_micros), { whole: true })}
-        sub="STT, LLM, TTS and telephony"
+        value={totalUsd(microsToCents(totals.cost_micros), view)}
+        sub={view.unit === "minutes" ? "STT, LLM, TTS and telephony" : "Your usage costs"}
       />
       <MetricTile
         label="Below floor"
@@ -183,12 +193,12 @@ export function PulseTiles({ data, loading }: { data?: MarginList; loading: bool
 
 // --- customers table --------------------------------------------------------------------------------------
 
-const COLUMNS: { key: SortKey; label: string; cls?: string }[] = [
+const columns = (view: UnitView): { key: SortKey; label: string; cls?: string }[] => [
   { key: "name", label: "Customer" },
   { key: "plan", label: "Plan", cls: "col-sec" },
-  { key: "minutes", label: "Minutes", cls: "r" },
-  { key: "price", label: "Price/min", cls: "r c-mid" },
-  { key: "cost", label: "Cost/min", cls: "r col-sec" },
+  { key: "minutes", label: capitalUnit(view), cls: "r" },
+  { key: "price", label: `Price${view.suffix}`, cls: "r c-mid" },
+  { key: "cost", label: `Cost${view.suffix}`, cls: "r col-sec" },
   { key: "margin", label: "Margin" },
   { key: "status", label: "Status" },
 ];
@@ -220,10 +230,12 @@ export function CustomersTableSkeleton() {
   );
 }
 
-const rate = (micros: number | null) => (micros == null ? "—" : usdPerMin(micros));
 
 /** Worst-first sortable table; whole row clickable plus an explicit → link for keyboard users. */
-export function CustomersTable({ customers, floorBps }: { customers: MarginSnapshot[]; floorBps: number }) {
+export function CustomersTable({ customers, floorBps, view = MINUTES_VIEW }: { customers: MarginSnapshot[]; floorBps: number; view?: UnitView }) {
+  // Minutes keep the bare `$0.125` under the "Price/min" header (as today); other units say what the price covers.
+  const rate = (micros: number | null) =>
+    micros == null ? "—" : `${usdPerUnit(micros, view.unit)}${view.unit === "minutes" ? "" : view.suffix}`;
   const router = useRouter();
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   const rows = useMemo(() => sortCustomers(customers, sort), [customers, sort]);
@@ -258,7 +270,7 @@ export function CustomersTable({ customers, floorBps }: { customers: MarginSnaps
           </caption>
           <thead>
             <tr>
-              {COLUMNS.map((col) => {
+              {columns(view).map((col) => {
                 const active = sort.key === col.key;
                 const ariaSort = active ? (sort.dir === "asc" ? "ascending" : "descending") : "none";
                 return (
@@ -299,6 +311,7 @@ export function CustomersTable({ customers, floorBps }: { customers: MarginSnaps
                     <StatusPill status={c.status} />
                   </td>
                   <td className="r c-go">
+                    <PortalButton endCustomerId={c.end_customer_id} forName={c.name} small />
                     <Link className="icon-btn sm" href={href} aria-label={`Open ${c.name}`}>
                       <Icon name="chevR" />
                     </Link>
@@ -315,25 +328,27 @@ export function CustomersTable({ customers, floorBps }: { customers: MarginSnaps
 
 // --- cost mix ---------------------------------------------------------------------------------------------
 
-export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
+export function CostMixPanel({ customers, view = MINUTES_VIEW }: { customers: MarginSnapshot[]; view?: UnitView }) {
   const [asTable, setAsTable] = useState(false);
   const list = customers
     .filter(hasUsage)
     .sort((a, b) => mixTotal(b.cost_mix_micros_per_min) - mixTotal(a.cost_mix_micros_per_min));
   const scale = mixScale(Math.max(0, ...list.map((c) => mixTotal(c.cost_mix_micros_per_min))));
-  const ticks = [0, 1, 2, 3, 4].map((i) => (i === 0 ? "$0" : usdPerMin((scale * i) / 4)));
+  const ticks = [0, 1, 2, 3, 4].map((i) => (i === 0 ? "$0" : usdPerUnit((scale * i) / 4, view.unit)));
+  const parts = mixParts(list.map((c) => c.cost_mix_micros_per_min), view);
+  const per = pricePer(view);
 
   let body: ReactNode;
-  if (!list.length) body = <p className="card-body muted">Cost mix appears after the first call.</p>;
+  if (!list.length) body = <p className="card-body muted">Cost mix appears after the first {view.unit === "minutes" ? "call" : "usage event"}.</p>;
   else if (asTable) {
     body = (
       <div className="table-wrap">
         <table className="dt">
-          <caption className="sr-only">Cost per minute by component, this period</caption>
+          <caption className="sr-only">Cost per {per} by component, this period</caption>
           <thead>
             <tr>
               <th scope="col">Customer</th>
-              {COST_COMPONENTS.map((k) => (
+              {parts.map((k) => (
                 <th key={k.key} scope="col" className="r">{k.label}</th>
               ))}
               <th scope="col" className="r">Total</th>
@@ -343,11 +358,11 @@ export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
             {list.map((c) => (
               <tr key={c.end_customer_id}>
                 <th scope="row">{c.name}</th>
-                {COST_COMPONENTS.map((k) => (
-                  <td key={k.key} className="r num">{usdPerMin(c.cost_mix_micros_per_min[k.key])}</td>
+                {parts.map((k) => (
+                  <td key={k.key} className="r num">{usdPerUnit(partValue(c.cost_mix_micros_per_min, k, parts), view.unit)}</td>
                 ))}
                 <td className="r num">
-                  <strong>{usdPerMin(mixTotal(c.cost_mix_micros_per_min))}</strong>
+                  <strong>{usdPerUnit(mixTotal(c.cost_mix_micros_per_min), view.unit)}</strong>
                 </td>
               </tr>
             ))}
@@ -362,8 +377,8 @@ export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
           {list.map((c) => (
             <div className="mix-row" key={c.end_customer_id}>
               <span className="mix-name" title={c.name} aria-hidden="true">{c.name}</span>
-              <CostMixBar mix={c.cost_mix_micros_per_min} name={c.name} scaleMicros={scale} legend={false} />
-              <span className="mix-total num" aria-hidden="true">{usdPerMin(mixTotal(c.cost_mix_micros_per_min))}</span>
+              <CostMixBar mix={c.cost_mix_micros_per_min} name={c.name} view={view} scaleMicros={scale} legend={false} />
+              <span className="mix-total num" aria-hidden="true">{usdPerUnit(mixTotal(c.cost_mix_micros_per_min), view.unit)}</span>
             </div>
           ))}
           <div className="mix-axis" aria-hidden="true">
@@ -377,7 +392,7 @@ export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
           </div>
         </div>
         <div className="mix-foot">
-          <CostMixLegend />
+          <CostMixLegend mixes={list.map((c) => c.cost_mix_micros_per_min)} view={view} />
           <span className="small muted">Hover or focus a bar for values</span>
         </div>
       </div>
@@ -388,8 +403,8 @@ export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
     <section className="card" aria-labelledby="mix-title">
       <div className="card-head">
         <div>
-          <h2 id="mix-title">Cost per minute by component</h2>
-          <p>This period, per billable minute</p>
+          <h2 id="mix-title">Cost per {per} by component</h2>
+          <p>This period, per billable {per}</p>
         </div>
         {list.length ? (
           <button type="button" className="btn btn-ghost btn-sm" aria-pressed={asTable} onClick={() => setAsTable((v) => !v)}>
@@ -405,17 +420,18 @@ export function CostMixPanel({ customers }: { customers: MarginSnapshot[] }) {
 
 // --- latest calls -----------------------------------------------------------------------------------------
 
-export function LatestCalls({ calls }: { calls: LatestCall[] }) {
+export function LatestCalls({ calls, view = MINUTES_VIEW }: { calls: LatestCall[]; view?: UnitView }) {
+  const isMin = view.unit === "minutes";
   return (
     <section className="card" aria-labelledby="tick-title">
       <div className="card-head">
         <div>
-          <h2 id="tick-title">Latest calls</h2>
-          <p>Most recent call records</p>
+          <h2 id="tick-title">{isMin ? "Latest calls" : "Latest usage"}</h2>
+          <p>{isMin ? "Most recent call records" : "Most recent usage records"}</p>
         </div>
       </div>
       {calls.length ? (
-        <ol className="ticker" aria-label="Latest calls, newest first">
+        <ol className="ticker" aria-label={`${isMin ? "Latest calls" : "Latest usage"}, newest first`}>
           {calls.map((call) => (
             <li key={`${call.call_id}-${call.started_at}`}>
               <time dateTime={call.started_at} title={timeTitle(call.started_at)}>
@@ -424,15 +440,21 @@ export function LatestCalls({ calls }: { calls: LatestCall[] }) {
               <span className="t-cust">{call.customer ?? "—"}</span>
               <span className="num r">
                 {int(call.billable_minutes)}
-                <span aria-hidden="true">m</span>
-                <span className="sr-only"> min</span>
+                {view.unit === "minutes" ? (
+                  <>
+                    <span aria-hidden="true">m</span>
+                    <span className="sr-only"> min</span>
+                  </>
+                ) : (
+                  <span> {call.billable_minutes === 1 ? view.singular : view.plural}</span>
+                )}
               </span>
               <span className="num r">{usd(microsToCents(call.cost_total_micros))}</span>
             </li>
           ))}
         </ol>
       ) : (
-        <p className="card-body muted">No call records yet.</p>
+        <p className="card-body muted">{isMin ? "No call records yet." : "No usage records yet."}</p>
       )}
     </section>
   );

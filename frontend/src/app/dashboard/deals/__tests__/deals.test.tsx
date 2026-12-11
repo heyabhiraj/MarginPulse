@@ -9,7 +9,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import DealsPage from "../page";
-import { datesLine, parsePercent, shortError } from "../_desk/model";
+import { datesLine, parsePercent, shortError, splitExplanation } from "../_desk/model";
 import { ToastProvider } from "../../../../components/Toast";
 import type { Deal, Decision, Me } from "../../../../lib/types";
 import { bluefin, lantern, marginList, northwind } from "../../__tests__/fixtures";
@@ -98,9 +98,9 @@ const STANDARD_PLAN = {
   name: "Standard",
   platform_fee_cents: 50_000,
   tiers: [
-    { up_to: 10_000, unit_amount_cents: 12 },
-    { up_to: 50_000, unit_amount_cents: 10 },
-    { up_to: null, unit_amount_cents: 9 },
+    { up_to: 10_000, unit_amount_micros: 120_000 },
+    { up_to: 50_000, unit_amount_micros: 100_000 },
+    { up_to: null, unit_amount_micros: 90_000 },
   ],
 };
 const PREMIUM_PLAN = {
@@ -108,9 +108,9 @@ const PREMIUM_PLAN = {
   name: "Premium",
   platform_fee_cents: 50_000,
   tiers: [
-    { up_to: 10_000, unit_amount_cents: 18 },
-    { up_to: 50_000, unit_amount_cents: 16 },
-    { up_to: null, unit_amount_cents: 14 },
+    { up_to: 10_000, unit_amount_micros: 180_000 },
+    { up_to: 50_000, unit_amount_micros: 160_000 },
+    { up_to: null, unit_amount_micros: 140_000 },
   ],
 };
 
@@ -363,8 +363,8 @@ describe("Deal Desk (S3)", () => {
       name: "Enterprise",
       platform_fee_cents: 250_000,
       tiers: [
-        { up_to: 100_000, unit_amount_cents: 11 },
-        { up_to: null, unit_amount_cents: 8 },
+        { up_to: 100_000, unit_amount_micros: 110_000 },
+        { up_to: null, unit_amount_micros: 80_000 },
       ],
     };
     const api = mockApi(
@@ -551,6 +551,128 @@ describe("Deal Desk (S3)", () => {
     fireEvent.click(within(history).getByRole("button", { name: /^Retry/ }));
     await flush();
     expect(callsTo(api, "POST /api/v1/deals/deal_8/retry")).toHaveLength(1);
+  });
+
+  describe("quotes", () => {
+    const withQuotes = (on: boolean): Me => ({
+      ...SALES,
+      tenant: { features: { cancel_at_source: false, usage_alerts: false, quotes: on } } as Me["tenant"],
+    });
+    const applied: Deal = {
+      ...baseDeal,
+      id: "deal_q",
+      status: "applied",
+      decision: bluefinPremium,
+      stripe_object_id: "coupon_BF10",
+    };
+
+    it("an applied deal shows Create quote; clicking POSTs and the row then links Quote PDF", async () => {
+      const api = mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": {
+            body: { ...applied, stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" },
+          },
+        }),
+      );
+      await renderPage();
+      const history = screen.getByRole("table", { name: "Request history" });
+      expect(within(history).queryByRole("link", { name: /Quote PDF/ })).toBeNull();
+      fireEvent.click(within(history).getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(callsTo(api, "POST /api/v1/deals/deal_q/quote")).toHaveLength(1);
+      const link = within(history).getByRole("link", { name: /^Quote PDF/ }) as HTMLAnchorElement;
+      expect(link.getAttribute("href")).toBe("/api/v1/deals/deal_q/quote/pdf");
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+      expect(within(history).queryByRole("button", { name: /^Create quote/ })).toBeNull();
+    });
+
+    it("a deal that already has a quote shows only the link", async () => {
+      const quoted = { ...applied, status: "overridden", stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" };
+      mockApi(routes({ [ME]: { body: withQuotes(true) }, [DEALS]: { body: { items: [quoted], pending: [] } } }));
+      await renderPage();
+      const history = screen.getByRole("table", { name: "Request history" });
+      expect(within(history).getByRole("link", { name: /^Quote PDF/ })).toBeTruthy();
+      expect(within(history).queryByRole("button", { name: /^Create quote/ })).toBeNull();
+    });
+
+    it("blocked rows have no Create quote button", async () => {
+      const blocked: Deal = { ...applied, id: "deal_b", status: "blocked" };
+      mockApi(routes({ [ME]: { body: withQuotes(true) }, [DEALS]: { body: { items: [blocked], pending: [] } } }));
+      await renderPage();
+      expect(screen.queryByRole("button", { name: /Create quote/ })).toBeNull();
+    });
+
+    it("flag off hides the button", async () => {
+      mockApi(routes({ [ME]: { body: withQuotes(false) }, [DEALS]: { body: { items: [applied], pending: [] } } }));
+      await renderPage();
+      expect(screen.queryByRole("button", { name: /Create quote/ })).toBeNull();
+    });
+
+    it("a failed create shows the backend message", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(409, "Only applied changes can be quoted."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Only applied changes can be quoted.");
+    });
+
+    it("two clicks before React re-renders create one quote", async () => {
+      const api = mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": {
+            body: { ...applied, stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" },
+          },
+        }),
+      );
+      await renderPage();
+      const button = screen.getByRole("button", { name: /^Create quote/ });
+      await act(async () => {
+        button.click();
+        button.click();
+      });
+      await flush();
+      expect(callsTo(api, "POST /api/v1/deals/deal_q/quote")).toHaveLength(1);
+    });
+
+    it("says a plan without Stripe prices can't be quoted yet (409)", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(409, "The plan has no Stripe prices yet."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Couldn't create the quote");
+      expect(toastText()).toContain("The plan has no Stripe prices yet.");
+    });
+
+    it("a 502 from Stripe is shown with its message", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(502, "Stripe couldn't create the quote."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Stripe couldn't create the quote.");
+    });
   });
 
   it("an interrupted (applying) override can only be retried by a finance admin", async () => {
@@ -1067,21 +1189,32 @@ describe("Deal Desk polish (Task 19/21 minors)", () => {
     expect(callsTo(api, "POST /api/v1/deals/deal_9/override-request")).toHaveLength(0);
   });
 
-  it("says no plans are set up yet when /plans returns none (not 'already on the only plan')", async () => {
+  it("with no plans there is no Change plan option, and a plan-change link falls back to a discount", async () => {
     const api = mockApi(routes({ [PLANS]: { body: { plans: [] } } }));
     await renderPage("?customer=ec_bluefin&kind=reprice");
     await advance(300);
 
-    expect(screen.getByText("No plans are set up yet.")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Change plan" })).toBeNull();
+    expect(screen.getByText("Add a second plan to offer plan changes.")).toBeTruthy();
     expect(screen.queryByText(/already on the only plan/)).toBeNull();
     expect(callsTo(api, EVALUATE)).toHaveLength(0);
   });
 
-  it("still says the customer is on the only plan when that is the one plan there is", async () => {
+  it("with one plan Change plan is hidden and the sentence says why", async () => {
     mockApi(routes({ [PLANS]: { body: { plans: [STANDARD_PLAN] } } }));
     await renderPage("?customer=ec_bluefin&kind=reprice");
     await advance(300);
-    expect(screen.getByText("Bluefin Health is already on the only plan.")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Change plan" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Discount" })).toBeTruthy();
+    expect(screen.getByText("Add a second plan to offer plan changes.")).toBeTruthy();
+  });
+
+  it("with two plans Change plan is offered and there is no sentence", async () => {
+    mockApi(routes({}));
+    await renderPage();
+    await advance(300);
+    expect(screen.getByRole("radio", { name: "Change plan" })).toBeTruthy();
+    expect(screen.queryByText("Add a second plan to offer plan changes.")).toBeNull();
   });
 });
 
@@ -1103,5 +1236,18 @@ describe("Deal Desk helpers", () => {
   it("accepts only whole percents from 1 to 100", () => {
     expect(["", "0", "101", "1.5", "-3", "abc"].map((v) => parsePercent(v).ok)).toEqual([false, false, false, false, false, false]);
     expect(["1", "30", " 100 "].map((v) => parsePercent(v).ok)).toEqual([true, true, true]);
+  });
+});
+
+describe("splitExplanation (final fixes)", () => {
+  it("splits off a token company's usage-history note as it does Aurva's call-history note", () => {
+    const usage = "Not enough usage history for Contoso Law (120 tokens). Using your default cost of $0.060/1K tokens.";
+    expect(splitExplanation(`Contoso Law's usage costs $0.060/1K tokens over the last 30 days. ${usage}`)).toEqual({
+      main: "Contoso Law's usage costs $0.060/1K tokens over the last 30 days.",
+      note: usage,
+    });
+    const call = "Not enough call history for Bluefin Health (120 min). Using your default cost of $0.060/min.";
+    expect(splitExplanation(`Allowed. ${call}`)).toEqual({ main: "Allowed.", note: call });
+    expect(splitExplanation("Allowed.")).toEqual({ main: "Allowed.", note: null });
   });
 });

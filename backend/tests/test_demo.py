@@ -88,7 +88,8 @@ def test_stripe_sync_ok_pending_and_mismatch(db, tenant, fake_stripe):
     rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=1_800_000_000)}
     assert rows["cc_bluefin"] == {"external_ref": "cc_bluefin", "name": "Bluefin Health", "ledger_minutes": 30,
                                   "stripe_minutes": 30, "pending_minutes": 0, "injected_minutes": 0,
-                                  "ok": True}
+                                  "ok": True, "cancellable": [], "cancel_allowed": False,
+                                  "end_customer_id": bf.id, "reason": None}
     # pending minutes make it not ok
     _call(db, bf, 5)
     db.commit()
@@ -306,3 +307,31 @@ def test_malformed_injection_audit_row_is_skipped(db, tenant, fake_stripe):
     db.commit()
     row = _bluefin_row(db, fake_stripe)
     assert row["injected_minutes"] == 0 and row["ok"] is True
+
+
+def test_demo_stripe_sync_rows_offer_cancel(api, tenant, fake_stripe, db):
+    ident = demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id,
+                                  minutes=20, now=fake_stripe.now)
+    rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=fake_stripe.now + 3600)}
+    assert rows["cc_bluefin"]["cancellable"] == [{"identifier": ident, "units": 20}]
+    assert rows["cc_bluefin"]["cancel_allowed"] is True
+    assert rows["cc_lantern"]["cancellable"] == [] and rows["cc_lantern"]["cancel_allowed"] is False
+    assert rows["cc_bluefin"]["end_customer_id"] == tenant.customers["bluefin"].id
+    assert rows["cc_bluefin"]["reason"] is None
+
+
+def test_demo_stripe_sync_rows_say_why_cancel_is_unavailable(db, tenant, fake_stripe):
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id,
+                          minutes=20, now=fake_stripe.now)
+    fake_stripe.now = 1_900_000_000  # past the period end
+    row = _bluefin_row(db, fake_stripe)
+    assert row["cancel_allowed"] is False
+    assert row["reason"] == "The period has closed. Use an invoice correction instead."
+
+
+def test_inject_duplicate_uses_the_tenants_meter_event_name(db, tenant, growth, fake_stripe):
+    """A self-serve tenant's meter is mp_usage_<tenant id>; Aurva keeps voice_minutes."""
+    demo.inject_duplicate(db, fake_stripe, tenant_id=growth.tenant_id, end_customer_id=growth.customer.id, now=90_000)
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id, now=90_000)
+    sent = {k["stripe_customer_id"]: k["event_name"] for n, k in fake_stripe.calls if n == "send_meter_event"}
+    assert sent == {"cus_acme1": "mp_usage_acme_legal_x7k2", "cus_bluefin": "voice_minutes"}

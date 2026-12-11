@@ -10,6 +10,7 @@ import { useToast } from "../../../../components/Toast";
 import { correctInvoice, recheckInvoice, releaseInvoice, toApiError } from "../../../../lib/api";
 import { int, usd } from "../../../../lib/format";
 import type { Invoice, Me } from "../../../../lib/types";
+import { MINUTES_VIEW, type UnitView } from "../../../../lib/units";
 import {
   NOT_CHECKED_TIP,
   canRecheck,
@@ -18,12 +19,15 @@ import {
   correctionOf,
   customerOf,
   diffRows,
+  hostedUrlOf,
   isChargedOutside,
   isMismatch,
   minuteGap,
   periodOf,
   releaseGate,
+  ledgerWord,
   releaseReasonOf,
+  sentLine,
   shortId,
   statusLabelOf,
   stepsOf,
@@ -57,6 +61,8 @@ function gateProps(gate: Gate, gateId: string) {
 }
 
 type DrawerProps = {
+  /** The company's unit (default minutes). */
+  view?: UnitView;
   inv: Invoice;
   user: Me | null;
   onClose(): void;
@@ -68,7 +74,7 @@ type DrawerProps = {
 };
 
 /** S4 verification drawer: stepper, Stripe-vs-ledger diff, plain cause, and the finance-admin actions (F3). */
-export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, announce }: DrawerProps) {
+export function InvoiceDrawer({ view = MINUTES_VIEW, inv, user, onClose, returnFocus, onUpdated, announce }: DrawerProps) {
   const toast = useToast();
   const ids = useId();
   const releaseBtn = useRef<HTMLButtonElement>(null);
@@ -81,12 +87,12 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
 
   const who = customerOf(inv);
   const held = inv.status === "held";
-  const correction = correctionOf(inv);
+  const correction = correctionOf(inv, view);
   const cGate = correctGate(user);
   const rGate = releaseGate(user);
-  const cause = held || inv.status === "shadow_mismatch" ? causeSentence(inv) : null;
+  const cause = held || inv.status === "shadow_mismatch" ? causeSentence(inv, view) : null;
   const diff = inv.diff_json ?? {};
-  const rows = diffRows(inv);
+  const rows = diffRows(inv, view);
   const releaseReason = releaseReasonOf(inv);
   const total = inv.invoice_total_cents != null ? usd(inv.invoice_total_cents) : null;
 
@@ -117,7 +123,7 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
       onUpdated(next);
       const gap = next.status === "held" && isMismatch(next) ? minuteGap(next) : null;
       const text = gap
-        ? `Rechecked just now — still ${int(Math.abs(gap))} minutes apart.`
+        ? `Rechecked just now — still ${int(Math.abs(gap))} ${view.plural} apart.`
         : next.status === inv.status
           ? `Rechecked just now — still ${statusLabel(next.status).toLowerCase()}.`
           : `Rechecked just now — now ${statusLabelOf(next) ?? statusLabel(next.status)}.`;
@@ -246,16 +252,27 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
         {held ? (
           <div className="strip crit inv-hold">
             <Icon name="pause" />
-            <p>Nothing is charged until this invoice matches your call ledger.</p>
+            <p>Nothing is charged until this invoice matches your {ledgerWord(view)} ledger.</p>
           </div>
         ) : null}
-        <Stepper steps={stepsOf(inv)} label="Verification steps" />
+        {inv.status === "sent" ? (
+          <p className="sent-note">
+            <Icon name="mail" />
+            <span>{sentLine(inv)}</span>
+            {hostedUrlOf(inv) ? (
+              <a href={hostedUrlOf(inv)!} target="_blank" rel="noopener noreferrer">
+                Hosted invoice ↗
+              </a>
+            ) : null}
+          </p>
+        ) : null}
+        <Stepper steps={stepsOf(inv, view)} label="Verification steps" />
         {rows ? (
           <>
-            <h3>Stripe draft vs call ledger</h3>
+            <h3>{view.unit === "minutes" ? "Stripe draft vs call ledger" : "Stripe draft vs usage ledger"}</h3>
             <div className="table-wrap">
               <table className="dt diff-table">
-                <caption className="sr-only">Stripe draft compared with the call ledger</caption>
+                <caption className="sr-only">Stripe draft compared with the {view.unit === "minutes" ? "call" : "usage"} ledger</caption>
                 <thead>
                   <tr>
                     <th scope="col">Line</th>
@@ -285,7 +302,7 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
             {total ? <p className="footnote">Invoice total in Stripe: {total}</p> : null}
           </>
         ) : inv.status === "not_checked" ? (
-          <p className="sub">This invoice has no usage line, so there is nothing to verify against the call ledger.</p>
+          <p className="sub">This invoice has no usage line, so there is nothing to verify against the {ledgerWord(view)} ledger.</p>
         ) : null}
         {cause ? (
           <div className="strip crit cause">
@@ -312,6 +329,13 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
           </div>
         ) : null}
         {!isChargedOutside(inv) && diff.stripe_status ? <p className="footnote">Stripe status: {diff.stripe_status}</p> : null}
+        {inv.footer_text || inv.footer_preview ? (
+          <>
+            <h3>Invoice footer</h3>
+            <p className="footnote">{inv.footer_text ? "Written to the invoice" : "Will be written when it charges"}</p>
+            <p className="inv-footer-text">{inv.footer_text || inv.footer_preview}</p>
+          </>
+        ) : null}
         {note ? <p className="footnote">{note}</p> : null}
         {correction ? <p className="footnote">{correction.footnote}</p> : null}
         {inv.correction_cents ? (
@@ -325,6 +349,7 @@ export function InvoiceDrawer({ inv, user, onClose, returnFocus, onUpdated, anno
       <ReleaseDialog
         open={releasing}
         inv={inv}
+        view={view}
         busy={busy === "release"}
         error={releaseError}
         onCancel={() => setReleasing(false)}
@@ -347,6 +372,7 @@ function RecheckButton({ busy, onClick }: { busy: boolean; onClick(): void }) {
 type ReleaseProps = {
   open: boolean;
   inv: Invoice;
+  view: UnitView;
   busy: boolean;
   error: string | null;
   onCancel(): void;
@@ -355,7 +381,7 @@ type ReleaseProps = {
 };
 
 /** "Release without changes" (F3): a reason of at least 10 characters, opened over the drawer (R-45). */
-function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocus }: ReleaseProps) {
+function ReleaseDialog({ open, inv, view, busy, error, onCancel, onRelease, returnFocus }: ReleaseProps) {
   const [reason, setReason] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const ids = useId();
@@ -412,7 +438,7 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
         ) : (
           <p>
             Charges {total ? <strong className="num">{total}</strong> : "the invoice"} as Stripe drafted it, without
-            matching your call ledger.
+            matching your {ledgerWord(view)} ledger.
           </p>
         )}
       </div>

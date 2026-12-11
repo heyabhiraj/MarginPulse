@@ -22,14 +22,38 @@ The webhook signing secret is never written to disk: `make dev` fetches it from 
 
 Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites; frontend tests use a Node ≥ 24.15, preferring `/opt/homebrew/bin/node`, and are skipped with a message otherwise), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
 
+### Self-serve secret key
+
+`make dev` (and production) needs `MARGINPULSE_SECRET_KEY` in `.env`: the Fernet key that encrypts the Stripe keys self-serve companies connect. It lives only in `.env`; never commit it.
+Generate one with `.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and paste it after `MARGINPULSE_SECRET_KEY=`.
+Rotating it makes every stored Stripe key unreadable: each self-serve company must reconnect Stripe afterwards (seeded Aurva uses `STRIPE_SECRET_KEY` and is unaffected).
+
+### Self-serve
+
+Any SaaS company can also run MarginPulse on its own Stripe sandbox, next to the seeded Aurva demo:
+
+1. **Register** at `/register` with a company name, email and password. The company starts in shadow mode (floor 25 %, notice 14 days) as its first finance admin; add a second finance admin on the Setup page (Team) for two-person approvals.
+2. **Connect a Stripe test key** in onboarding (`/dashboard/onboarding`; `sk_test_…`, or a restricted `rk_test_…`). Live keys are refused. The key is stored encrypted under `MARGINPULSE_SECRET_KEY` and never shown, logged or audited again. A restricted key needs write access to Customers, Products, Prices, Subscriptions, Invoices, Invoice items, Checkout Sessions, Billing meters, meter events, meter event adjustments, billing alerts, Billing Portal, Quotes, Coupons, Subscription Schedules and Test clocks, plus read access to Events (Account read is optional: without it, type an account label). Seeded Aurva always uses `STRIPE_SECRET_KEY` and cannot connect its own key.
+3. **Pick a unit and build a plan** (onboarding, then `/dashboard/plans`): minutes (priced per minute), tokens (per 1,000 tokens), requests (per request) or a custom unit (per unit, with your own label). One unit and one Stripe meter per company; 1–3 plans, card or send-invoice (net-N).
+4. **Add customers** by Checkout link (card plans) or Add customer (send-invoice plans), then send usage with its costs to `POST /api/v1/usage` (see [`sdk/README.md`](sdk/README.md)).
+
+Self-serve companies receive their Stripe events by a pull in the worker (every `EVENT_PULL_SECONDS`, default 5) instead of webhooks. The self-serve rehearsal (`make rehearse-selfserve`, expects `SELF-SERVE REHEARSAL OK`) uses `SELF_SERVE_STRIPE_KEY` from `.env` if set, else `STRIPE_SECRET_KEY`: with one key both companies live on one Stripe account, the self-serve company getting its own meter, products, prices and customers, and the platform webhook answering its events as foreign (its own event pull processes them). For a clean split, type the test key of a second sandbox into `SELF_SERVE_STRIPE_KEY` yourself.
+
 ### Showcase checklist
 
 1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.
 2. Dry run: `make stop && make demo-reset && make dev`, then `make rehearse` (expects `REHEARSAL OK`).
-3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then start the frontend.
+3. Clean stage state (the rehearsal advances the test clock): `make stop && make demo-reset && make dev`, then `make rehearse-selfserve` (expects `SELF-SERVE REHEARSAL OK`) to prepare the self-serve company "Acme AI" for step 7, then start the frontend. Aurva stays unadvanced; only Acme AI's test clock is advanced. Acme AI's login is `SELF_SERVE_DEMO_EMAIL` from `.env` (default `finance@acme-ai.example`) with the `DEMO_PASSWORD` password; the script prints the email (with a `+suffix` if an earlier run on this database took it).
 4. Once before the show, click through the whole UI path on a fresh reset with two browser profiles (the `DEMO_EMAIL` finance admin and the `DEMO_SALES_EMAIL` deal-desk user, for the two-person approval), then reset again with step 3.
 5. On stage, show Margin Pulse, a customer and the Deal Desk *before* advancing the clock: the advance rolls every customer into a new billing period, so usage starts again from zero. Don't switch Shadow/Enforce mid-demo (in Shadow mode held invoices can't be corrected or released).
 6. If an invoice stays "Verifying" after the clock advance, a webhook was missed (`stripe listen` does not retry a failed delivery, e.g. after a Wi-Fi drop): find the `invoice.created` event id in `.superpowers/run/stripe-listen.log` and run `stripe events resend <evt_id>`, or reset with step 3 and run the demo again.
+7. Self-serve segment (after Aurva):
+   1. Register a new company live at `/register` (not the prepared one). In onboarding enter the Stripe test key, pick tokens and build a **no-fee** token plan (platform fee $0; e.g. first 1,000,000 tokens at $0.002/1K, then $0.0015/1K; send invoice, net 30). A no-fee plan keeps the snippet's ~30 % margin, so the Deal Desk numbers below hold.
+   2. **Add customer** (net-30) on that plan. Only once the customer exists, run the usage snippet from onboarding for it. Switch the company to **Enforce** on Setup.
+   3. Margin Pulse shows price and cost per 1K tokens; with a usage alert set on the customer below the usage sent (set it before the usage crosses it), the alert banner appears about a minute later.
+   4. Deal Desk: a 10 % discount is blocked by the 25 % floor; a 2 % discount is applied. Create its quote and open the PDF.
+   5. For the verified-invoice footer, Sent / due date and the customer portal, sign in as the company prepared by `make rehearse-selfserve` in step 3 (run after the final `make demo-reset`): its clock is already advanced and its net-30 invoice is verified and sent. Don't advance the clock for the live company.
+   6. Don't edit a plan that already has customers; build a new plan instead.
 
 ### Integration
 

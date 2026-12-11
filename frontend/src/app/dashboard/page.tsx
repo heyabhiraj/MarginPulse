@@ -1,13 +1,18 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
 import type { MarginList, MarginStatus } from "../../lib/types";
+import { unitFromSpec } from "../../lib/units";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
+import { isFinanceAdmin, useCurrentUser } from "../../lib/useCurrentUser";
+import { loadOnboardingState, onboards } from "./onboarding/_onboarding/steps";
+import { UsageAlertBanners } from "./_pulse/alerts";
 import { floorCrossings, hasCalls, statusMap } from "./_pulse/model";
 import {
   CostMixPanel,
@@ -38,11 +43,37 @@ function useFloorAnnouncement(data?: MarginList): string {
   return message;
 }
 
+/**
+ * A self-serve company that hasn't finished onboarding steps 1–4 has no margin to show yet: send its finance admins
+ * to the wizard. Deal-desk users can't connect Stripe or create plans, so they stay here (the sidebar still offers
+ * Get started). Checked once per visit; seeded workspaces never go there.
+ */
+function useOnboardingRedirect(): void {
+  const user = useCurrentUser();
+  const router = useRouter();
+  useEffect(() => {
+    if (!user || !onboards(user) || !isFinanceAdmin(user)) return;
+    let live = true;
+    loadOnboardingState(user)
+      .then((state) => {
+        if (live && !state.complete) router.replace("/dashboard/onboarding");
+      })
+      .catch(() => undefined); // can't tell: stay on Margin Pulse
+    return () => {
+      live = false;
+    };
+    // Once per signed-in user: `useRouter()` may hand back a new object each render (it does in tests).
+  }, [user]);
+}
+
 /** S1 — Margin Pulse, the home screen. */
 export default function MarginPulsePage() {
+  useOnboardingRedirect();
   const { data, error, loading, updatedAt } = usePoll(getMarginCustomers, POLL_MS);
   const announcement = useFloorAnnouncement(data);
   const withCalls = data ? hasCalls(data) : false;
+  const view = unitFromSpec(data?.unit);
+  const minutes = view.unit === "minutes";
 
   let body;
   if (loading) {
@@ -66,8 +97,8 @@ export default function MarginPulsePage() {
         <PulseTiles data={data} loading={false} />
         <section className="card">
           <EmptyState
-            icon="phone"
-            title="No calls yet."
+            icon={minutes ? "phone" : "zap"}
+            title={minutes ? "No calls yet." : "No usage yet."}
             actions={
               <Link className="btn btn-primary" href="/dashboard/setup">
                 Open setup
@@ -75,7 +106,9 @@ export default function MarginPulsePage() {
               </Link>
             }
           >
-            Send your first call record and MarginPulse starts tracking margin within seconds.
+            {minutes
+              ? "Send your first call record and MarginPulse starts tracking margin within seconds."
+              : "Send your first usage event and MarginPulse starts tracking margin within seconds."}
           </EmptyState>
         </section>
       </>
@@ -83,12 +116,13 @@ export default function MarginPulsePage() {
   } else {
     body = (
       <>
+        <UsageAlertBanners alerts={data.alerts} />
         <FloorAlertStrip customers={data.customers} floorBps={data.policy.floor_bps} />
         <PulseTiles data={data} loading={false} />
-        <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} />
+        <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} view={view} />
         <div className="pulse-lower">
-          <CostMixPanel customers={data.customers} />
-          <LatestCalls calls={data.latest_calls} />
+          <CostMixPanel customers={data.customers} view={view} />
+          <LatestCalls calls={data.latest_calls} view={view} />
         </div>
       </>
     );

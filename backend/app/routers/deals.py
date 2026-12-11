@@ -2,17 +2,18 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import deals
+from app import deals, quotes
 from app.clock import get_now
 from app.database import get_db
-from app.deps import Principal, current_principal, require_finance_admin, require_session
+from app.deps import Principal, current_principal, require_feature, require_finance_admin, require_session
+from app.gateways import get_gateway
 from app.models import DealRequest, EndCustomer
-from app.stripe_gateway import StripeGateway, get_gateway
+from app.stripe_gateway import StripeGateway
 
 router = APIRouter()
 
@@ -78,3 +79,18 @@ def approve(deal_id: str, body: ApproveBody, principal: Principal = Depends(requ
 def retry(deal_id: str, principal: Principal = Depends(require_session), db: Session = Depends(get_db),
           gateway: StripeGateway = Depends(get_gateway)):
     return deals.deal_item(db, deals.retry_deal(db, gateway, principal=principal, deal_id=deal_id))
+
+
+@router.post("/api/v1/deals/{deal_id}/quote", dependencies=[Depends(require_feature("quotes"))])
+def create_quote(deal_id: str, principal: Principal = Depends(require_session), db: Session = Depends(get_db),
+                gateway: StripeGateway = Depends(get_gateway)):
+    return deals.deal_item(db, quotes.create_deal_quote(db, gateway, principal=principal, deal_id=deal_id))
+
+
+@router.get("/api/v1/deals/{deal_id}/quote/pdf", dependencies=[Depends(require_feature("quotes"))])
+def quote_pdf(deal_id: str, principal: Principal = Depends(require_session), db: Session = Depends(get_db),
+              gateway: StripeGateway = Depends(get_gateway)):
+    """Stripe's quote PDF needs the tenant's secret key, so it is served from here and never linked directly."""
+    pdf = quotes.deal_quote_pdf(db, gateway, principal=principal, deal_id=deal_id)
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="quote-{deal_id}.pdf"'})

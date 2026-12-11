@@ -132,6 +132,7 @@ def ingest_calls(db: Session, *, tenant_id: str, records: list[dict], now: datet
         call = Call(
             tenant_id=tenant_id, end_customer_id=customer_id, call_id=rec.call_id, started_at=_utc(rec.started_at),
             duration_seconds=rec.duration_seconds, billable_minutes=minutes,
+            unit="minutes", raw_quantity=rec.duration_seconds,
             cost_stt_micros=micros["stt"], cost_llm_micros=micros["llm"], cost_tts_micros=micros["tts"],
             cost_telephony_micros=micros["telephony"], cost_total_micros=sum(micros.values()),
             attributes_json=json.dumps(rec.attributes, sort_keys=True) if rec.attributes else None,

@@ -55,17 +55,24 @@ class MarginPulse:
     def record_calls(self, calls: List[dict]) -> List[dict]:
         results: List[dict] = []
         for i in range(0, len(calls), BATCH_SIZE):
-            results.extend(self._post_chunk(calls[i : i + BATCH_SIZE]))
+            results.extend(self._post_chunk("/api/v1/calls", "calls", calls[i : i + BATCH_SIZE]))
         return results
 
-    def _post_chunk(self, chunk: List[dict]) -> List[dict]:
-        data = json.dumps({"calls": chunk}).encode("utf-8")
+    def record_usage(self, events: List[dict]) -> List[dict]:
+        """Record usage events (tokens, requests, minutes or your own unit) with their per-event costs."""
+        results: List[dict] = []
+        for i in range(0, len(events), BATCH_SIZE):
+            results.extend(self._post_chunk("/api/v1/usage", "events", events[i : i + BATCH_SIZE]))
+        return results
+
+    def _post_chunk(self, path: str, field: str, chunk: List[dict]) -> List[dict]:
+        data = json.dumps({field: chunk}).encode("utf-8")
         attempt = 0
         while True:
             retry_after = None
             try:
                 req = urllib.request.Request(
-                    f"{self.base_url}/api/v1/calls",
+                    f"{self.base_url}{path}",
                     data=data,
                     method="POST",
                     headers={"Content-Type": "application/json", "X-API-Key": self._api_key},

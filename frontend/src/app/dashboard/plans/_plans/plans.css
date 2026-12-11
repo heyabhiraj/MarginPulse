@@ -1,0 +1,50 @@
+/* =========================================================================
+   S-Plans (self-serve spec §10): plan cards and the New plan / Edit drawer form.
+   Page-local: imported by the Plans screen only. The shared TierEditor lives in globals.css.
+   ========================================================================= */
+
+.plans-gate{margin:-8px 0 20px;flex-wrap:wrap}
+.plans-gate a{font-weight:600}
+.plans-gate code{font-size:var(--fs-12)}
+
+.plan-list{list-style:none;margin:0;padding:0;display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+.plan-card{padding:20px 24px;display:flex;flex-direction:column;gap:16px}
+.plan-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.plan-head h2{font-size:var(--fs-20);letter-spacing:-.4px}
+.plan-head p{margin-top:2px}
+.plan-head code{font-size:var(--fs-12)}
+
+.plan-facts{margin:0;display:grid;gap:12px}
+.plan-facts>div{display:grid;gap:2px}
+.plan-facts dt{font-size:var(--fs-12);font-weight:600;color:var(--text-muted)}
+.plan-facts dd{margin:0;color:var(--text-primary);overflow-wrap:anywhere}
+.plan-facts .pay{display:flex;align-items:center;gap:6px}
+.plan-facts .pay .ic{color:var(--text-muted)}
+
+.stripe-ids{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.stripe-ids li{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:var(--fs-12)}
+.sid-label{color:var(--text-muted);min-width:80px}
+.stripe-ids a{display:inline-flex;align-items:center;gap:4px;font-weight:600;text-decoration:none;overflow-wrap:anywhere;min-width:0}
+.stripe-ids a:hover code{text-decoration:underline}
+.stripe-ids code{font-size:var(--fs-12)}
+.stripe-ids .ic{font-size:12px;flex:none}
+
+/* drawer form */
+.plan-form .field{margin-bottom:20px}
+.plan-notice{margin-bottom:20px;align-items:flex-start}
+.plan-notice p{min-width:0}
+.plan-unit{display:flex;align-items:center;gap:8px;margin:0 0 20px;color:var(--text-secondary)}
+.plan-unit .ic{color:var(--brand-700);font-size:18px;flex:none}
+.unit-seg,.pay-seg{align-self:flex-start;flex-wrap:wrap}
+.plan-form .unit-label{margin:12px 0 0}
+.fee-control .input,.tier-price .input{padding-left:28px}
+.fee-control>.lead,.tier-price>.lead{font-size:var(--fs-14);font-weight:600}
+.tier-wait{margin:0 0 20px}
+.form-err{margin-top:4px}
+
+@media (max-width:767px){
+  .plan-list{grid-template-columns:minmax(0,1fr)}
+  .plan-card{padding:16px}
+  .unit-seg,.pay-seg{display:flex;flex-direction:column;align-self:stretch;border-radius:var(--r-lg)}
+  .unit-seg [role="radio"],.pay-seg [role="radio"]{justify-content:flex-start;border-radius:var(--r-md)}
+}

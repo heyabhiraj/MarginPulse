@@ -1,4 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -9,6 +11,8 @@ vi.mock("next/navigation", () => ({
 
 import InvoicesPage from "../page";
 import AuditPage from "../../audit/page";
+import { categoryOf, describeEvent } from "../../audit/_audit/model";
+import { unitView } from "../../../../lib/units";
 import { ToastProvider } from "../../../../components/Toast";
 import type { AuditEvent, AuditVerify, Invoice, Me } from "../../../../lib/types";
 
@@ -667,6 +671,129 @@ async function renderAudit() {
   await flush();
 }
 
+describe("Invoices (Task 16): units and net-30", () => {
+  const TOKENS = { unit: "tokens", per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  const SENT_AT = 1799582400; // Jan 10, 2027 noon UTC
+  const sentBluefin: Invoice = {
+    ...heldBluefin,
+    status: "sent",
+    diff_json: null,
+    card_last4: null,
+    collection_method: "send_invoice",
+    hosted_invoice_url: "https://invoice.stripe.com/i/test_in_b",
+    due_date: SENT_AT,
+  };
+
+  it("a sent net-30 invoice shows Sent with its due date and a hosted invoice link", async () => {
+    mockApi({ [INVOICES]: list(sentBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    const row = openRow("Bluefin Health").closest("tr")!;
+    expect(within(row).getByText("Sent")).toBeTruthy();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(panel.textContent).toContain("Sent · due Jan 10");
+    const link = within(panel).getByRole("link", { name: "Hosted invoice ↗" });
+    expect(link.getAttribute("href")).toBe("https://invoice.stripe.com/i/test_in_b");
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("a held tokens invoice explains the gap in tokens and the usage ledger", async () => {
+    const more: Invoice = { ...heldBluefin, diff_json: { delta_minutes: 2000, delta_cents: 4 } };
+    const fewer: Invoice = { ...heldBluefin, stripe_invoice_id: "in_f", customer: "Lantern Retail", diff_json: { delta_minutes: -500, delta_cents: -1 } };
+    mockApi({ [INVOICES]: () => ({ body: { items: [more, fewer], held_count: 2, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    expect(screen.getByRole("columnheader", { name: /^Tokens \(Stripe/ })).toBeTruthy();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(
+      within(drawer()).getByText("Stripe has 2,000 more tokens than your usage ledger. No usage record backs them."),
+    ).toBeTruthy();
+    expect(drawer().textContent).toContain("Correction: 2,000 unverified tokens removed");
+    escape();
+    fireEvent.click(openRow("Lantern Retail"));
+    expect(
+      within(screen.getByRole("dialog", { name: /Lantern Retail/ })).getByText(
+        "Your usage ledger has 500 tokens Stripe didn't bill. They may still be on their way.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("tokens: banner, status help and no-usage text say usage ledger and tokens", async () => {
+    const notChecked: Invoice = { ...heldBluefin, stripe_invoice_id: "in_nc", customer: "Lantern Retail", status: "not_checked", diff_json: null, stripe_quantity: null, ledger_quantity: null, stripe_amount_cents: null };
+    mockApi({ [INVOICES]: () => ({ body: { items: [heldBluefin, notChecked], held_count: 1, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    expect(screen.getByText(/nothing is charged until it matches your usage ledger\./)).toBeTruthy();
+    expect(screen.getByText("Comparing Stripe usage with the usage ledger.")).toBeTruthy();
+    expect(screen.getByText("Tokens and amount match. MarginPulse finalizes and charges.")).toBeTruthy();
+    expect(screen.getByText("Usage batches are still on their way to Stripe. Checks again in 30 s.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("call ledger");
+    fireEvent.click(openRow("Lantern Retail"));
+    expect(within(screen.getByRole("dialog", { name: /Lantern Retail/ })).getByText("This invoice has no usage line, so there is nothing to verify against the usage ledger.")).toBeTruthy();
+    escape();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).getByText("Nothing is charged until this invoice matches your usage ledger.")).toBeTruthy();
+  });
+
+  it("tokens: a waiting or undelivered invoice speaks of usage batches, not call batches", async () => {
+    const waiting: Invoice = { ...heldBluefin, stripe_invoice_id: "in_w", status: "waiting", diff_json: { pending_batches: 3 } };
+    const failed: Invoice = {
+      ...heldBluefin, stripe_invoice_id: "in_x", customer: "Lantern Retail", diff_json: { reason: "usage delivery failed" },
+    };
+    mockApi({ [INVOICES]: () => ({ body: { items: [waiting, failed], held_count: 1, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).getByText("3 usage batches are still on their way to Stripe. Checking again in 30s.")).toBeTruthy();
+    escape();
+    fireEvent.click(openRow("Lantern Retail"));
+    const panel = screen.getByRole("dialog", { name: /Lantern Retail/ });
+    expect(within(panel).getByText("A usage batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.")).toBeTruthy();
+    expect(within(panel).getByText("A usage batch failed to reach Stripe")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("call batch");
+  });
+
+  it("keeps the minutes copy when the list has no unit or says minutes", async () => {
+    mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    expect(screen.getByRole("columnheader", { name: /^Minutes \(Stripe/ })).toBeTruthy();
+    expect(screen.getByText("Minutes and amount match. MarginPulse finalizes and charges.")).toBeTruthy();
+    expect(screen.getByText("Comparing Stripe usage with the call ledger.")).toBeTruthy();
+  });
+});
+
+describe("Invoices (Task 18): verified footer", () => {
+  it("a paid invoice shows the footer it was written with", async () => {
+    const paid: Invoice = { ...heldBluefin, status: "paid", diff_json: null, footer_text: "Usage reviewed and released by Acme via MarginPulse." };
+    mockApi({ [INVOICES]: list(paid), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(within(panel).getByRole("heading", { name: "Invoice footer" })).toBeTruthy();
+    expect(within(panel).getByText("Written to the invoice")).toBeTruthy();
+    expect(within(panel).getByText("Usage reviewed and released by Acme via MarginPulse.")).toBeTruthy();
+    expect(within(panel).queryByText("Will be written when it charges")).toBeNull();
+  });
+
+  it("a held invoice shows the footer that will be written", async () => {
+    const held: Invoice = { ...heldBluefin, footer_text: null, footer_preview: "Usage verified against the call ledger by Acme via MarginPulse." };
+    mockApi({ [INVOICES]: list(held), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(within(panel).getByText("Will be written when it charges")).toBeTruthy();
+    expect(within(panel).getByText("Usage verified against the call ledger by Acme via MarginPulse.")).toBeTruthy();
+    expect(within(panel).queryByText("Written to the invoice")).toBeNull();
+  });
+
+  it("shows no footer section when the API sends neither", async () => {
+    mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).queryByRole("heading", { name: "Invoice footer" })).toBeNull();
+  });
+});
+
 describe("Audit (S5)", () => {
   it("shows the chain verified with the record count, and a day-grouped timeline", async () => {
     mockApi({ [AUDIT]: { body: { items: events } }, [VERIFY]: { body: chain({}, {}) } });
@@ -751,5 +878,99 @@ describe("Audit (S5)", () => {
     await advance(200);
     expect(screen.queryByText("Held invoice in_b — minutes differ by +20")).toBeNull();
     expect(screen.getByText("finance@ switched enforcement from Shadow to Enforce")).toBeTruthy();
+  });
+});
+
+// --- Audit for a self-serve company (final fixes, item 6) -------------------------------------------------------
+
+describe("Audit: self-serve actions", () => {
+  const tokens = unitView("tokens");
+  const ev = (action: string, details: Record<string, unknown> = {}, over: Partial<AuditEvent> = {}): AuditEvent => ({
+    id: 1, actor: "owner@acme.example", actor_kind: "user", action, subject_type: "x", subject_id: "ec_contoso",
+    details, created_at: "2026-12-10T14:09:00+00:00", ...over,
+  });
+
+  it("categorizes with the same prefixes as backend KIND_PREFIXES", () => {
+    const source = readFileSync(resolve(__dirname, "../../../../../../backend/app/routers/audit.py"), "utf8");
+    const block = /KIND_PREFIXES = \{([\s\S]*?)\n\}/.exec(source)![1];
+    const label: Record<string, string> = { decisions: "Decisions", invoices: "Invoices", calls: "Calls", settings: "Settings" };
+    let checked = 0;
+    for (const [, kind, prefixes] of block.matchAll(/"(\w+)": \(([^)]*)\)/g)) {
+      for (const [, prefix] of prefixes.matchAll(/"([a-z_]+\.)"/g)) {
+        expect([prefix, categoryOf(`${prefix}anything`)]).toEqual([prefix, label[kind]]);
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(13);
+    expect(categoryOf("usage.ingested", tokens)).toBe("Usage");
+    expect(categoryOf("calls.ingested")).toBe("Calls");
+    expect(categoryOf("something.else")).toBe("Other");
+  });
+
+  const described: [AuditEvent, string][] = [
+    [ev("usage.ingested", { accepted: 1, duplicate: 0, rejected: 0 }, { actor: "api:3", actor_kind: "api" }), "API key 3 sent 1 usage event"],
+    [ev("usage.ingested", { accepted: 40, duplicate: 2, rejected: 1 }, { actor: "api:3", actor_kind: "api" }), "API key 3 sent 40 usage events (2 duplicates, 1 rejected)"],
+    [ev("plan.created", { plan_key: "growth", version: 1 }), "owner@ created the Growth plan"],
+    [ev("plan.updated", { plan_key: "growth", version: 2 }), "owner@ updated the Growth plan (version 2)"],
+    [ev("tenant.registered", { company_name: "Acme Legal", email: "owner@acme.example" }), "owner@ created the Acme Legal workspace"],
+    [ev("team.member_added", { email: "sales@acme.example", role: "deal_desk" }), "owner@ added sales@acme.example to the team as Deal desk"],
+    [ev("stripe.connected", { account_id: "acct_1", account_name: "Acme Legal" }), "owner@ connected Stripe (Acme Legal)"],
+    [ev("stripe.connected", { account_id: "acct_1", account_name: null }), "owner@ connected Stripe (acct_1)"],
+    [ev("stripe.disconnected"), "owner@ disconnected Stripe"],
+    [ev("customer.added", { external_ref: "contoso", plan_key: "growth" }), "owner@ added customer contoso on the Growth plan"],
+    [ev("customer.portal_link_created"), "owner@ created a Stripe customer portal link for ec_contoso"],
+    [ev("usage.alert_set", { threshold_units: 50_000 }), "owner@ set a usage alert at 50,000 tokens for ec_contoso"],
+    [ev("usage.alert_removed"), "owner@ removed the usage alert for ec_contoso"],
+    [ev("usage.alert_triggered", { threshold_units: 50_000, value: 52_000 }, { actor: "stripe", actor_kind: "system" }), "Usage alert for ec_contoso: crossed 50,000 tokens"],
+    [ev("usage.cancelled_at_source", { identifier: "mp-inject-1", units: 20 }), "owner@ cancelled 20 tokens at Stripe (mp-inject-1)"],
+    [ev("stripe.event_skipped", { event_id: "evt_1", type: "invoice.created", attempts: 5 }, { actor: "event_pull", actor_kind: "system" }), "MarginPulse skipped Stripe event invoice.created after 5 attempts"],
+    [ev("invoice.sent", { status: "sent", due_date: 1799582400 }, { subject_id: "in_b", actor: "system", actor_kind: "system" }), "Sent invoice in_b to the customer, due Jan 10, 2027"],
+    [ev("invoice.footer_failed", { error: "x" }, { subject_id: "in_b", actor: "system", actor_kind: "system" }), "Stripe didn't take the verification footer on invoice in_b"],
+    [ev("deal.quote_created", { stripe_quote_id: "qt_1" }, { actor: "sales@acme.example" }), "sales@ created a Stripe quote (qt_1)"],
+  ];
+  it.each(described.map(([event, text]) => ({ event, text })))("describes: $text", ({ event, text }) => {
+    expect(describeEvent(event, tokens)).toBe(text);
+  });
+
+  it("invoice entries for tokens say tokens and the usage ledger; Aurva keeps minutes and the call ledger", () => {
+    const held = ev("invoice.held", { diff: { delta_minutes: 2000, delta_cents: 4 } }, { subject_id: "in_b" });
+    const verified = ev("invoice.verified", {}, { subject_id: "in_b" });
+    const verifying = ev("invoice.verifying", {}, { subject_id: "in_b" });
+    const waiting = ev("invoice.waiting", { diff: { pending_batches: 2 } }, { subject_id: "in_b" });
+    const shadow = ev("invoice.shadow_mismatch", { diff: { delta_minutes: -5 } }, { subject_id: "in_b" });
+    expect(describeEvent(held, tokens)).toBe("Held invoice in_b — tokens differ by +2,000");
+    expect(describeEvent(verified, tokens)).toBe("Verified invoice in_b — tokens and amount match the usage ledger");
+    expect(describeEvent(verifying, tokens)).toBe("Verifying invoice in_b against the usage ledger");
+    expect(describeEvent(waiting, tokens)).toBe("Invoice in_b is waiting for usage (2 usage batches on the way)");
+    expect(describeEvent(shadow, tokens)).toBe("Shadow check for invoice in_b: mismatch (−5 tokens) — charged anyway");
+
+    expect(describeEvent({ ...held, details: { diff: { delta_minutes: 20 } } })).toBe("Held invoice in_b — minutes differ by +20");
+    expect(describeEvent(verified)).toBe("Verified invoice in_b — minutes and amount match the call ledger");
+    expect(describeEvent(waiting)).toBe("Invoice in_b is waiting for usage (2 call batches on the way)");
+    expect(describeEvent(shadow)).toBe("Shadow check for invoice in_b: mismatch (−5 min) — charged anyway");
+  });
+
+  it("a self-serve token company's Audit reads its unit from /plans: tokens, Usage filter and usage ledger", async () => {
+    const tenant = {
+      id: "acme", name: "Acme Legal", source: "self_serve", usage_unit: null, unit_label: null, per: 1, price_suffix: "/min",
+      singular: "minute", plural: "minutes", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    const usage = ev("usage.ingested", { accepted: 1, duplicate: 0, rejected: 0 }, { id: 10, actor: "api:3", actor_kind: "api" });
+    mockApi({
+      [ME]: { body: { ...FINANCE, tenant } },
+      "GET /api/v1/plans": { body: { unit: "tokens", unit_label: null, per: 1000, price_suffix: "/1K tokens", plans: [] } },
+      [AUDIT]: { body: { items: [usage, events[0]] } },
+      [VERIFY]: { body: chain({ ok: false, broken_at_id: null, reason: "records missing" }, {}) },
+    });
+    await renderAudit();
+    await flush();
+    await flush();
+
+    expect(screen.getByText("Held invoice in_b — tokens differ by +20")).toBeTruthy();
+    expect(screen.getByText("API key 3 sent 1 usage event").closest("li")!.querySelector(".ev-meta")!.textContent).toContain("· Usage");
+    expect(screen.getByRole("button", { name: "Usage" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Calls" })).toBeNull();
+    expect(screen.getByText("Usage ledger: records missing")).toBeTruthy();
   });
 });

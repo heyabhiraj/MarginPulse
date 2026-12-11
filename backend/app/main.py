@@ -28,16 +28,23 @@ from app.billing import PRICES, configured_api_key, hash_api_key, record_usage, 
 from app.config import settings
 from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
+from app.gateways import get_platform_gateway
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
+from app.routers import accounts as accounts_router
 from app.routers import calls as calls_router
+from app.routers import customers as customers_router
 from app.routers import audit as audit_router
 from app.routers import deals as deals_router
 from app.routers import demo as demo_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
+from app.routers import plans as plans_router
 from app.routers import setup as setup_router
-from app.stripe_gateway import get_gateway
-from app.webhooks import apply_legacy_billing, handle_event
+from app.routers import usage as usage_router
+from app.routers import stripe_connection as stripe_connection_router
+from app.stripe_gateway import StripeGateway
+from app.tenants import ensure_tenant, tenant_summary
+from app.webhooks import DUPLICATE, FOREIGN, process_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
@@ -87,6 +94,7 @@ def initialize_database() -> None:
             else:
                 db.add(DashboardUser(customer_id=settings.demo_customer_id, email=sales_email, role="deal_desk",
                                      password_hash=hash_password(settings.demo_sales_password)))
+        ensure_tenant(db, settings.demo_customer_id, name=settings.demo_company_name)
         db.commit()
 
 
@@ -105,6 +113,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-API-Key", "Idempotency-Key", "X-Request-ID"],
 )
+
+
+LOGIN_LIMITED_ROUTES = {("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/register"), ("POST", "/api/v1/team")}
 
 
 @app.middleware("http")
@@ -126,6 +137,8 @@ async def request_context(request: Request, call_next):
                     APIKey.revoked_at.is_(None),
                 ))
                 principal = api_key.customer_id if api_key else None
+            if request.url.path == "/api/v1/auth/register":
+                principal = None  # a fresh tenant's cookie must not reset the bucket; limit registration per client address
             client_hash = hashlib.sha256((f"tenant:{principal}" if principal else f"ip:{client}").encode("utf-8")).hexdigest()
             request_count = increment_rate_limit_bucket(db, client_hash, current_window)
             now = time.time()
@@ -133,7 +146,7 @@ async def request_context(request: Request, call_next):
                 db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
                 last_rate_cleanup = now
             db.commit()
-        limit = settings.login_rate_limit_per_minute if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
+        limit = settings.login_rate_limit_per_minute if (request.method, request.url.path) in LOGIN_LIMITED_ROUTES else settings.rate_limit_per_minute
         if request_count > limit:
             return JSONResponse(
                 status_code=429,
@@ -182,12 +195,17 @@ def decode_result(event: UsageEvent) -> dict:
     return json.loads(event.result_json)
 
 
+app.include_router(accounts_router.router)
 app.include_router(calls_router.router)
+app.include_router(customers_router.router)
+app.include_router(usage_router.router)
 app.include_router(margin_router.router)
+app.include_router(plans_router.router)
 app.include_router(deals_router.router)
 app.include_router(invoices_router.router)
 app.include_router(audit_router.router)
 app.include_router(setup_router.router)
+app.include_router(stripe_connection_router.router)
 app.include_router(demo_router.router)
 
 
@@ -196,11 +214,8 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/v1/auth/login")
-def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
-    user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
-    if not user or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+def login_response(user: DashboardUser) -> JSONResponse:
+    """The login body plus the session cookie; shared by login and register."""
     session_token = create_dashboard_session(user.customer_id, user.session_version, user.id)
     result = JSONResponse({"user": {"email": user.email, "customer_id": user.customer_id}})
     result.set_cookie(
@@ -210,12 +225,21 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
     return result
 
 
+@app.post("/api/v1/auth/login")
+def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
+    user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return login_response(user)
+
+
 @app.get("/api/v1/auth/me")
 def dashboard_identity(request: Request, db: Session = Depends(get_db)):
     user = session_user(request, db)
     if not user:
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
-    return {"email": user.email, "customer_id": user.customer_id, "role": user.role}
+    return {"email": user.email, "customer_id": user.customer_id, "role": user.role,
+            "tenant": tenant_summary(db, user.customer_id)}
 
 
 @app.post("/api/v1/auth/logout")
@@ -514,17 +538,9 @@ def create_checkout_session(customer_id: str = Depends(authenticate)):
     return {"checkout_url": session.url}
 
 
-def _optional_gateway(request: Request):
-    """The Stripe gateway, or None when Stripe is not configured (honours test dependency overrides)."""
-    factory = request.app.dependency_overrides.get(get_gateway, get_gateway)
-    try:
-        return factory()
-    except HTTPException:
-        return None
-
-
 @app.post("/api/v1/billing/webhook")
-async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db)):
+async def stripe_webhook(request: Request, stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"), db: Session = Depends(get_db),
+                         gateway: StripeGateway | None = Depends(get_platform_gateway)):
     if not settings.stripe_webhook_secret or not stripe_signature:
         raise HTTPException(status_code=400, detail="Stripe webhook signature configuration is required")
     try:
@@ -532,41 +548,15 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         event = stripe.Webhook.construct_event(await request.body(), stripe_signature, settings.stripe_webhook_secret)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature or payload") from exc
-    if db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == event["id"])):
-        return {"received": True, "duplicate": True}
-    data = event.get("data", {}).get("object", {})
-    customer = data.get("metadata", {}).get("customer_id")
-    stripe_customer_id = data.get("customer")
-    if not customer and stripe_customer_id:
-        linked_customer = db.scalar(select(StripeCustomer).where(StripeCustomer.stripe_customer_id == stripe_customer_id))
-        customer = linked_customer.customer_id if linked_customer else None
-    event_type = event["type"]
-    snapshot_fields = (
-        "id", "status", "number", "currency", "amount_paid", "amount_due",
-        "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
-    )
-    snapshot = {field: data[field] for field in snapshot_fields if field in data}
-    gateway = _optional_gateway(request)
-    if gateway is not None:
-        try:
-            handle_event(db, gateway, event, now=int(time.time()))
-        except Exception:
-            db.rollback()  # no BillingEvent row: Stripe's retry must be processed, not deduplicated
-            logger.exception("Stripe event %s could not be handled", event["id"])
-            raise HTTPException(status_code=500, detail="Stripe event could not be processed")
-    db.add(BillingEvent(
-        stripe_event_id=event["id"], event_type=event_type, customer_id=customer,
-        status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
-        data_json=json.dumps(snapshot),
-    ))
-    apply_legacy_billing(db, event, customer)
     try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == event["id"])):
-            return {"received": True, "duplicate": True}
-        raise
+        outcome = process_event(db, gateway, event, now=int(time.time()), tenant_id=None)
+    except Exception:
+        logger.exception("Stripe event %s could not be handled", event["id"])
+        raise HTTPException(status_code=500, detail="Stripe event could not be processed")
+    if outcome == DUPLICATE:
+        return {"received": True, "duplicate": True}
+    if outcome == FOREIGN:  # a self-serve tenant's event: its own pull processes it with its own key
+        return {"received": True, "duplicate": False, "deferred": True}
     return {"received": True, "duplicate": False}
 
 

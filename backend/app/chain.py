@@ -56,7 +56,7 @@ def append_link(db: Session, *, tenant_id: str, chain: Literal["calls", "audit"]
 
 
 def call_payload(call: Call) -> dict:
-    return {
+    payload = {
         "call_id": call.call_id,
         "end_customer_id": call.end_customer_id,
         "started_at": _iso(call.started_at),
@@ -69,6 +69,11 @@ def call_payload(call: Call) -> dict:
         "cost_total_micros": call.cost_total_micros,  # R1's cost basis sums this column
         "payload_hash": call.payload_hash,
     }
+    if call.costs_json is not None:  # usage-endpoint rows only; voice rows hash exactly as before
+        payload["unit"] = call.unit
+        payload["raw_quantity"] = call.raw_quantity
+        payload["costs_json"] = dict(sorted(call.costs_json.items()))
+    return payload
 
 
 def audit_payload(event: AuditEvent) -> dict:

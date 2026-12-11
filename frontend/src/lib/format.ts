@@ -4,6 +4,8 @@
  * away from zero on the magnitude).
  */
 
+import type { Unit } from "./types";
+
 export const MINUS = "−";
 export const DASH = "—";
 
@@ -26,6 +28,18 @@ export function usd(cents: number, opts: { whole?: boolean } = {}): string {
 export function usdPerMin(micros: number): string {
   const thousandths = roundAbs(micros, 1000);
   return `${sign(micros < 0, thousandths)}$${groups(Math.floor(thousandths / 1000))}.${String(thousandths % 1000).padStart(3, "0")}`;
+}
+
+/**
+ * Micros per display unit → a price without suffix. Minutes keep `usdPerMin` (3 decimals, UX spec §7); other units
+ * are exact: at least 3 decimals, more only when the price has them (`2000` → `$0.002`, `1500` → `$0.0015`), since a
+ * token price rounded to 3 decimals would hide what Stripe charges.
+ */
+export function usdPerUnit(micros: number, unit: Unit): string {
+  if (unit === "minutes") return usdPerMin(micros);
+  const m = Math.round(Math.abs(micros));
+  const fraction = String(m % 1_000_000).padStart(6, "0").replace(/^(\d{3}\d*?)0+$/, "$1"); // keep 3, drop the rest of the zeros
+  return `${sign(micros < 0, m)}$${groups(Math.floor(m / 1_000_000))}.${fraction}`;
 }
 
 /** Basis points → `−6.4%` (one decimal); `—` for null. */

@@ -53,7 +53,7 @@ describe("AppShell", () => {
     const nav = screen.getByRole("navigation", { name: "Main" });
     const names = within(nav).getAllByRole("link").map((a) => a.querySelector(".nav-text")?.textContent);
     expect(names).toEqual([
-      "Margin Pulse", "Deal Desk", "Invoices", "Audit", "Setup", "Quick check (CSV)",
+      "Margin Pulse", "Deal Desk", "Invoices", "Audit", "Setup", "Plans", "Quick check (CSV)",
     ]);
     expect(within(nav).getByRole("link", { name: /Invoices/ }).getAttribute("aria-current")).toBe("page");
     expect(await within(nav).findByRole("link", { name: /Margin Pulse.*1 below floor/ })).toBeTruthy();
@@ -77,6 +77,23 @@ describe("AppShell", () => {
     // R-41: the console is for finance admins only.
     render(<AppShell user={{ ...user, role: "finance_admin" }} onSignOut={() => undefined}><p>x</p></AppShell>);
     expect(await screen.findByRole("button", { name: "Demo console" })).toBeTruthy();
+  });
+
+  it("never offers the Demo console to a self-serve company, even a finance admin", async () => {
+    const api = mockApi({
+      "/api/v1/margin/customers": { body: margin },
+      "/api/v1/invoices": { body: invoices },
+      "/api/v1/demo/progress": { body: { running: false, calls_done: 0, calls_total: 0 } },
+    });
+    const tenant = {
+      id: "acme", name: "Acme", source: "self_serve" as const, usage_unit: "tokens" as const, unit_label: null, per: 1000,
+      price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    render(<AppShell user={{ ...user, role: "finance_admin", tenant }} onSignOut={() => undefined}><p>x</p></AppShell>);
+    await screen.findByText("Enforcing");
+    expect(screen.queryByRole("button", { name: "Demo console" })).toBeNull();
+    expect(api.mock.calls.some(([url]) => String(url).includes("/demo/"))).toBe(false);
   });
 
   it("M5: leaves the live indicator to Margin Pulse's own hero there, and shows it on other pages", async () => {
@@ -366,5 +383,28 @@ describe("demo console steps aside below 1280px (I2)", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(demo().hasAttribute("inert")).toBe(true);
     expect(document.activeElement).toBe(button);
+  });
+});
+
+describe("AppShell mode tip (final fixes)", () => {
+  const selfServe = {
+    email: "owner@acme.example", customer_id: "acme", role: "deal_desk" as const,
+    tenant: {
+      id: "acme", name: "Acme Legal", source: "self_serve" as const, usage_unit: "tokens" as const, unit_label: null, per: 1000,
+      price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    },
+  };
+
+  it("a self-serve company's Enforcing chip speaks of the usage ledger; Aurva's of the call ledger", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    const { unmount } = render(<AppShell user={selfServe} onSignOut={() => undefined}><p>x</p></AppShell>);
+    const chip = (await screen.findByText("Enforcing")).closest("a")!;
+    expect(chip.getAttribute("data-tip")).toBe("Enforcing: blocks discounts below the floor and holds invoices that don't match the usage ledger.");
+    unmount();
+
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    const aurva = (await screen.findByText("Enforcing")).closest("a")!;
+    expect(aurva.getAttribute("data-tip")).toBe("Enforcing: blocks discounts below the floor and holds invoices that don't match the call ledger.");
   });
 });

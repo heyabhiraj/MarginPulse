@@ -255,3 +255,22 @@ def test_applied_discount_audit_has_no_r2_dates(api, tenant, db):
     seed(db, tenant); api.login("sales@aurva.example")
     applied = _audits(db, discount(api, tenant.customers["lantern"], 30).json()["id"], "deal.applied")[0]
     assert "effective_at" not in applied and "notice_due_at" not in applied
+
+
+def test_evaluate_is_unit_aware_for_tokens(api, db, growth):
+    from datetime import datetime, timezone
+    from app.models import Call
+    ec = growth.customer
+    db.add(Call(tenant_id=ec.tenant_id, end_customer_id=ec.id, call_id="u1",
+                started_at=datetime(2026, 12, 11, tzinfo=timezone.utc), duration_seconds=0,
+                billable_minutes=1_000_000, unit="tokens", raw_quantity=1_000_000, costs_json={"llm": 1_500_000},
+                cost_total_micros=1_500_000, payload_hash="0" * 64, prev_hash="0" * 64, row_hash="0" * 64))
+    db.commit()
+    api.login("finance@acme.example")
+    body = api.post("/api/v1/deals/evaluate", json={"end_customer_id": ec.id, "kind": "discount",
+                                                    "percent_off": 90}).json()
+    assert body["allowed"] is False
+    assert body["explanation"] == (
+        "Acme Client One's usage costs $0.0015/1K tokens over the last 30 days. "
+        "At your 25% floor the lowest price you can charge is $0.002/1K tokens. "
+        "This discount would charge $0.0012/1K tokens.")

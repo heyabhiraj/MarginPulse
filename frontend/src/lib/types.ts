@@ -1,11 +1,11 @@
 /**
  * Response shapes for the MarginPulse API (`/api/v1`).
  *
- * Typed from backend/app/routers/{calls,margin,deals,invoices,audit,setup,demo}.py and the auth routes in
- * backend/app/main.py.
+ * Typed from backend/app/routers/{calls,margin,plans,deals,invoices,audit,setup,demo,accounts,stripe_connection}.py,
+ * backend/app/plans.py and the auth routes in backend/app/main.py.
  *
- * Units (product spec §5): money in integer **cents**, costs in integer **micros** (1 USD = 1,000,000),
- * margins and floors in **basis points** (2500 = 25%).
+ * Units (product spec §5): money in integer **cents**, costs and tier prices in integer **micros** (1 USD =
+ * 1,000,000), margins and floors in **basis points** (2500 = 25%).
  * Times (ruling R-15): `period_start`, `period_end`, `effective_at`, `notice_due_at` are unix seconds;
  * `created_at`, `started_at`, `first_seen_at`, `updated_at` are ISO-8601 strings in UTC — some arrive without an
  * offset (SQLite's naive datetimes), and `toDate` in lib/format.ts reads those as UTC too.
@@ -18,20 +18,70 @@ export type IsoDateTime = string;
 
 export type Role = "finance_admin" | "deal_desk";
 
+/** A company's usage unit (self-serve spec §4). `null` on a tenant means not picked yet (reads as minutes). */
+export type Unit = "minutes" | "tokens" | "requests" | "custom";
+
+/** Feature flags for the Stripe extras (C, D, F); a flag that is off hides the extra's UI. */
+export type Features = { cancel_at_source: boolean; usage_alerts: boolean; quotes: boolean };
+
+/**
+ * The signed-in user's company, from `tenant_summary` in backend/app/tenants.py. `per` is how many meter units one
+ * price covers (1000 for tokens); `price_suffix` is "/min", "/1K tokens", "/request" or "/<custom label>".
+ */
+export type TenantSummary = {
+  id: string;
+  name: string;
+  source: "seeded" | "self_serve";
+  usage_unit: Unit | null;
+  unit_label: string | null;
+  per: number;
+  price_suffix: string;
+  singular: string;
+  plural: string;
+  stripe_connected: boolean;
+  stripe_account_id: string | null;
+  features: Features;
+};
+
 /**
  * `GET /auth/me`. The backend sends `role`; it stays optional so a missing one fails safe (R-41): no finance-admin
- * actions, and the shell hides the role chip.
+ * actions, and the shell hides the role chip. `tenant` is optional for the same reason: without it, minutes.
  */
-export type Me = { email: string; customer_id: string; role?: Role | null };
+export type Me = { email: string; customer_id: string; role?: Role | null; tenant?: TenantSummary };
 export type LoginResponse = { user: Me };
+export type RegisterBody = { company_name: string; email: string; password: string };
+
+// --- team (backend/app/routers/accounts.py) ----------------------------------------------------------------
+
+export type TeamMember = { email: string; role: Role; created_at: IsoDateTime };
+export type TeamList = { members: TeamMember[] };
+/** `POST /team`: the temporary password is in this response only. */
+export type NewTeamMember = { email: string; role: Role; temporary_password: string };
+
+// --- Stripe connection (backend/app/connection.py) ---------------------------------------------------------
+
+export type StripeConnection = {
+  connected: boolean;
+  account_id: string | null;
+  account_name: string | null;
+  connected_at: IsoDateTime | null;
+};
+/** `PUT /stripe/connection`. The key is never echoed. */
+export type StripeConnected = { account_id: string | null; account_name: string; connected_at: IsoDateTime };
 
 // --- margin -----------------------------------------------------------------------------------------------
 
 export type EnforcementMode = "shadow" | "enforce";
 export type MarginStatus = "healthy" | "at_risk" | "below_floor" | "no_usage";
 export type CostComponent = "stt" | "llm" | "tts" | "telephony";
-/** Cost per billable minute by component, in micros. */
-export type CostMix = Record<CostComponent, number>;
+/**
+ * Cost per display unit (per billable minute, per 1K tokens, …) by component, in micros. Aurva's keys are the four
+ * voice components; a self-serve company's keys are whatever cost names it sends.
+ */
+export type CostMix = Record<string, number>;
+
+/** `unit` as the margin and invoice endpoints send it (backend `UnitSpec`). */
+export type UnitSpec = { unit: Unit; per: number; singular: string; plural: string; price_suffix: string };
 
 /** One customer's snapshot. `no_usage` (ruling R-13) has null price/cost per minute and null margin. */
 export type MarginSnapshot = {
@@ -58,6 +108,19 @@ export type LatestCall = {
   cost_total_micros: number;
 };
 
+/** One fired usage alert of this period (`GET /margin/customers` → `alerts`; empty when the feature is off). */
+export type UsageAlert = {
+  end_customer_id: string;
+  name: string;
+  /** In meter units (raw tokens, billable minutes). */
+  threshold_units: number;
+  value: number | null;
+  /** Unix seconds. */
+  triggered_at: UnixSeconds;
+  /** "{name} passed {threshold} {unit plural} this period". */
+  message: string;
+};
+
 /** `GET /margin/customers` — sorted worst margin first, `no_usage` last. */
 export type MarginList = {
   customers: MarginSnapshot[];
@@ -71,7 +134,14 @@ export type MarginList = {
   policy: { floor_bps: number; enforcement_mode: EnforcementMode };
   period: { start: UnixSeconds | null; end: UnixSeconds | null };
   latest_calls: LatestCall[];
+  /** The company's unit; absent reads as minutes. */
+  unit?: UnitSpec;
+  /** Usage alerts that fired this period, newest first; absent or empty when the feature is off. */
+  alerts?: UsageAlert[];
 };
+
+/** `PUT /customers/{id}/alert`. */
+export type UsageAlertSet = { end_customer_id: string; threshold_units: number | null; stripe_alert_id: string | null };
 
 export type CostBasis = { micros_per_min: number; minutes: number; source: "trailing_30d" | "default" };
 
@@ -94,13 +164,41 @@ export type MarginDetail = MarginSnapshot & {
   min_price_micros_per_min: number;
   recent_calls: RecentCall[];
   deals: Deal[];
+  unit?: UnitSpec;
 };
 
-/** Graduated tier: `up_to` is the cumulative minute count where the tier ends (`null` = no end). */
-export type PlanTier = { up_to: number | null; unit_amount_cents: number };
-export type Plan = { plan_key: string; name: string; platform_fee_cents: number; tiers: PlanTier[] };
-/** `GET /plans` (ruling R-48): standard and premium first, then the rest alphabetically. */
-export type PlanList = { plans: Plan[] };
+/**
+ * Graduated tier: `up_to` is the cumulative count of display units where the tier ends (`null` = no end), and
+ * `unit_amount_micros` the price per display unit (per minute, per 1K tokens, per request or per custom unit).
+ */
+export type PlanTier = { up_to: number | null; unit_amount_micros: number };
+export type Collection = { method: "charge_automatically" | "send_invoice"; days_until_due: number | null };
+export type PlanStripeIds = { product_id: string | null; platform_price_id: string | null; metered_price_id: string | null };
+export type Plan = {
+  plan_key: string;
+  name: string;
+  /** Bumped by every edit; each version has its own Stripe prices. */
+  version: number;
+  platform_fee_cents: number;
+  tiers: PlanTier[];
+  collection: Collection;
+  stripe: PlanStripeIds;
+};
+/**
+ * `GET /plans` (ruling R-48): standard and premium first, then the rest by key. `unit` is minutes until the
+ * company picks one; `unit_label` is set for custom units only.
+ */
+export type PlanList = { unit: Unit; unit_label: string | null; per: number; price_suffix: string; plans: Plan[] };
+/** `POST /plans` and `PUT /plans/{key}` (backend/app/plans.py `PlanIn`). `unit` only with the first plan. */
+export type PlanTierBody = { up_to_display: number | null; unit_amount_micros: number };
+export type PlanBody = {
+  name: string;
+  platform_fee_cents: number;
+  tiers: PlanTierBody[];
+  collection: Collection;
+  unit?: Unit;
+  unit_label?: string;
+};
 
 // --- deals ------------------------------------------------------------------------------------------------
 
@@ -152,6 +250,9 @@ export type Deal = {
   effective_at: UnixSeconds | null;
   notice_due_at: UnixSeconds | null;
   created_at: IsoDateTime;
+  /** Only present when the quotes flag is on; `quote_pdf_url` is a same-origin MarginPulse route, not a Stripe URL. */
+  stripe_quote_id?: string | null;
+  quote_pdf_url?: string | null;
 };
 
 export type DealList = { items: Deal[]; pending: Deal[] };
@@ -170,6 +271,7 @@ export type InvoiceStatus =
   | "verifying"
   | "waiting"
   | "verified"
+  | "sent"
   | "held"
   | "released"
   | "paid"
@@ -212,12 +314,21 @@ export type Invoice = {
   ledger_cost_micros: number | null;
   realized_margin_bps: number | null;
   card_last4: string | null;
+  /** Net-30 invoices are sent to the customer (`send_invoice`) instead of charged to a card. */
+  collection_method?: "charge_automatically" | "send_invoice";
+  hosted_invoice_url?: string | null;
+  /** Unix seconds; set once a send_invoice invoice is sent. */
+  due_date?: UnixSeconds | null;
+  /** The footer written to the invoice (paid/sent), as the API returns it. */
+  footer_text?: string | null;
+  /** The footer that will be written once a held/waiting invoice charges. */
+  footer_preview?: string | null;
   diff_json: InvoiceDiff | null;
   first_seen_at: IsoDateTime;
   updated_at: IsoDateTime;
 };
 
-export type InvoiceList = { items: Invoice[]; held_count: number };
+export type InvoiceList = { items: Invoice[]; held_count: number; unit?: UnitSpec };
 
 // --- audit ------------------------------------------------------------------------------------------------
 
@@ -251,7 +362,29 @@ export type SetupStatus = {
   time_to_first_call_seconds: number | null;
   policy: { floor_bps: number; notice_days: number; default_cost_micros_per_min: number; min_basis_minutes: number };
 };
-export type CheckoutLinkBody = { name: string; country: string; external_ref: string };
+/** `plan_key` picks the card plan the Checkout subscribes to (backend default: "standard", Aurva's plan). */
+export type CheckoutLinkBody = { name: string; country: string; external_ref: string; plan_key?: string };
+
+// --- customers (backend/app/routers/customers.py) -----------------------------------------------------------
+
+/** `POST /customers`: a net-30 (send_invoice) customer on one of the company's invoice plans. */
+export type AddCustomerBody = { name: string; email: string; country: string; external_ref: string; plan_key: string };
+export type AddedCustomer = {
+  id: string;
+  external_ref: string;
+  name: string;
+  plan_key: string;
+  stripe_customer_id: string;
+  stripe_subscription_id: string;
+  collection: Collection;
+};
+
+// --- API keys (legacy routes in backend/app/main.py) --------------------------------------------------------
+
+export type ApiKeyItem = { id: number; name: string; created_at: IsoDateTime; revoked_at: IsoDateTime | null; is_active: boolean };
+export type ApiKeyList = { items: ApiKeyItem[] };
+/** `POST /auth/api-keys`: the full key is in this response only. */
+export type NewApiKey = { id: number; name: string; api_key: string; created_at: IsoDateTime };
 
 // --- demo console (backend/app/routers/demo.py; 404 unless dev + DEMO_CONSOLE, finance admin only) ----------
 
@@ -266,5 +399,28 @@ export type DemoStripeSyncRow = {
   injected_minutes: number;
   /** stripe == ledger + injected and nothing pending — the backend's verdict; the console gates on it alone. */
   ok: boolean;
+  /** Identifiers MarginPulse itself injected that Stripe can still cancel (empty when none / not allowed). */
+  cancellable?: CancellableUsage[];
+  cancel_allowed?: boolean;
+  end_customer_id?: string;
+  reason?: string | null;
 };
 export type DemoStripeSync = { customers: DemoStripeSyncRow[] };
+
+/** A usage identifier MarginPulse recorded that Stripe can still withdraw (24 h window, before the period closes). */
+export type CancellableUsage = { identifier: string; units: number };
+/** `GET /usage/reconcile` rows (backend/app/reconcile.py): the ledger vs Stripe per end customer. */
+export type ReconcileRow = {
+  end_customer_id: string;
+  external_ref: string;
+  name: string;
+  ledger_units: number;
+  stripe_units: number;
+  pending_units: number;
+  surplus_units: number;
+  cancellable: CancellableUsage[];
+  cancel_allowed: boolean;
+  reason: string | null;
+};
+export type Reconcile = { customers: ReconcileRow[]; note: string };
+export type CancelResult = { cancelled: string[]; note?: string };

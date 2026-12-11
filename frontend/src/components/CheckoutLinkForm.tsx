@@ -29,12 +29,35 @@ function failure(error: ApiError): Errors {
   return { form: error.message || "Couldn't create the Checkout link. Try again." };
 }
 
+type CheckoutLinkFormProps = {
+  defaults?: CheckoutDefaults;
+  compact?: boolean;
+  /** The card plan to subscribe to; left out, the backend uses `standard` (Aurva). */
+  planKey?: string;
+  /** Replaces the country field's hint (onboarding explains billing countries). */
+  countryHint?: ReactNode;
+  /** Replaces the reference field's hint (the default speaks of contact centers and call records). */
+  refHint?: ReactNode;
+  /** Example name and reference (default Aurva's `Harbor Telecare` / `cc_harbor`). */
+  placeholders?: { name?: string; ref?: string };
+  /** Called with the new Checkout URL, after the toast. */
+  onCreated?(url: string, customer: { name: string; externalRef: string }): void;
+};
+
 /**
  * New customer via Stripe Checkout (UX spec S6 / S7 step 5): name, ISO-2 country and your reference →
  * `POST /setup/checkout-link` → a toast with the URL and an **Open** link (new tab). The customer appears on
  * Margin Pulse once they pay.
  */
-export function CheckoutLinkForm({ defaults, compact = false }: { defaults?: CheckoutDefaults; compact?: boolean }) {
+export function CheckoutLinkForm({
+  defaults,
+  compact = false,
+  planKey,
+  countryHint,
+  refHint,
+  placeholders,
+  onCreated,
+}: CheckoutLinkFormProps) {
   const toast = useToast();
   const ids = useId();
   const [name, setName] = useState(defaults?.name ?? "");
@@ -55,6 +78,7 @@ export function CheckoutLinkForm({ defaults, compact = false }: { defaults?: Che
         name: name.trim(),
         country: country.trim().toUpperCase(),
         external_ref: ref.trim(),
+        ...(planKey ? { plan_key: planKey } : {}),
       });
       toast.show({
         title: "Checkout link created",
@@ -72,6 +96,7 @@ export function CheckoutLinkForm({ defaults, compact = false }: { defaults?: Che
           </>
         ),
       });
+      onCreated?.(url, { name: name.trim(), externalRef: ref.trim() });
     } catch (err) {
       setErrors(failure(toApiError(err)));
     } finally {
@@ -119,15 +144,15 @@ export function CheckoutLinkForm({ defaults, compact = false }: { defaults?: Che
 
   return (
     <form className={`co-form${compact ? " compact" : ""}`} onSubmit={submit} noValidate>
-      {field("name", "Customer name", name, setName, { placeholder: "Harbor Telecare", maxLength: 200 })}
-      {field("country", "Country", country, setCountry, { hint: "Two letters, e.g. US or GB.", placeholder: "GB", maxLength: 2 })}
+      {field("name", "Customer name", name, setName, { placeholder: placeholders?.name ?? "Harbor Telecare", maxLength: 200 })}
+      {field("country", "Country", country, setCountry, { hint: countryHint ?? "Two letters, e.g. US or GB.", placeholder: "GB", maxLength: 2 })}
       {field("ref", "Your reference", ref, setRef, {
-        hint: (
+        hint: refHint ?? (
           <>
             Your ID for this contact center; call records send it as <code>customer</code>.
           </>
         ),
-        placeholder: "cc_harbor",
+        placeholder: placeholders?.ref ?? "cc_harbor",
         maxLength: 100,
         mono: true,
       })}

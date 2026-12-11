@@ -38,18 +38,27 @@ export class MarginPulse {
   async recordCalls(calls) {
     const results = [];
     for (let i = 0; i < calls.length; i += BATCH_SIZE) {
-      results.push(...(await this.#postChunk(calls.slice(i, i + BATCH_SIZE))));
+      results.push(...(await this.#postChunk("/api/v1/calls", "calls", calls.slice(i, i + BATCH_SIZE))));
     }
     return results;
   }
 
-  async #postChunk(chunk) {
-    const body = JSON.stringify({ calls: chunk });
+  // Usage events (tokens, requests, minutes or your own unit) with their per-event costs.
+  async recordUsage(events) {
+    const results = [];
+    for (let i = 0; i < events.length; i += BATCH_SIZE) {
+      results.push(...(await this.#postChunk("/api/v1/usage", "events", events.slice(i, i + BATCH_SIZE))));
+    }
+    return results;
+  }
+
+  async #postChunk(path, field, chunk) {
+    const body = JSON.stringify({ [field]: chunk });
     for (let attempt = 0; ; attempt++) {
       let error;
       let retryAfter = null;
       try {
-        const res = await this._fetch(`${this.baseUrl}/api/v1/calls`, {
+        const res = await this._fetch(`${this.baseUrl}${path}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-API-Key": this.#apiKey },
           body,

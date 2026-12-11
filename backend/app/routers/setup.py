@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -10,15 +11,21 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.clock import get_now
 from app.config import settings
+from app.customers import FEE_PRICE_MISSING, fee_price_missing
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
-from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan
-from app.stripe_gateway import StripeGateway, get_gateway, get_optional_gateway
+from app.gateways import get_gateway, get_optional_gateway
+from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan, Tenant
+from app.stripe_gateway import StripeGateway
+from app.units import meter_event_name
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 
 UNKNOWN_COUNTRY = "ZZ"
+STRIPE_CHECK_TTL_SECONDS = 60
+_monotonic = time.monotonic
+_stripe_checks: dict[str, tuple[float, StripeGateway, dict]] = {}  # tenant id -> (expires at, gateway, check)
 
 
 class ModeBody(BaseModel):
@@ -29,6 +36,7 @@ class CheckoutBody(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     country: str = Field(pattern=r"^[A-Za-z]{2}$")
     external_ref: str = Field(min_length=1, max_length=100)
+    plan_key: str = Field(default="standard", min_length=1, max_length=30)
 
 
 def _aware(value: datetime) -> datetime:
@@ -42,17 +50,61 @@ def _policy(db: Session, tenant_id: str) -> MarginPolicy:
     return policy
 
 
-def _stripe_check(gateway: StripeGateway | None) -> dict:
+PLATFORM_KEY_MISSING = "Add STRIPE_SECRET_KEY to .env"
+PLATFORM_KEY_REJECTED = "Stripe rejected the key — check STRIPE_SECRET_KEY"
+RECONNECT_KEY = "Reconnect your Stripe key in onboarding."  # self-serve: the key is the company's own, not .env's
+
+
+def _stripe_check(gateway: StripeGateway | None, *, missing: str = PLATFORM_KEY_MISSING,
+                  rejected: str = PLATFORM_KEY_REJECTED) -> dict:
     """Never raises and never echoes the key or raw exception text."""
     if gateway is None:
-        return {"key": "stripe", "ok": False, "detail": "Add STRIPE_SECRET_KEY to .env"}
+        return {"key": "stripe", "ok": False, "detail": missing}
     try:
         summary = gateway.account_summary()
         label = "Live mode" if summary.get("livemode") else "Test mode"
         return {"key": "stripe", "ok": True, "detail": f"{label} · {summary['id']}"}
-    except Exception:  # noqa: BLE001 - detail is deliberately generic
-        log.warning("Stripe account check failed", exc_info=True)
-        return {"key": "stripe", "ok": False, "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
+    except Exception as exc:  # noqa: BLE001 - detail is deliberately generic
+        log.warning("Stripe account check failed (%s)", type(exc).__name__)
+        return {"key": "stripe", "ok": False, "detail": rejected}
+
+
+def _cached_stripe_check(tenant_id: str, gateway: StripeGateway | None, **copy: str) -> dict:
+    """`_stripe_check`, at most once a minute per tenant: the setup page polls every few seconds. Keyed on the
+    gateway object too (one per Stripe key), so a newly connected key is checked at once."""
+    if gateway is None:
+        return _stripe_check(None, **copy)
+    now = _monotonic()
+    cached = _stripe_checks.get(tenant_id)
+    if cached is not None and cached[1] is gateway and now < cached[0]:
+        return dict(cached[2])
+    check = _stripe_check(gateway, **copy)
+    _stripe_checks[tenant_id] = (now + STRIPE_CHECK_TTL_SECONDS, gateway, check)
+    return dict(check)
+
+
+def _bootstrap_checks(policy: MarginPolicy, plans: dict[str, PricingPlan]) -> tuple[dict, dict]:
+    """Seeded tenants: the catalog comes from make stripe-bootstrap (copy unchanged)."""
+    plans_ok = all(k in plans and plans[k].stripe_metered_price_id for k in ("standard", "premium"))
+    return (
+        {"key": "meter", "ok": bool(policy.stripe_meter_id),
+         "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
+         else "Meter voice_minutes not found — run make stripe-bootstrap"},
+        {"key": "plans", "ok": plans_ok,
+         "detail": "Standard, Premium synced" if plans_ok else "Run make stripe-bootstrap to create plans"},
+    )
+
+
+def _plan_builder_checks(tenant: Tenant, policy: MarginPolicy, plans: dict[str, PricingPlan]) -> tuple[dict, dict]:
+    """Self-serve tenants: the first plan built creates the meter."""
+    synced = sum(1 for p in plans.values() if p.stripe_metered_price_id)
+    return (
+        {"key": "meter", "ok": bool(policy.stripe_meter_id),
+         "detail": f"Meter {meter_event_name(tenant)} connected" if policy.stripe_meter_id
+         else "Create your first plan to set up the meter"},
+        {"key": "plans", "ok": synced > 0,
+         "detail": "Create your first plan" if synced == 0 else f"{synced} plan{'' if synced == 1 else 's'} synced"},
+    )
 
 
 @router.get("/api/v1/setup/status")
@@ -62,7 +114,6 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
     policy = _policy(db, tid)
 
     plans = {p.plan_key: p for p in db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all()}
-    plans_ok = all(k in plans and plans[k].stripe_metered_price_id for k in ("standard", "premium"))
 
     if policy.first_call_at is not None:
         elapsed = max(0, int((now - _aware(policy.first_call_at)).total_seconds()))
@@ -78,13 +129,19 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
     dead = db.scalar(select(func.count()).select_from(MeterBatch).where(
         MeterBatch.tenant_id == tid, MeterBatch.status == "dead")) or 0
 
+    tenant = db.get(Tenant, tid)
+    if tenant is not None and tenant.source != "seeded":
+        stripe_check = (_cached_stripe_check(tid, gateway, missing=RECONNECT_KEY, rejected=RECONNECT_KEY)
+                        if tenant.stripe_key_enc
+                        else {"key": "stripe", "ok": False, "detail": "Connect your Stripe test key"})
+        meter_check, plans_check = _plan_builder_checks(tenant, policy, plans)
+    else:
+        stripe_check = _cached_stripe_check(tid, gateway)
+        meter_check, plans_check = _bootstrap_checks(policy, plans)
     checks = [
-        _stripe_check(gateway),
-        {"key": "meter", "ok": bool(policy.stripe_meter_id),
-         "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
-         else "Meter voice_minutes not found — run make stripe-bootstrap"},
-        {"key": "plans", "ok": plans_ok,
-         "detail": "Standard, Premium synced" if plans_ok else "Run make stripe-bootstrap to create plans"},
+        stripe_check,
+        meter_check,
+        plans_check,
         first_call,
         {"key": "webhooks", "ok": webhooks_ok,
          "detail": f"Last Stripe event {webhook_age}s ago" if webhooks_ok
@@ -127,18 +184,32 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
     tid = principal.tenant_id
     if db.scalar(select(EndCustomer.id).where(EndCustomer.tenant_id == tid, EndCustomer.external_ref == body.external_ref)):
         raise HTTPException(status_code=409, detail="A customer with this external reference already exists")
-    standard = db.get(PricingPlan, (tid, "standard"))
-    if standard is None or not standard.stripe_metered_price_id or not standard.stripe_platform_price_id:
-        raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap")
+    tenant = db.get(Tenant, tid)
+    seeded = tenant is not None and tenant.source == "seeded"
+    standard = db.get(PricingPlan, (tid, body.plan_key))
+    if standard is not None and standard.collection_method == "send_invoice":
+        raise HTTPException(status_code=409, detail="This plan bills by invoice. Use Add customer.")
+    # The bootstrap rule (Standard needs its fee price) is the seeded demo's; a self-serve "Standard" may have no fee.
+    bootstrap_standard = seeded and body.plan_key == "standard"
+    if standard is None or not standard.stripe_metered_price_id or (
+            bootstrap_standard and not standard.stripe_platform_price_id):
+        raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap"
+                            if bootstrap_standard else "This plan is not synced to Stripe yet")
+    if fee_price_missing(standard):
+        raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
+    fee_ids = [standard.stripe_platform_price_id] if standard.stripe_platform_price_id else []
     country = body.country.upper()
     origin = settings.dashboard_origin.rstrip("/")
+    metadata = {"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country}
+    if not seeded:  # seeded Aurva's metadata stays exactly as before
+        metadata["plan_key"] = body.plan_key
     try:
         url = gateway.create_checkout_session(
-            price_ids=[standard.stripe_platform_price_id, standard.stripe_metered_price_id],
+            price_ids=[*fee_ids, standard.stripe_metered_price_id],
             metered_price_ids=[standard.stripe_metered_price_id],
             success_url=f"{origin}/dashboard?checkout=success",
             cancel_url=f"{origin}/dashboard/setup?checkout=cancelled",
-            metadata={"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country},
+            metadata=metadata,
         )
     except Exception:  # noqa: BLE001 - never leak Stripe error text
         log.warning("Checkout session creation failed", exc_info=True)
@@ -154,8 +225,11 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
 def sync_stripe(principal: Principal = Depends(require_finance_admin), db: Session = Depends(get_db),
                 gateway: StripeGateway = Depends(get_gateway)):
     tid = principal.tenant_id
-    plan_by_price = {p.stripe_metered_price_id: p.plan_key for p in db.scalars(
-        select(PricingPlan).where(PricingPlan.tenant_id == tid)).all() if p.stripe_metered_price_id}
+    plan_by_price: dict[str, str] = {}
+    for p in db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all():
+        for price_id in [p.stripe_metered_price_id, *(e.get("metered_price_id") for e in p.previous_prices or [])]:
+            if price_id:
+                plan_by_price.setdefault(price_id, p.plan_key)
     if not plan_by_price:
         raise HTTPException(status_code=409, detail="Plans are not synced — run make stripe-bootstrap")
     try:

@@ -246,6 +246,22 @@ textarea.input{height:auto;min-height:96px;padding:12px 14px;resize:vertical;lin
 .seg.block{display:flex}
 .seg.block [role="radio"]{flex:1;justify-content:center}
 
+/* TierEditor (components/TierEditor.tsx; Plans and onboarding): graduated rows, label row first, live example */
+.tier-editor{border:0;margin:0 0 20px;padding:0;min-width:0}
+.tier-editor>legend{padding:0;margin-bottom:4px}
+.tier-editor>.help{margin-bottom:10px}
+.tier-rows{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.tier-row>fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 32px;gap:8px 12px;align-items:start}
+.tier-cell{display:flex;flex-direction:column;gap:6px;min-width:0}
+.tier-cell>label{font-weight:600;font-size:var(--fs-14);color:var(--text-primary)}
+.tier-cell .field-err{min-height:0}
+.tier-remove{padding-top:6px}
+.tier-row:first-child .tier-remove{padding-top:33px}
+.tier-foot{display:flex;align-items:center;gap:12px;margin-top:8px}
+.tier-foot .btn-ghost{margin-left:-12px}
+.tier-example{margin-top:8px;padding:10px 14px;border-radius:var(--r-md);background:var(--brand-100);color:var(--brand-1100);font-size:var(--fs-14)}
+.tier-example strong{font-weight:700}
+
 /* ---------- MarginBar & CostMixBar ---------- */
 .mcell{display:flex;align-items:center;gap:12px}
 .mbar{width:132px;flex:none}
@@ -262,7 +278,7 @@ textarea.input{height:auto;min-height:96px;padding:12px 14px;resize:vertical;lin
 .legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:var(--fs-12);color:var(--text-secondary);list-style:none;margin:0;padding:0}
 .legend li{display:inline-flex;align-items:center;gap:6px}
 .sw{width:12px;height:12px;border-radius:3px;display:inline-block;flex:none}
-.s1{background:var(--series-1)}.s2{background:var(--series-2)}.s3{background:var(--series-3)}.s4{background:var(--series-4)}
+.s1{background:var(--series-1)}.s2{background:var(--series-2)}.s3{background:var(--series-3)}.s4{background:var(--series-4)}.s5{background:var(--muted)}
 .costmix{min-width:0}
 .costmix .legend{margin-top:12px}
 .mix{display:flex;flex-direction:column;gap:14px;margin-top:4px}

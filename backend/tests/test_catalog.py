@@ -8,7 +8,7 @@ def test_ensure_catalog_is_idempotent(db, fake_stripe):
     keys = [k["lookup_key"] for n, k in fake_stripe.calls if n == "ensure_price"]
     assert sorted(set(keys)) == ["mp_minutes_premium_v1", "mp_minutes_standard_v1", "mp_platform_fee_v1"]
     std = db.get(PricingPlan, ("t2", "standard"))
-    assert std.tiers_json == [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": 50000, "unit_amount_cents": 10}, {"up_to": None, "unit_amount_cents": 9}]
+    assert std.tiers_json == [{"up_to": 10000, "unit_amount_micros": 120000}, {"up_to": 50000, "unit_amount_micros": 100000}, {"up_to": None, "unit_amount_micros": 90000}]
     assert db.get(MarginPolicy, "t2").floor_bps == 2500 and db.get(MarginPolicy, "t2").enforcement_mode == "enforce"
 
 def test_seed_demo_puts_three_customers_on_one_clock(db, fake_stripe):
@@ -56,9 +56,11 @@ def test_catalog_values_are_pinned(db, fake_stripe):
     assert len(prices) == 3
     plat = next(k for k in prices if k["lookup_key"] == "mp_platform_fee_v1")
     assert plat["spec"] == {"type": "licensed", "unit_amount": 50000, "interval": "month"}
-    std_tiers = [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": 50000, "unit_amount_cents": 10}, {"up_to": None, "unit_amount_cents": 9}]
-    prem_tiers = [{"up_to": 10000, "unit_amount_cents": 18}, {"up_to": 50000, "unit_amount_cents": 16}, {"up_to": None, "unit_amount_cents": 14}]
-    for key, tiers in (("mp_minutes_standard_v1", std_tiers), ("mp_minutes_premium_v1", prem_tiers)):
+    std_tiers = [{"up_to": 10000, "unit_amount_micros": 120000}, {"up_to": 50000, "unit_amount_micros": 100000}, {"up_to": None, "unit_amount_micros": 90000}]
+    prem_tiers = [{"up_to": 10000, "unit_amount_micros": 180000}, {"up_to": 50000, "unit_amount_micros": 160000}, {"up_to": None, "unit_amount_micros": 140000}]
+    std_stripe = [{"up_to": 10000, "unit_amount_decimal": "12"}, {"up_to": 50000, "unit_amount_decimal": "10"}, {"up_to": None, "unit_amount_decimal": "9"}]
+    prem_stripe = [{"up_to": 10000, "unit_amount_decimal": "18"}, {"up_to": 50000, "unit_amount_decimal": "16"}, {"up_to": None, "unit_amount_decimal": "14"}]
+    for key, tiers in (("mp_minutes_standard_v1", std_stripe), ("mp_minutes_premium_v1", prem_stripe)):
         spec = next(k for k in prices if k["lookup_key"] == key)["spec"]
         assert spec == {"type": "metered", "meter_event_name": "voice_minutes", "tiers": tiers, "interval": "month"}
     meters = [k for n, k in fake_stripe.calls if n == "ensure_meter"]

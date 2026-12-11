@@ -3,14 +3,17 @@
  * (backend/app/verification.py), never from constants (R-25).
  */
 import type { Step, StepState } from "../../../../components/Stepper";
-import { int, periodLabel, signedInt, usd } from "../../../../lib/format";
+import { day, int, periodLabel, signedInt, usd } from "../../../../lib/format";
 import { CHARGED_OUTSIDE_REASON, type Invoice, type InvoiceDiff, type Me } from "../../../../lib/types";
+import { MINUTES_VIEW, capitalUnit, type UnitView } from "../../../../lib/units";
 
 export const DELIVERY_STILL_MISSING = "usage still not delivered";
 export const DELIVERY_FAILED = "usage delivery failed";
 /** Statuses where `verify_invoice` is a no-op, so Recheck is not offered. */
 const FINAL = new Set<Invoice["status"]>(["paid", "not_checked"]);
 
+/** "call" for minutes (Aurva), "usage" for every other unit: `your call ledger` / `your usage ledger`. */
+export const ledgerWord = (view: UnitView): string => (view.unit === "minutes" ? "call" : "usage");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const diffOf = (inv: Invoice): InvoiceDiff => inv.diff_json ?? {};
 
@@ -21,15 +24,16 @@ export const periodOf = (inv: Invoice) =>
   inv.period_start && inv.period_end ? periodLabel(inv.period_start, inv.period_end) : null;
 
 /** UX §7 hold banner. `1 invoice held — …` / `2 invoices held — …`. */
-export function holdBanner(n: number): { lead: string; rest: string } {
-  return { lead: `${n} ${plural(n, "invoice", "invoices")} held`, rest: " — nothing is charged until it matches your call ledger." };
+export function holdBanner(n: number, view: UnitView = MINUTES_VIEW): { lead: string; rest: string } {
+  return { lead: `${n} ${plural(n, "invoice", "invoices")} held`, rest: ` — nothing is charged until it matches your ${ledgerWord(view)} ledger.` };
 }
 
-/** UX §7 waiting copy, with the right grammar for a single batch. */
-export function waitingSentence(n: number): string {
+/** UX §7 waiting copy, with the right grammar for a single batch: `call batch` for Aurva, `usage batch` otherwise. */
+export function waitingSentence(n: number, view: UnitView = MINUTES_VIEW): string {
+  const batch = `${ledgerWord(view)} batch`;
   return n === 1
-    ? "1 call batch is still on its way to Stripe. Checking again in 30s."
-    : `${int(n)} call batches are still on their way to Stripe. Checking again in 30s.`;
+    ? `1 ${batch} is still on its way to Stripe. Checking again in 30s.`
+    : `${int(n)} ${batch}es are still on their way to Stripe. Checking again in 30s.`;
 }
 
 /** The finance admin's reason, written into diff_json by `release_invoice`. */
@@ -50,21 +54,27 @@ export function minuteGap(inv: Invoice): number | null {
 }
 
 /** The plain-language cause for a held (or shadow-mismatched) invoice — UX §7 templates first. */
-export function causeSentence(inv: Invoice): string | null {
+export function causeSentence(inv: Invoice, view: UnitView = MINUTES_VIEW): string | null {
   const d = diffOf(inv);
   if (d.reason === CHARGED_OUTSIDE_REASON) return "Stripe charged this invoice outside MarginPulse before it was verified.";
   if (d.reason === DELIVERY_STILL_MISSING) {
     return "Usage for this period still hadn't reached Stripe after the waiting time, so the invoice can't be verified yet.";
   }
   if (d.reason === DELIVERY_FAILED) {
-    return "A call batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.";
+    return `A ${ledgerWord(view)} batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.`;
   }
   if (typeof d.reason === "string" && d.reason) return `MarginPulse couldn't verify this invoice: ${d.reason}.`;
   if (isMismatch(inv)) {
     const n = d.delta_minutes!;
-    if (n > 0) return `Stripe has ${int(n)} more minutes than your call ledger. No call record backs them.`;
-    if (n < 0) return `Your call ledger has ${int(-n)} minutes Stripe didn't bill. They may still be on their way.`;
-    return `The minutes match, but Stripe's usage amount is ${money(d.delta_cents!)} off your plan's price.`;
+    if (view.unit === "minutes") {
+      if (n > 0) return `Stripe has ${int(n)} more minutes than your call ledger. No call record backs them.`;
+      if (n < 0) return `Your call ledger has ${int(-n)} minutes Stripe didn't bill. They may still be on their way.`;
+      return `The minutes match, but Stripe's usage amount is ${money(d.delta_cents!)} off your plan's price.`;
+    }
+    // Other units: the diff key stays `delta_minutes`, the words follow the company's unit.
+    if (n > 0) return `Stripe has ${int(n)} more ${view.plural} than your usage ledger. No usage record backs them.`;
+    if (n < 0) return `Your usage ledger has ${int(-n)} ${view.plural} Stripe didn't bill. They may still be on their way.`;
+    return `The ${view.plural} match, but Stripe's usage amount is ${money(d.delta_cents!)} off your plan's price.`;
   }
   return null;
 }
@@ -80,7 +90,7 @@ export function money(cents: number): string {
  * `delta_cents` (R-52). The line's own minutes wording is quoted only when the minutes point the same way as the
  * amount; otherwise (equal minutes, or a price-only gap) the footnote speaks of the amount, never "0 minutes".
  */
-export function correctionOf(inv: Invoice): { cents: number; label: string; footnote: string } | null {
+export function correctionOf(inv: Invoice, view: UnitView = MINUTES_VIEW): { cents: number; label: string; footnote: string } | null {
   if (inv.status !== "held" || isChargedOutside(inv) || !isMismatch(inv)) return null;
   const d = diffOf(inv);
   const cents = d.delta_cents!;
@@ -94,9 +104,9 @@ export function correctionOf(inv: Invoice): { cents: number; label: string; foot
   if (!sameWay) {
     footnote = `A correction adds a ${amount} ${credit ? "credit line" : "line"} to this draft invoice, so the usage amount matches your plan's price. ${seen}`;
   } else if (credit) {
-    footnote = `A correction adds a credit line to this draft invoice: 'Correction: ${minutes} unverified minutes removed (MarginPulse)'. ${seen}`;
+    footnote = `A correction adds a credit line to this draft invoice: 'Correction: ${minutes} unverified ${view.plural} removed (MarginPulse)'. ${seen}`;
   } else {
-    footnote = `A correction adds a line to this draft invoice: 'Correction: ${minutes} unbilled minutes added (MarginPulse)'. ${seen}`;
+    footnote = `A correction adds a line to this draft invoice: 'Correction: ${minutes} unbilled ${view.plural} added (MarginPulse)'. ${seen}`;
   }
   return { cents, label: `Apply ${amount} correction`, footnote };
 }
@@ -136,6 +146,8 @@ function states(inv: Invoice): Five {
       return ["running", "pending", "pending", "pending", "pending"];
     case "verified":
       return ["done", "done", "done", finalizeFailed ? "failed" : "running", "pending"];
+    case "sent":
+      return ["done", "done", "done", "done", "pending"];
     case "held": {
       if (isChargedOutside(inv)) return ["skipped", "skipped", "skipped", "done", d.stripe_status === "paid" ? "done" : "pending"];
       if (d.reason === DELIVERY_STILL_MISSING || d.reason === DELIVERY_FAILED) return ["failed", "pending", "pending", "pending", "pending"];
@@ -161,19 +173,19 @@ function states(inv: Invoice): Five {
 }
 
 /** UX §5 S4 stepper: delivered → minutes → amount → finalized → paid, each with the numbers behind it. */
-export function stepsOf(inv: Invoice): Step[] {
+export function stepsOf(inv: Invoice, view: UnitView = MINUTES_VIEW): Step[] {
   const d = diffOf(inv);
   const st = states(inv);
   const gap = minuteGap(inv);
   const correction = inv.correction_cents ?? 0;
 
   let delivered: string | undefined;
-  if (inv.status === "waiting" && typeof d.pending_batches === "number") delivered = waitingSentence(d.pending_batches);
+  if (inv.status === "waiting" && typeof d.pending_batches === "number") delivered = waitingSentence(d.pending_batches, view);
   else if (inv.status === "not_checked") delivered = "No usage on this invoice";
   else if (isChargedOutside(inv)) delivered = "Not verified before Stripe charged it";
   else if (d.reason === DELIVERY_STILL_MISSING) delivered = "Usage still not delivered after the waiting time";
-  else if (d.reason === DELIVERY_FAILED) delivered = "A call batch failed to reach Stripe";
-  else if (inv.ledger_quantity != null && st[0] === "done") delivered = `${int(inv.ledger_quantity)} ledger minutes delivered to Stripe`;
+  else if (d.reason === DELIVERY_FAILED) delivered = `A ${ledgerWord(view)} batch failed to reach Stripe`;
+  else if (inv.ledger_quantity != null && st[0] === "done") delivered = `${int(inv.ledger_quantity)} ledger ${view.plural} delivered to Stripe`;
 
   let minutes: string | undefined;
   if (inv.stripe_quantity != null && inv.ledger_quantity != null) {
@@ -203,11 +215,13 @@ export function stepsOf(inv: Invoice): Step[] {
     paid = [total, card].filter(Boolean).join(" · ") || undefined;
   } else if (st[4] === "failed") {
     paid = "The card was declined. Stripe retries on its schedule.";
+  } else if (inv.status === "sent") {
+    paid = inv.due_date != null ? `Sent to the customer · due ${day(inv.due_date)}` : "Sent to the customer";
   }
 
   return [
     { state: st[0], title: "Usage delivered to Stripe", detail: delivered },
-    { state: st[1], title: "Minutes match", detail: minutes },
+    { state: st[1], title: `${capitalUnit(view)} match`, detail: minutes },
     { state: st[2], title: "Amount matches", detail: amount },
     { state: st[3], title: "Finalized", detail: finalized },
     { state: st[4], title: "Paid", detail: paid },
@@ -219,13 +233,13 @@ export function stepsOf(inv: Invoice): Step[] {
 export type DiffRow = { label: string; stripe: string; ledger: string; diff: string | null; total?: boolean };
 
 /** "Stripe draft vs call ledger" rows; null when there is nothing to compare yet. */
-export function diffRows(inv: Invoice): DiffRow[] | null {
+export function diffRows(inv: Invoice, view: UnitView = MINUTES_VIEW): DiffRow[] | null {
   if (inv.stripe_quantity == null && inv.ledger_quantity == null && inv.stripe_amount_cents == null) return null;
   const q = (n: number | null) => (n == null ? "—" : int(n));
   const c = (n: number | null) => (n == null ? "—" : usd(n));
   const rows: DiffRow[] = [];
   const gap = minuteGap(inv);
-  rows.push({ label: "Minutes", stripe: q(inv.stripe_quantity), ledger: q(inv.ledger_quantity), diff: gap ? signedInt(gap) : null });
+  rows.push({ label: capitalUnit(view), stripe: q(inv.stripe_quantity), ledger: q(inv.ledger_quantity), diff: gap ? signedInt(gap) : null });
   const usage =
     inv.stripe_amount_cents != null && inv.expected_amount_cents != null ? inv.stripe_amount_cents - inv.expected_amount_cents : null;
   rows.push({ label: "Usage line", stripe: c(inv.stripe_amount_cents), ledger: c(inv.expected_amount_cents), diff: usage ? money(usage) : null });
@@ -242,13 +256,18 @@ export function diffRows(inv: Invoice): DiffRow[] | null {
 // --- announcements ----------------------------------------------------------------------------------------
 
 /** One sentence per invoice whose status changed between two polls (UX §8: meaningful changes only). */
-export function statusChanges(prev: Map<string, Invoice["status"]>, next: Invoice[], label: (s: string) => string): string[] {
+export function statusChanges(
+  prev: Map<string, Invoice["status"]>,
+  next: Invoice[],
+  label: (s: string) => string,
+  view: UnitView = MINUTES_VIEW,
+): string[] {
   const out: string[] = [];
   for (const inv of next) {
     const before = prev.get(inv.stripe_invoice_id);
     if (before === undefined || before === inv.status) continue;
     const who = customerOf(inv);
-    if (inv.status === "held") out.push(`${who} invoice held. ${causeSentence(inv) ?? ""}`.trim());
+    if (inv.status === "held") out.push(`${who} invoice held. ${causeSentence(inv, view) ?? ""}`.trim());
     else if (inv.status === "paid") {
       out.push(`${who} invoice paid${inv.invoice_total_cents != null ? `, ${usd(inv.invoice_total_cents)}` : ""}.`);
     } else out.push(`${who} invoice: ${label(inv.status)}.`);
@@ -256,10 +275,12 @@ export function statusChanges(prev: Map<string, Invoice["status"]>, next: Invoic
   return out;
 }
 
-export const STATUS_HELP: [Invoice["status"], string][] = [
-  ["verifying", "Comparing Stripe usage with the call ledger."],
-  ["waiting", "Call batches are still on their way to Stripe. Checks again in 30 s."],
-  ["verified", "Minutes and amount match. MarginPulse finalizes and charges."],
+/** One line per status; minutes keep the call wording, other units say usage and their own unit. */
+export const statusHelp = (view: UnitView): [Invoice["status"], string][] => [
+  ["verifying", `Comparing Stripe usage with the ${ledgerWord(view)} ledger.`],
+  ["waiting", `${view.unit === "minutes" ? "Call" : "Usage"} batches are still on their way to Stripe. Checks again in 30 s.`],
+  ["verified", `${capitalUnit(view)} and amount match. MarginPulse finalizes and charges.`],
+  ["sent", "Net-30: sent to your customer. They pay from the hosted invoice."],
   ["held", "Doesn't match. Nothing charges until a finance admin acts."],
   ["released", "A finance admin charged it without changes, with a reason."],
   ["paid", "Charged to the card on file."],
@@ -268,5 +289,13 @@ export const STATUS_HELP: [Invoice["status"], string][] = [
   ["shadow_match", "Shadow mode: matched; charged as normal."],
   ["shadow_mismatch", "Shadow mode: didn't match; charged anyway and recorded."],
 ];
+export const STATUS_HELP = statusHelp(MINUTES_VIEW);
 
 export const NOT_CHECKED_TIP = "No usage on this invoice, e.g. the first invoice from Checkout.";
+
+/** `Sent · due Jan 10` for a net-30 invoice that has gone out; without a due date, just `Sent`. */
+export const sentLine = (inv: Invoice): string => (inv.due_date != null ? `Sent · due ${day(inv.due_date)}` : "Sent");
+
+/** Stripe's hosted invoice page, only when it is a web link. */
+export const hostedUrlOf = (inv: Invoice): string | null =>
+  inv.hosted_invoice_url && /^https:\/\//.test(inv.hosted_invoice_url) ? inv.hosted_invoice_url : null;

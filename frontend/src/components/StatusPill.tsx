@@ -20,6 +20,7 @@ export const STATUS_META: Record<Status, Meta> = {
   verifying: { label: "Verifying", tone: "neutral", icon: "spinner", spin: true },
   waiting: { label: "Waiting for usage", tone: "neutral", icon: "clock" },
   verified: { label: "Verified", tone: "good", icon: "check" },
+  sent: { label: "Sent", tone: "neutral", icon: "mail" },
   held: { label: "Held", tone: "crit", icon: "pause" },
   released: { label: "Released", tone: "warn", icon: "alert" },
   paid: { label: "Paid", tone: "good", icon: "checkCircle" },

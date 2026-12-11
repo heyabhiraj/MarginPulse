@@ -3,6 +3,8 @@
 Conventions (never use float arithmetic for money):
 - prices and revenue are integer cents
 - vendor costs are integer micros (1 USD = 1,000,000 micros)
+- tier prices are integer micros per display unit (per minute, per 1,000 tokens, per request, per custom unit);
+  `per` is how many meter units one display unit holds (1, or 1,000 for tokens)
 - percentages are integer basis points, or whole percent where stated
 """
 
@@ -17,12 +19,13 @@ MICROS_PER_USD = 1_000_000
 MICROS_PER_CENT = 10_000
 MIN_BILLABLE_SECONDS = 10
 MAX_COMPONENT_MICROS = 10_000 * MICROS_PER_USD
+MAX_STRIPE_DECIMALS = 12  # Stripe's limit for unit_amount_decimal
 
 
 @dataclass(frozen=True)
 class Tier:
-    up_to: int | None  # None means unlimited
-    unit_amount_cents: int
+    up_to: int | None  # in meter units (tokens for tokens); None means unlimited
+    unit_amount_micros: int  # micros per display unit
 
 
 def parse_usd_to_micros(value: str | int | float) -> int:
@@ -52,44 +55,77 @@ def parse_usd_to_micros(value: str | int | float) -> int:
     return int(dec.scaleb(6))
 
 
-def graduated_charge_cents(quantity: int, tiers: Sequence[Tier]) -> int:
-    """Charge for `quantity` units under ordered graduated tiers, in cents.
+def line_cents(units: int, unit_amount_micros: int, per: int = 1) -> int:
+    """One tier line in cents: `units` meter units at `unit_amount_micros` per `per` meter units.
 
-    Each tier prices the units between the previous tier's `up_to` and its own
-    `up_to` (None = unlimited). Units beyond the last finite tier cannot be
-    priced and raise ValueError rather than being silently dropped.
+    Rounded half up to the cent per line, as Stripe rounds each tier line (spike T0 Q1). Integers only.
+    """
+    if per < 1:
+        raise ValueError("per must be at least 1")
+    n = units * unit_amount_micros
+    d = per * MICROS_PER_CENT
+    return (2 * n + d) // (2 * d)
+
+
+def graduated_lines_cents(quantity: int, tiers: Sequence[Tier], per: int = 1) -> list[tuple[int, int]]:
+    """(units, cents) for each graduated tier that has usage, in tier order.
+
+    Each tier prices the units between the previous tier's `up_to` and its own `up_to` (None = unlimited);
+    an empty tier has no line. Units beyond the last finite tier cannot be priced and raise ValueError
+    rather than being silently dropped.
     """
     if quantity < 0:
         raise ValueError("quantity must not be negative")
-    total = 0
+    if per < 1:
+        raise ValueError("per must be at least 1")
+    lines: list[tuple[int, int]] = []
     lower = 0
     for tier in tiers:
-        if tier.up_to is None:
-            upper = quantity
-        else:
-            upper = min(quantity, tier.up_to)
+        upper = quantity if tier.up_to is None else min(quantity, tier.up_to)
         units = max(0, upper - lower)
-        total += units * tier.unit_amount_cents
+        if units:
+            lines.append((units, line_cents(units, tier.unit_amount_micros, per)))
         if tier.up_to is None or quantity <= tier.up_to:
-            return total
+            return lines
         lower = tier.up_to
     if quantity > lower:
         raise ValueError("quantity exceeds the highest finite tier")
-    return total
+    return lines
+
+
+def graduated_charge_cents(quantity: int, tiers: Sequence[Tier], per: int = 1) -> int:
+    """Charge for `quantity` meter units under ordered graduated tiers, in cents: the sum of the rounded lines."""
+    return sum(cents for _, cents in graduated_lines_cents(quantity, tiers, per))
+
+
+def stripe_unit_amount_decimal(unit_amount_micros: int, per: int) -> str:
+    """Stripe `unit_amount_decimal` for a tier: cents per meter unit (`micros / 10,000 / per`).
+
+    Plain decimal text (no exponent, trailing zeros stripped), at most 12 decimal places, e.g. 120,000 micros
+    per minute -> "12", 1,500 micros per 1,000 tokens -> "0.00015".
+    """
+    if unit_amount_micros < 0:
+        raise ValueError("unit_amount_micros must not be negative")
+    if per < 1:
+        raise ValueError("per must be at least 1")
+    value = (Decimal(unit_amount_micros) / Decimal(MICROS_PER_CENT * per)).normalize()
+    if value.as_tuple().exponent < -MAX_STRIPE_DECIMALS:
+        raise ValueError(f"tier price needs more than {MAX_STRIPE_DECIMALS} decimal places in cents")
+    return format(value, "f")
 
 
 def tiers_from_json(data: list[dict]) -> tuple[Tier, ...]:
     return tuple(
         Tier(
             up_to=None if item["up_to"] is None else int(item["up_to"]),
-            unit_amount_cents=int(item["unit_amount_cents"]),
+            unit_amount_micros=int(item["unit_amount_micros"]),
         )
         for item in data
     )
 
 
 def tiers_to_json(tiers: Sequence[Tier]) -> list[dict]:
-    return [{"up_to": t.up_to, "unit_amount_cents": t.unit_amount_cents} for t in tiers]
+    return [{"up_to": t.up_to, "unit_amount_micros": t.unit_amount_micros} for t in tiers]
 
 
 def apply_percent_off_cents(amount_cents: int, percent_off: int) -> int:

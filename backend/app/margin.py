@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app import money
 from app.models import Call, DealRequest, EndCustomer, MarginPolicy, PricingPlan
+from app.units import UnitSpec
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,8 @@ def status_for(margin_bps: int | None, policy: MarginPolicy) -> str:
 
 
 def cost_basis(db: Session, *, tenant_id: str, end_customer_id: str, now: datetime,
-               policy: MarginPolicy) -> CostBasis:
+               policy: MarginPolicy, per: int = 1) -> CostBasis:
+    """Trailing-30-day cost per display unit (`per` meter units); field names keep their legacy `_per_min`."""
     minutes, cost = db.execute(
         select(func.coalesce(func.sum(Call.billable_minutes), 0), func.coalesce(func.sum(Call.cost_total_micros), 0))
         .where(Call.tenant_id == tenant_id, Call.end_customer_id == end_customer_id,
@@ -56,11 +58,13 @@ def cost_basis(db: Session, *, tenant_id: str, end_customer_id: str, now: dateti
     ).one()
     minutes, cost = int(minutes), int(cost)
     if minutes >= policy.min_basis_minutes and minutes > 0:
-        return CostBasis(cost // minutes, minutes, "trailing_30d")
+        return CostBasis(cost * per // minutes, minutes, "trailing_30d")
     return CostBasis(policy.default_cost_micros_per_min, minutes, "default")
 
 
-def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, plan: PricingPlan) -> MarginSnapshot:
+def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, plan: PricingPlan,
+                      unit: UnitSpec | None = None) -> MarginSnapshot:
+    per = unit.per if unit is not None else 1
     start = datetime.fromtimestamp(ec.period_start, timezone.utc)
     minutes, stt, llm, tts, tel, total = (int(v) for v in db.execute(
         select(
@@ -70,9 +74,20 @@ def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, pla
             func.coalesce(func.sum(Call.cost_tts_micros), 0),
             func.coalesce(func.sum(Call.cost_telephony_micros), 0),
             func.coalesce(func.sum(Call.cost_total_micros), 0),
-        ).where(Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start)
+        ).where(Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start,
+                Call.costs_json.is_(None))
     ).one())
-    revenue = plan.platform_fee_cents + money.graduated_charge_cents(minutes, money.tiers_from_json(plan.tiers_json))
+    in_period = (Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start)
+    q_all, t_all = db.execute(select(func.coalesce(func.sum(Call.billable_minutes), 0),
+                                     func.coalesce(func.sum(Call.cost_total_micros), 0)).where(*in_period)).one()
+    voice_rows = int(minutes)
+    minutes, total = int(q_all), int(t_all)
+    component_totals: dict[str, int] = {}
+    for (costs,) in db.execute(select(Call.costs_json).where(*in_period, Call.costs_json.is_not(None))):
+        for name, micros in costs.items():
+            component_totals[name] = component_totals.get(name, 0) + int(micros)
+    revenue = plan.platform_fee_cents + money.graduated_charge_cents(
+        minutes, money.tiers_from_json(plan.tiers_json), per)
     deal = db.scalars(
         select(DealRequest)
         .where(DealRequest.tenant_id == ec.tenant_id, DealRequest.end_customer_id == ec.id,
@@ -96,11 +111,17 @@ def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, pla
     else:
         margin = money.margin_bps(revenue, total)
         status = status_for(margin, policy)
-        price, cost_pm = revenue * 10_000 // minutes, total // minutes
+        price, cost_pm = revenue * 10_000 * per // minutes, total * per // minutes
     div = minutes or 1
+    mix: dict[str, int] = {}
+    if voice_rows or not component_totals:  # voice columns (always for seeded tenants, even with no calls yet)
+        mix = {"stt": stt * per // div, "llm": llm * per // div, "tts": tts * per // div,
+               "telephony": tel * per // div}
+    for name, micros in component_totals.items():
+        mix[name] = mix.get(name, 0) + micros * per // div
     return MarginSnapshot(
         end_customer_id=ec.id, external_ref=ec.external_ref, name=ec.name, country=ec.country,
         plan_key=ec.plan_key, minutes=minutes, revenue_cents=revenue, cost_micros=total,
         price_micros_per_min=price, cost_micros_per_min=cost_pm, margin_bps=margin, status=status,
-        cost_mix_micros_per_min={"stt": stt // div, "llm": llm // div, "tts": tts // div, "telephony": tel // div},
+        cost_mix_micros_per_min=mix,
     )

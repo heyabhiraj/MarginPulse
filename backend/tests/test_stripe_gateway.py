@@ -8,7 +8,9 @@ from fastapi import HTTPException
 
 from app import stripe_gateway
 from app.config import settings
-from app.stripe_gateway import DuplicateMeterEvent, InvoiceLine, LiveStripeGateway, get_gateway
+from app.deps import Principal
+from app.gateways import get_gateway
+from app.stripe_gateway import DuplicateMeterEvent, InvoiceLine, LiveStripeGateway
 
 
 @pytest.fixture()
@@ -176,6 +178,53 @@ def test_finalize_and_pay_does_not_pay_twice(client, gw):
     client.v1.invoices.pay.assert_not_called()
 
 
+def _sent_invoice(status="open", **over):
+    return {**_invoice(status=status), "collection_method": "send_invoice", "due_date": 1802106421,
+            "hosted_invoice_url": "https://invoice.stripe.com/i/acct_1/test_abc", **over}
+
+
+def test_get_invoice_reads_collection_fields(client, gw):
+    client.v1.invoices.retrieve.return_value = _sent_invoice()
+    inv = gw.get_invoice("in_1")
+    assert (inv.collection_method, inv.hosted_invoice_url, inv.due_date) == (
+        "send_invoice", "https://invoice.stripe.com/i/acct_1/test_abc", 1802106421)
+
+
+def test_get_invoice_collection_defaults_for_card_invoices(client, gw):
+    client.v1.invoices.retrieve.return_value = {**_invoice(), "collection_method": "charge_automatically",
+                                                "hosted_invoice_url": None, "due_date": None}
+    inv = gw.get_invoice("in_1")
+    assert (inv.collection_method, inv.hosted_invoice_url, inv.due_date) == ("charge_automatically", None, None)
+
+
+def test_finalize_and_send_finalizes_a_draft_then_sends_and_never_pays(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(status="draft", hosted_invoice_url=None), _sent_invoice()]
+    client.v1.invoices.finalize_invoice.return_value = {"id": "in_1", "status": "open"}
+    inv = gw.finalize_and_send("in_1")
+    client.v1.invoices.finalize_invoice.assert_called_once_with("in_1", {"auto_advance": False})
+    client.v1.invoices.send_invoice.assert_called_once_with("in_1", {}, {"idempotency_key": "mp-send-in_1"})
+    client.v1.invoices.pay.assert_not_called()
+    assert (inv.status, inv.hosted_invoice_url) == ("open", "https://invoice.stripe.com/i/acct_1/test_abc")
+
+
+def test_finalize_and_send_retry_on_an_open_invoice_only_sends(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(), _sent_invoice()]
+    gw.finalize_and_send("in_1")
+    client.v1.invoices.finalize_invoice.assert_not_called()
+    client.v1.invoices.send_invoice.assert_called_once_with("in_1", {}, {"idempotency_key": "mp-send-in_1"})
+    client.v1.invoices.pay.assert_not_called()
+
+
+def test_finalize_and_send_never_sends_a_paid_invoice(client, gw):
+    # A $0 invoice (or one covered by credit) is `paid` as soon as it is finalized: nothing to send.
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(status="draft"), _sent_invoice(status="paid")]
+    client.v1.invoices.finalize_invoice.return_value = {"id": "in_1", "status": "paid"}
+    client.v1.invoice_payments.list.return_value = {"data": []}
+    assert gw.finalize_and_send("in_1").status == "paid"
+    client.v1.invoices.send_invoice.assert_not_called()
+    client.v1.invoices.pay.assert_not_called()
+
+
 def test_hold_and_invoice_item(client, gw):
     client.v1.invoice_items.create.return_value = {"id": "ii_9"}
     gw.hold_invoice("in_1")
@@ -234,20 +283,35 @@ def test_customer_now_uses_the_test_clock(client, gw, monkeypatch):
     assert gw.customer_now("cus_2") == 1234
 
 
-def test_get_gateway_requires_a_key(monkeypatch):
+SEEDED = Principal("aurva", "user", "finance@aurva.example", "finance_admin")
+
+
+def test_get_gateway_requires_a_key(db, monkeypatch):
     monkeypatch.setattr(settings, "stripe_secret_key", None)
     with pytest.raises(HTTPException) as err:
-        get_gateway()
+        get_gateway(principal=SEEDED, db=db)
     assert err.value.status_code == 503 and err.value.detail == "Stripe is not configured"
 
 
-def test_get_gateway_returns_a_live_gateway(client, monkeypatch):
+def test_get_gateway_returns_a_live_gateway(client, db, monkeypatch):
     stripe_gateway._live_gateway.cache_clear()
     monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_456")
     monkeypatch.setattr(settings, "stripe_api_version", "2025-11-17.clover")
     try:
-        assert isinstance(get_gateway(), LiveStripeGateway)
+        assert isinstance(get_gateway(principal=SEEDED, db=db), LiveStripeGateway)
         client.ctor.assert_called_once_with("sk_test_456", stripe_version="2025-11-17.clover")
+    finally:
+        stripe_gateway._live_gateway.cache_clear()
+
+
+def test_build_gateway_gives_each_key_its_own_client(client, monkeypatch):
+    stripe_gateway._live_gateway.cache_clear()
+    monkeypatch.setattr(settings, "stripe_api_version", "2025-11-17.clover")
+    try:
+        a, b = stripe_gateway.build_gateway("sk_test_A"), stripe_gateway.build_gateway("sk_test_B")
+        assert a is not b and stripe_gateway.build_gateway("sk_test_A") is a
+        assert [c.args for c in client.ctor.call_args_list] == [("sk_test_A",), ("sk_test_B",)]
+        assert {c.kwargs["stripe_version"] for c in client.ctor.call_args_list} == {"2025-11-17.clover"}
     finally:
         stripe_gateway._live_gateway.cache_clear()
 
@@ -257,7 +321,7 @@ def test_ensure_price_creates_a_graduated_metered_price_on_the_meter(client, gw)
     client.v1.billing.meters.list.return_value = {"data": [{"id": "mtr_1", "event_name": "voice_minutes"}]}
     client.v1.prices.create.return_value = {"id": "price_new"}
     spec = {"type": "metered", "meter_event_name": "voice_minutes", "interval": "month",
-            "tiers": [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": None, "unit_amount_cents": 9}]}
+            "tiers": [{"up_to": 10000, "unit_amount_decimal": "12"}, {"up_to": None, "unit_amount_decimal": "9"}]}
     assert gw.ensure_price(lookup_key="mp_minutes_standard_v1", product_name="Voice minutes", spec=spec) == "price_new"
     client.v1.prices.create.assert_called_once_with({
         "currency": "usd", "lookup_key": "mp_minutes_standard_v1", "product_data": {"name": "Voice minutes"},
@@ -272,6 +336,125 @@ def test_ensure_price_reuses_the_lookup_key(client, gw):
     spec = {"type": "licensed", "unit_amount": 50000, "interval": "month"}
     assert gw.ensure_price(lookup_key="mp_platform_fee_v1", product_name="Platform fee", spec=spec) == "price_old"
     client.v1.prices.create.assert_not_called()
+
+
+def test_ensure_price_uses_the_given_product(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_fee"}
+    spec = {"type": "licensed", "unit_amount": 1000, "interval": "month", "product": "mp_acme_growth"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=spec) == "price_fee"
+    client.v1.prices.create.assert_called_once_with({
+        "currency": "usd", "lookup_key": "mp_acme_growth_fee_v1", "product": "mp_acme_growth",
+        "recurring": {"interval": "month"}, "unit_amount": 1000})
+
+
+FP_SPEC = {"type": "licensed", "unit_amount": 2000, "interval": "month", "product": "mp_acme_growth",
+           "fingerprint": "0123456789abcdef"}
+
+
+def test_ensure_price_reuses_a_price_with_the_same_fingerprint(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_same", "metadata": {"mp_fingerprint": "0123456789abcdef"}}]}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_same"
+    client.v1.prices.create.assert_not_called()
+    client.v1.prices.update.assert_not_called()
+
+
+def test_ensure_price_replaces_a_stale_price_and_transfers_the_lookup_key(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_stale", "metadata": {"mp_fingerprint": "ffffffffffffffff"}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    client.v1.prices.create.assert_called_once_with({
+        "currency": "usd", "lookup_key": "mp_acme_growth_fee_v1", "product": "mp_acme_growth",
+        "recurring": {"interval": "month"}, "unit_amount": 2000,
+        "metadata": {"mp_fingerprint": "0123456789abcdef"}, "transfer_lookup_key": True})
+    client.v1.prices.update.assert_called_once_with("price_stale", {"active": False})  # an uncommitted version's price
+
+
+def test_ensure_price_treats_a_price_without_fingerprint_as_stale(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_legacy", "metadata": {}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    assert client.v1.prices.create.call_args.args[0]["transfer_lookup_key"] is True
+
+
+def test_ensure_price_fingerprints_a_new_price(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC)
+    params = client.v1.prices.create.call_args.args[0]
+    # Ruling S-6: always take the lookup key over; an archived holder is invisible to the active-only list.
+    assert params["metadata"] == {"mp_fingerprint": "0123456789abcdef"} and params["transfer_lookup_key"] is True
+    assert "fingerprint" not in params
+    client.v1.prices.update.assert_not_called()
+
+
+def test_ensure_price_takes_the_lookup_key_from_an_archived_holder(client, gw):
+    # A price archived in the dashboard (or left by a DB reset on the same account) still holds the lookup key; it is
+    # not in the active list, so only transfer_lookup_key lets the new price be created.
+    def create(params):
+        if not params.get("transfer_lookup_key"):
+            raise stripe.InvalidRequestError("A price (`price_archived`) already uses that lookup key.", "lookup_key")
+        return {"id": "price_new"}
+
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.side_effect = create
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    client.v1.prices.update.assert_not_called()  # nothing to archive: the holder already is
+
+
+def test_ensure_price_without_fingerprint_never_transfers_the_lookup_key(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_fee"}
+    spec = {"type": "licensed", "unit_amount": 50000, "interval": "month"}
+    gw.ensure_price(lookup_key="mp_platform_fee_v1", product_name="Platform fee", spec=spec)
+    assert "transfer_lookup_key" not in client.v1.prices.create.call_args.args[0]  # Aurva's bootstrap unchanged
+
+
+def test_cancel_meter_event_maps_a_refused_cancel(client, gw):
+    client.v1.billing.meter_event_adjustments.create.side_effect = stripe.InvalidRequestError(
+        "Meter event adjustments can only be made within 24 hours", None)
+    with pytest.raises(stripe_gateway.MeterEventNotCancellable):
+        gw.cancel_meter_event(event_name="voice_minutes", identifier="mp-inject-1")
+
+
+def test_ensure_price_tolerates_a_failed_stale_archive(client, gw):
+    client.v1.prices.list.return_value = {"data": [{"id": "price_stale", "metadata": {"mp_fingerprint": "ffffffffffffffff"}}]}
+    client.v1.prices.create.return_value = {"id": "price_new"}
+    client.v1.prices.update.side_effect = stripe.APIConnectionError("network down")
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+
+
+def test_ensure_product_creates_it_with_the_given_id_when_missing(client, gw):
+    client.v1.products.retrieve.side_effect = stripe.InvalidRequestError(
+        "No such product: 'mp_acme_growth'", "id", code="resource_missing", http_status=404)
+    client.v1.products.create.return_value = {"id": "mp_acme_growth"}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth") == "mp_acme_growth"
+    client.v1.products.create.assert_called_once_with({"id": "mp_acme_growth", "name": "Growth"})
+
+
+def test_ensure_product_reuses_an_existing_product(client, gw):
+    client.v1.products.retrieve.return_value = {"id": "mp_acme_growth", "name": "Growth", "active": True}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth") == "mp_acme_growth"
+    client.v1.products.create.assert_not_called()
+    client.v1.products.update.assert_not_called()
+
+
+def test_ensure_product_renames_and_reactivates(client, gw):
+    client.v1.products.retrieve.return_value = {"id": "mp_acme_growth", "name": "Growth", "active": False}
+    assert gw.ensure_product(product_id="mp_acme_growth", name="Growth Plus") == "mp_acme_growth"
+    client.v1.products.update.assert_called_once_with("mp_acme_growth", {"name": "Growth Plus", "active": True})
+
+
+def test_ensure_product_propagates_other_errors(client, gw):
+    client.v1.products.retrieve.side_effect = stripe.InvalidRequestError("bad", "id", code="parameter_invalid")
+    with pytest.raises(stripe.InvalidRequestError):
+        gw.ensure_product(product_id="mp_acme_growth", name="Growth")
+    client.v1.products.create.assert_not_called()
+
+
+def test_archive_price_deactivates_it(client, gw):
+    gw.archive_price("price_old")
+    client.v1.prices.update.assert_called_once_with("price_old", {"active": False})
 
 
 def test_schedule_plan_change_keeps_the_current_phase_until_effective_at(client, gw):
@@ -309,3 +492,70 @@ def test_checkout_session_collects_address_and_omits_metered_quantity(client, gw
     assert params["mode"] == "subscription" and params["billing_address_collection"] == "required"
     assert params["line_items"] == [{"price": "price_platform", "quantity": 1}, {"price": "price_std"}]
     assert params["metadata"] == {"a": "b"}
+
+
+# --- event pull (spike T0 Q6) ---------------------------------------------------------------------------------
+
+def test_list_events_since_collects_pages_then_reverses(client, gw):
+    e5, e4, e3 = ({"id": f"e{n}", "type": "invoice.created", "created": 100 + n} for n in (5, 4, 3))
+    client.v1.events.list.side_effect = [{"data": [e5, e4], "has_more": True},
+                                         {"data": [e3], "has_more": False}]
+    assert gw.list_events_since(created_gte=100, types=stripe_gateway.PULLED_EVENT_TYPES) == [e3, e4, e5]
+    first, second = (c.args[0] for c in client.v1.events.list.call_args_list)
+    assert first == {"created": {"gte": 100}, "types": list(stripe_gateway.PULLED_EVENT_TYPES), "limit": 100}
+    assert "starting_after" not in first
+    assert second == {**first, "starting_after": "e4"}
+
+
+def test_list_events_since_stops_on_an_empty_page(client, gw):
+    client.v1.events.list.side_effect = [{"data": [], "has_more": True}]
+    assert gw.list_events_since(created_gte=1, types=["invoice.created"]) == []
+    assert client.v1.events.list.call_count == 1
+
+
+def test_pulled_event_types_fit_stripe_limit():
+    assert len(stripe_gateway.PULLED_EVENT_TYPES) <= 20
+    assert len(set(stripe_gateway.PULLED_EVENT_TYPES)) == len(stripe_gateway.PULLED_EVENT_TYPES)
+    assert {"invoice.created", "checkout.session.completed", "customer.subscription.updated",
+            "billing.alert.triggered"} <= set(stripe_gateway.PULLED_EVENT_TYPES)
+
+
+def test_is_transient_stripe_error():
+    for exc in (stripe.APIConnectionError("down"), stripe.RateLimitError("slow down"), stripe.APIError("500")):
+        assert stripe_gateway.is_transient_stripe_error(exc), type(exc).__name__
+    for exc in (stripe.InvalidRequestError("No such invoice", "id", code="resource_missing"),
+                stripe.AuthenticationError("bad key"), stripe.PermissionError("restricted"),
+                RuntimeError("boom"), KeyError("in_1")):
+        assert not stripe_gateway.is_transient_stripe_error(exc), type(exc).__name__
+
+
+# --- check_access (Task 4 follow-up) -------------------------------------------------------------------------
+
+def test_check_access_is_one_cheap_meter_read(client, gw):
+    client.v1.billing.meters.list.return_value = {"data": []}
+    assert gw.check_access() is None
+    client.v1.billing.meters.list.assert_called_once_with({"limit": 1})
+
+
+def test_check_access_maps_a_rejected_key(client, gw):
+    client.v1.billing.meters.list.side_effect = stripe.AuthenticationError(
+        "Invalid API Key provided: sk_test_****1234")
+    with pytest.raises(stripe_gateway.InvalidStripeKey) as err:
+        gw.check_access()
+    assert err.value.__cause__ is None and "sk_test" not in str(err.value)
+
+
+def test_check_access_maps_a_key_without_permission(client, gw):
+    client.v1.billing.meters.list.side_effect = stripe.PermissionError(
+        "The provided key 'rk_test_****1234' does not have the required permissions for this endpoint")
+    with pytest.raises(stripe_gateway.AccountUnavailable) as err:
+        gw.check_access()
+    assert err.value.__cause__ is None and "rk_test" not in str(err.value)
+
+
+def test_is_key_rejected():
+    assert stripe_gateway.is_key_rejected(stripe.AuthenticationError("x"))
+    assert stripe_gateway.is_key_rejected(stripe.PermissionError("x"))
+    assert stripe_gateway.is_key_rejected(stripe_gateway.InvalidStripeKey())
+    assert not stripe_gateway.is_key_rejected(stripe.APIConnectionError("x"))
+    assert not stripe_gateway.is_key_rejected(RuntimeError("x"))

@@ -44,3 +44,18 @@
   .seg.mode{display:flex;flex-direction:column;border-radius:var(--r-lg)}
   .seg.mode [role="radio"]{justify-content:flex-start;border-radius:var(--r-md)}
 }
+
+/* Team card */
+.team-list{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:8px}
+.team-list li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.team-email{overflow-wrap:anywhere;min-width:0}
+.team-secret{border:1px solid var(--line);background:var(--surface-sunken);border-radius:var(--r-md);padding:12px 14px;margin-bottom:12px;display:grid;gap:8px}
+.team-pw{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.team-pw code{font-weight:700;overflow-wrap:anywhere;color:var(--text-primary)}
+.team-card .co-form{margin-top:12px}
+
+/* Usage reconciliation card */
+.recon-list{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+.recon-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.recon-name{display:flex;flex-direction:column;min-width:0;font-size:var(--fs-12);color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.recon-name strong{color:var(--text-primary);font-size:var(--fs-14)}

@@ -251,16 +251,18 @@ def test_plans_endpoint_lists_tenant_plans(api, tenant):
     assert [p["plan_key"] for p in plans] == ["standard", "premium"]
     std, prem = plans
     assert std["name"] == "Standard" and std["platform_fee_cents"] == 50_000
-    assert std["tiers"] == [{"up_to": 10_000, "unit_amount_cents": 12},
-                            {"up_to": 50_000, "unit_amount_cents": 10},
-                            {"up_to": None, "unit_amount_cents": 9}]
-    assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]
-    assert "price_" not in resp.text and "stripe" not in resp.text
+    assert std["tiers"] == [{"up_to": 10_000, "unit_amount_micros": 120_000, "unit_amount_cents": 12},
+                            {"up_to": 50_000, "unit_amount_micros": 100_000, "unit_amount_cents": 10},
+                            {"up_to": None, "unit_amount_micros": 90_000, "unit_amount_cents": 9}]
+    assert [t["unit_amount_micros"] for t in prem["tiers"]] == [180_000, 160_000, 140_000]
+    assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]   # legacy field kept for whole-cent tiers
+    # Stripe ids are part of the plan item since the plan builder (self-serve spec §10: the Plans screen links them)
+    assert std["stripe"] == {"product_id": None, "platform_price_id": "price_platform", "metered_price_id": "price_std"}
 
 
 def test_plans_endpoint_is_tenant_scoped(api, tenant, db):
     db.add(PricingPlan(tenant_id="other", plan_key="enterprise", name="Other", platform_fee_cents=1,
-                       tiers_json=[{"up_to": None, "unit_amount_cents": 1}]))
+                       tiers_json=[{"up_to": None, "unit_amount_micros": 10_000}]))
     db.commit()
     api.login("finance@aurva.example")
     keys = [p["plan_key"] for p in api.get("/api/v1/plans").json()["plans"]]
@@ -277,3 +279,78 @@ def test_call_times_carry_utc(api, tenant, db):
     for stamp in (latest, recent):
         parsed = datetime.fromisoformat(stamp)
         assert parsed.utcoffset() == timedelta(0) and parsed == started, stamp
+
+
+# --- per display unit (Task 10) ---------------------------------------------------------------------------------
+
+def _add_usage(db, ec, *, tokens, costs, started_at=None):
+    from app.models import Call
+    total = sum(costs.values())
+    db.add(Call(tenant_id=ec.tenant_id, end_customer_id=ec.id, call_id="u1",
+                started_at=started_at or datetime(2026, 12, 11, tzinfo=timezone.utc), duration_seconds=0,
+                billable_minutes=tokens, unit="tokens", raw_quantity=tokens, costs_json=dict(costs),
+                cost_total_micros=total, payload_hash="0" * 64, prev_hash="0" * 64, row_hash="0" * 64))
+    db.commit()
+
+
+def test_token_margin_per_1k(db, growth):
+    from app.margin import customer_snapshot
+    from app.units import unit_spec
+    _add_usage(db, growth.customer, tokens=1_000_000, costs={"llm": 1_500_000})
+    s = customer_snapshot(db, ec=growth.customer, policy=db.get(MarginPolicy, growth.tenant_id), plan=growth.plan,
+                          unit=unit_spec("tokens"))
+    assert (s.revenue_cents, s.cost_micros_per_min, s.price_micros_per_min, s.margin_bps) == (1200, 1500, 12000, 8750)
+
+
+def test_cost_mix_uses_costs_json_components(db, selfserve):
+    from app.margin import customer_snapshot
+    from app.money import Tier, tiers_to_json
+    from app.units import unit_spec
+    plan = PricingPlan(tenant_id=selfserve.tenant_id, plan_key="growth", name="Growth", platform_fee_cents=0,
+                       tiers_json=tiers_to_json([Tier(None, 2_000)]))
+    _add_usage(db, selfserve.customer, tokens=1_000_000, costs={"llm": 1_000_000, "embedding": 500_000})
+    s = customer_snapshot(db, ec=selfserve.customer, policy=db.get(MarginPolicy, selfserve.tenant_id), plan=plan,
+                          unit=unit_spec("tokens"))
+    assert s.cost_mix_micros_per_min == {"llm": 1000, "embedding": 500}
+
+
+def test_cost_basis_per_unit(db, growth):
+    from app.margin import cost_basis
+    _add_usage(db, growth.customer, tokens=2_000_000, costs={"llm": 3_000_000})
+    pol = db.get(MarginPolicy, growth.tenant_id)
+    pol.min_basis_minutes = 1000
+    basis = cost_basis(db, tenant_id=growth.tenant_id, end_customer_id=growth.customer.id,
+                       now=datetime(2026, 12, 20, tzinfo=timezone.utc), policy=pol, per=1000)
+    assert (basis.micros_per_min, basis.minutes, basis.source) == (1500, 2_000_000, "trailing_30d")
+
+
+def test_margin_list_includes_unit(api, selfserve, growth):
+    api.login("finance@acme.example")
+    body = api.get("/api/v1/margin/customers").json()
+    assert body["unit"] == {"unit": "tokens", "per": 1000, "price_suffix": "/1K tokens", "singular": "token",
+                            "plural": "tokens"}
+    detail = api.get(f"/api/v1/margin/customers/{growth.customer.id}").json()
+    assert detail["unit"]["per"] == 1000
+
+
+def test_aurva_margin_unit_is_minutes(api, tenant):
+    api.login("finance@aurva.example")
+    assert api.get("/api/v1/margin/customers").json()["unit"]["price_suffix"] == "/min"
+
+
+def test_voice_row_written_with_explicit_none_costs_counts_as_voice(db, tenant):
+    # costs_json=None must be stored as SQL NULL, not the JSON text 'null', or the row stops counting as voice.
+    from sqlalchemy import text
+
+    from app.margin import customer_snapshot
+    from app.models import Call
+
+    ec = tenant.customers["bluefin"]
+    [call] = add_calls(db, ec, minutes=10, cost_micros_per_min=100_000, calls=1)
+    call.costs_json = None
+    db.commit()
+    assert db.execute(text("SELECT costs_json IS NULL FROM calls WHERE id = :id"), {"id": call.id}).scalar_one() == 1
+    assert db.query(Call).filter(Call.costs_json.is_(None)).count() == 1
+    snap = customer_snapshot(db, ec=ec, policy=db.get(MarginPolicy, "aurva"),
+                             plan=db.get(PricingPlan, ("aurva", "standard")))
+    assert snap.cost_mix_micros_per_min == {"stt": 25_000, "llm": 25_000, "tts": 20_000, "telephony": 30_000}

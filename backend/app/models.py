@@ -2,13 +2,31 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, BigInteger, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.database import Base
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class Tenant(Base):
+    """One company. Seeded tenants use the platform Stripe key; self-serve ones store their own (Fernet-encrypted)."""
+
+    __tablename__ = "tenants"
+
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    source: Mapped[str] = mapped_column(String(20))  # "seeded" | "self_serve"
+    stripe_key_enc: Mapped[str | None] = mapped_column(Text)
+    stripe_account_id: Mapped[str | None] = mapped_column(String(100))
+    stripe_account_name: Mapped[str | None] = mapped_column(String(200))
+    stripe_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    usage_unit: Mapped[str | None] = mapped_column(String(20))  # minutes|tokens|requests|custom; NULL until picked
+    unit_label: Mapped[str | None] = mapped_column(String(50))
+    event_cursor: Mapped[str | None] = mapped_column(String(200))  # "<created>:<event id>"
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class APIKey(Base):
@@ -139,6 +157,8 @@ class EndCustomer(Base):
     stripe_clock_id: Mapped[str | None] = mapped_column(String(100))
     period_start: Mapped[int] = mapped_column(Integer)
     period_end: Mapped[int] = mapped_column(Integer)
+    stripe_alert_id: Mapped[str | None] = mapped_column(String(100))
+    alert_threshold_units: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -174,6 +194,12 @@ class Call(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     duration_seconds: Mapped[int] = mapped_column(Integer)
     billable_minutes: Mapped[int] = mapped_column(BigInteger)
+    billable_units = synonym("billable_minutes")  # unit-neutral name; the column keeps its legacy name
+    unit: Mapped[str | None] = mapped_column(String(20))  # minutes|tokens|requests|custom
+    raw_quantity: Mapped[int | None] = mapped_column(BigInteger)  # seconds for minutes, else the quantity sent
+    # usage-endpoint rows: component -> micros. NULL marks a voice row (margin, chain), so an explicit None must be
+    # stored as SQL NULL, never as the JSON text 'null'.
+    costs_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     cost_stt_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_llm_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_tts_micros: Mapped[int] = mapped_column(BigInteger, default=0)
@@ -193,10 +219,17 @@ class PricingPlan(Base):
     tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     plan_key: Mapped[str] = mapped_column(String(30), primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
-    tiers_json: Mapped[list] = mapped_column(JSON)
+    tiers_json: Mapped[list] = mapped_column(JSON)  # [{"up_to", "unit_amount_micros"}], micros per display unit
     platform_fee_cents: Mapped[int] = mapped_column(BigInteger)
     stripe_metered_price_id: Mapped[str | None] = mapped_column(String(100))
     stripe_platform_price_id: Mapped[str | None] = mapped_column(String(100))
+    collection_method: Mapped[str] = mapped_column(String(30), default="charge_automatically",
+                                                   server_default="charge_automatically")
+    days_until_due: Mapped[int | None] = mapped_column(Integer)
+    stripe_product_id: Mapped[str | None] = mapped_column(String(100))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # [{"version", "metered_price_id", "platform_price_id", "tiers", "platform_fee_cents"}] of earlier versions
+    previous_prices: Mapped[list | None] = mapped_column(JSON)
 
 
 class MarginPolicy(Base):
@@ -230,6 +263,7 @@ class DealRequest(Base):
     approver: Mapped[str | None] = mapped_column(String(255))
     override_reason: Mapped[str | None] = mapped_column(Text)
     stripe_object_id: Mapped[str | None] = mapped_column(String(100))
+    stripe_quote_id: Mapped[str | None] = mapped_column(String(100))
     effective_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notice_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -254,6 +288,11 @@ class InvoiceVerification(Base):
     realized_margin_bps: Mapped[int | None] = mapped_column(Integer)
     card_last4: Mapped[str | None] = mapped_column(String(4))
     diff_json: Mapped[dict | None] = mapped_column(JSON)
+    collection_method: Mapped[str] = mapped_column(String(30), default="charge_automatically",
+                                                   server_default="charge_automatically")
+    hosted_invoice_url: Mapped[str | None] = mapped_column(Text)  # set once a send-invoice invoice is sent
+    due_date: Mapped[int | None] = mapped_column(Integer)  # unix seconds; send-invoice invoices only
+    footer_text: Mapped[str | None] = mapped_column(Text)  # the verified/released footer written to the draft
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 

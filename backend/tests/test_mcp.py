@@ -89,7 +89,7 @@ def desk(db_engine, db, tenant, fake_stripe, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "SessionLocal", session_factory)
-    monkeypatch.setattr(module, "_gateway", lambda: fake_stripe)
+    monkeypatch.setattr(module, "_gateway", lambda tenant_id: fake_stripe)
     monkeypatch.setattr(module, "_now", lambda: datetime(2026, 12, 12, tzinfo=timezone.utc))
     return module, tenant, fake_stripe, session_factory
 
@@ -144,7 +144,7 @@ def test_unknown_customer_and_validation_errors_are_dicts(desk):
 def test_stripe_not_configured_returns_error(desk, monkeypatch):
     from fastapi import HTTPException
     module, tenant, fake, sf = desk
-    def missing():
+    def missing(tenant_id):
         raise HTTPException(status_code=503, detail="Stripe is not configured")
     monkeypatch.setattr(module, "_gateway", missing)
     assert module.propose_discount("cc_bluefin", 10, api_key=tenant.api_key) == {"status": "error", "error": "Stripe is not configured"}

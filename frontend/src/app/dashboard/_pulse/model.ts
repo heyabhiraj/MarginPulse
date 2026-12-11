@@ -2,8 +2,10 @@
  * Pure helpers for Margin Pulse (S1) and Customer detail (S2). Everything shown comes from the API (ruling
  * R-25); these functions only sort, word and scale it.
  */
-import { pct, pctCompact } from "../../../lib/format";
-import type { CostComponent, CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
+import { pct, pctCompact, usd } from "../../../lib/format";
+import { mixParts, partValue } from "../../../components/CostMixBar";
+import type { CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
+import { MINUTES_VIEW, type UnitView } from "../../../lib/units";
 
 // --- labels -----------------------------------------------------------------------------------------------
 
@@ -135,32 +137,46 @@ export const statusMap = (customers: MarginSnapshot[]) =>
 
 // --- cost mix ---------------------------------------------------------------------------------------------
 
-export const mixTotal = (mix: CostMix) => mix.stt + mix.llm + mix.tts + mix.telephony;
+/**
+ * Period totals in cents: whole dollars for Aurva (`$4,712`, as today); for other units cents while under $100, so a
+ * token company's first events read `$0.08 billed · cost $0.06`, not `$0 billed · cost $0` (I3).
+ */
+export function totalUsd(cents: number, view: UnitView = MINUTES_VIEW): string {
+  return view.unit !== "minutes" && Math.abs(cents) < 10_000 ? usd(cents) : usd(cents, { whole: true });
+}
 
-const MIX_KEYS: CostComponent[] = ["stt", "llm", "tts", "telephony"];
+export const mixTotal = (mix: CostMix) => Object.values(mix).reduce((sum, v) => sum + v, 0);
 
 /**
  * Whole-percent shares that always add up to exactly 100 (largest remainder), so a table can show a 100% total.
  * Plain rounding can add up to 99 or 101 (12.5 / 12.5 / 37.5 / 37.5 → 102). Ties go to the earlier component.
+ * Keys are the drawn parts (`mixParts`): Aurva's four, or a company's own names plus a grouped "other".
  */
-export function mixShares(mix: CostMix): Record<CostComponent, number> {
+export function mixShares(mix: CostMix, view: UnitView = MINUTES_VIEW): Record<string, number> {
+  const parts = mixParts(mix, view);
   const total = mixTotal(mix);
-  const exact = MIX_KEYS.map((k) => (total > 0 ? (mix[k] * 100) / total : 0));
+  const exact = parts.map((p) => (total > 0 ? (partValue(mix, p, parts) * 100) / total : 0));
   const shares = exact.map(Math.floor);
   let left = total > 0 ? 100 - shares.reduce((a, b) => a + b, 0) : 0;
-  const byRemainder = MIX_KEYS.map((_, i) => i).sort((a, b) => exact[b] - shares[b] - (exact[a] - shares[a]) || a - b);
+  const byRemainder = parts.map((_, i) => i).sort((a, b) => exact[b] - shares[b] - (exact[a] - shares[a]) || a - b);
   for (const i of byRemainder) {
     if (left <= 0) break;
     shares[i] += 1;
     left -= 1;
   }
-  return { stt: shares[0], llm: shares[1], tts: shares[2], telephony: shares[3] };
+  return Object.fromEntries(parts.map((p, i) => [p.key, shares[i]]));
 }
 
-/** One shared axis for every customer's bar: the largest cost rounded up to the next $0.02 (4 even ticks). */
+/**
+ * One shared axis for every customer's bar: the largest cost rounded up to the next $0.02 (4 even ticks). Costs
+ * outside the voice range ($0.01 – $1 per unit) use a step of a fifth of their order of magnitude instead.
+ */
 export function mixScale(maxMicros: number): number {
-  const STEP = 20_000;
-  return Math.max(STEP, Math.ceil(maxMicros / STEP) * STEP);
+  let step = 20_000;
+  if (maxMicros > 0 && (maxMicros < 10_000 || maxMicros > 1_000_000)) {
+    step = Math.max(1, Math.pow(10, Math.floor(Math.log10(maxMicros))) / 5);
+  }
+  return Math.max(step, Math.ceil(maxMicros / step) * step);
 }
 
 // --- deal history (S2) ------------------------------------------------------------------------------------

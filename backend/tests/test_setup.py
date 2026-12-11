@@ -3,8 +3,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.config import settings
+from app.gateways import get_optional_gateway
 from app.main import app
-from app.stripe_gateway import get_optional_gateway
 from app.models import AuditEvent, BillingEvent, EndCustomer, MarginPolicy, MeterBatch
 
 
@@ -56,6 +56,35 @@ def test_status_stripe_rejected_key_hides_error(api, tenant, fake_stripe, monkey
     assert resp.json()["checks"][0] == {"key": "stripe", "ok": False,
                                         "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
     assert "sk_test" not in resp.text
+
+
+def _summary_calls(fake):
+    return sum(n == "account_summary" for n, _ in fake.calls)
+
+
+def test_status_polls_stripe_at_most_once_a_minute(api, tenant, fake_stripe, monkeypatch):
+    # The setup page polls every 3 s: the Stripe check is cached per tenant and gateway for 60 s.
+    from app.routers import setup as setup_router
+    from tests.fakes import FakeStripeGateway
+
+    clock = [10_000.0]
+    monkeypatch.setattr(setup_router, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(setup_router, "_stripe_checks", {})
+    api.login("finance@aurva.example")
+    first, _ = _checks(api)
+    clock[0] += 59
+    second, _ = _checks(api)
+    assert _summary_calls(fake_stripe) == 1 and first["stripe"] == second["stripe"]
+    assert first["stripe"]["detail"] == "Test mode · acct_test"
+    clock[0] += 2  # 61 s after the first call
+    _checks(api)
+    assert _summary_calls(fake_stripe) == 2
+    # a new key (a new gateway) is checked at once
+    other = FakeStripeGateway()
+    other.account = {"id": "acct_other", "name": None, "livemode": False}
+    monkeypatch.setitem(app.dependency_overrides, get_optional_gateway, lambda: other)
+    assert _checks(api)[0]["stripe"]["detail"] == "Test mode · acct_other"
+    assert _summary_calls(other) == 1
 
 
 def test_status_failures_and_stale_webhooks(api, tenant, db):

@@ -1,6 +1,6 @@
 # MarginPulse SDKs
 
-Send one record per finished phone call. No install needed: copy `sdk/python/marginpulse.py` or `sdk/node/marginpulse.mjs` into your project (both are zero-dependency; Python 3.9+, Node 18+).
+Send one record per finished phone call (`record_calls`), or one usage event per unit of work in your own unit with `record_usage` (below). No install needed: copy `sdk/python/marginpulse.py` or `sdk/node/marginpulse.mjs` into your project (both are zero-dependency; Python 3.9+, Node 18+).
 
 ## cURL
 
@@ -43,6 +43,38 @@ const results = await mp.recordCalls([{
 `customer` is your reference for the end customer (the `external_ref` you onboarded it with), not its display name.
 
 Each result is `{call_id, status, billable_minutes, error}` with status `accepted`, `duplicate` or `rejected`.
+
+## Usage events (tokens, requests, minutes or your own unit)
+
+For a company billing in tokens, requests or a custom unit, send usage events with your own cost components (any 1-10 names matching `[a-z0-9_]{1,32}`, USD). `quantity` is a non-negative integer in your unit (seconds if your unit is minutes). `occurred_at` must not be more than 5 minutes in the future. Choose your unit and create a plan first, otherwise the API answers 409.
+
+```bash
+curl -X POST http://localhost:8000/api/v1/usage \
+  -H "X-API-Key: $MARGINPULSE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"events":[{"event_id":"ev_1","customer":"acme_c1","occurred_at":"2026-12-19T10:00:00Z","quantity":40000,"costs":{"llm":"0.0300","embedding":"0.0012"}}]}'
+```
+
+```python
+results = mp.record_usage([{
+    "event_id": "ev_1",
+    "customer": "acme_c1",
+    "occurred_at": "2026-12-19T10:00:00Z",
+    "quantity": 40000,  # tokens
+    "costs": {"llm": "0.0300", "embedding": "0.0012"},
+}])
+```
+
+```js
+const results = await mp.recordUsage([{
+  event_id: "ev_1",
+  customer: "acme_c1",
+  occurred_at: "2026-12-19T10:00:00Z",
+  quantity: 40000, // tokens
+  costs: { llm: "0.0300", embedding: "0.0012" },
+}]);
+```
+
+Each result is `{event_id, status, billable_units, error}`. Events are idempotent by `event_id` (same data: `duplicate`; different data: `rejected`), and use the same batching, retries and key handling as `record_calls`.
 
 ## Behaviour
 

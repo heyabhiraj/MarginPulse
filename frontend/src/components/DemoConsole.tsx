@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { CancelAtSource, hasCancelOffer } from "./CancelAtSource";
 import { CheckoutLinkForm } from "./CheckoutLinkForm";
 import { Icon } from "./Icon";
 import { useToast } from "./Toast";
@@ -19,6 +20,7 @@ import { dayYear, int } from "../lib/format";
 import { togglePresenting, usePresenting } from "../lib/present";
 import type { DemoProgress, DemoStripeSyncRow } from "../lib/types";
 import { RETRY_MS } from "../lib/usePoll";
+import { isFinanceAdmin, useCurrentUser } from "../lib/useCurrentUser";
 
 /** Progress is polled this often while the month streams (and not at all otherwise). */
 export const PROGRESS_POLL_MS = 1000;
@@ -178,6 +180,8 @@ export function DemoConsole({ onClose }: { onClose?(): void } = {}) {
   const toast = useToast();
   const ids = useId();
   const present = usePresenting();
+  const user = useCurrentUser();
+  const canCancel = isFinanceAdmin(user) && Boolean(user?.tenant?.features?.cancel_at_source);
 
   const [busy, setBusy] = useState<Action | null>(null);
   const [progress, setProgress] = useState<DemoProgress | null>(null);
@@ -463,6 +467,16 @@ export function DemoConsole({ onClose }: { onClose?(): void } = {}) {
                       <td className="r num">{int(row.stripe_minutes)}</td>
                       <td>
                         <RowStatus row={row} />
+                        {canCancel && hasCancelOffer(row) ? (
+                          <CancelAtSource
+                            offer={row}
+                            endCustomerId={
+                              row.end_customer_id ??
+                              (async () => (await getMarginCustomers()).customers.find((c) => c.external_ref === row.external_ref)?.end_customer_id)
+                            }
+                            onDone={() => void check()}
+                          />
+                        ) : null}
                       </td>
                     </tr>
                   ))}

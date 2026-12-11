@@ -14,12 +14,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import policy
+from app.config import settings
 from app.audit import record_audit
+from app.customers import FEE_PRICE_MISSING, fee_price_missing
 from app.deps import Principal
 from app.margin import cost_basis
 from app.models import DealRequest, EndCustomer, MarginPolicy, PricingPlan
 from app.money import tiers_from_json
 from app.stripe_gateway import StripeGateway
+from app.units import tenant_unit
 
 Kind = Literal["discount", "reprice"]
 OVERRIDE_REQUESTED_BY = "override_requested_by"  # kept in decision_json, next to last_error
@@ -55,9 +58,9 @@ def _plan_row(db: Session, tenant_id: str, plan_key: str) -> PricingPlan | None:
     return db.get(PricingPlan, (tenant_id, plan_key))
 
 
-def _terms(row: PricingPlan) -> policy.PlanTerms:
+def _terms(row: PricingPlan, per: int = 1) -> policy.PlanTerms:
     return policy.PlanTerms(plan_key=row.plan_key, platform_fee_cents=row.platform_fee_cents,
-                            tiers=tiers_from_json(row.tiers_json))
+                            tiers=tiers_from_json(row.tiers_json), per=per)
 
 
 def _validate(db: Session, ec: EndCustomer, *, kind: str, percent_off: int | None, plan_key: str | None) -> PricingPlan:
@@ -77,15 +80,18 @@ def _validate(db: Session, ec: EndCustomer, *, kind: str, percent_off: int | Non
             raise HTTPException(status_code=422, detail="Unknown plan_key")
         if plan_key == ec.plan_key:
             raise HTTPException(status_code=422, detail="Customer is already on this plan")
+        if fee_price_missing(row):  # only existing prices reach the schedule: never drop a fee silently
+            raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
         return row
     raise HTTPException(status_code=422, detail="kind must be 'discount' or 'reprice'")
 
 
 def _decide(db: Session, ec: EndCustomer, pol: MarginPolicy, plan_row: PricingPlan, *, kind: str,
             percent_off: int | None, now: datetime) -> policy.Decision:
-    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=pol)
+    unit = tenant_unit(db, ec.tenant_id)
+    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=pol, per=unit.per)
     return policy.evaluate(
-        customer_name=ec.name, basis=basis, plan=_terms(plan_row),
+        customer_name=ec.name, basis=basis, plan=_terms(plan_row, unit.per), unit=unit,
         percent_off=percent_off if kind == "discount" else 0, floor_bps=pol.floor_bps,
         change="discount" if kind == "discount" else "plan")
 
@@ -143,7 +149,7 @@ def _apply_reprice(db: Session, gateway: StripeGateway, ec: EndCustomer, pol: Ma
         db.commit()  # keep the chosen effective date stable across retries
     deal.stripe_object_id = gateway.schedule_plan_change(
         subscription_id=ec.stripe_subscription_id,
-        new_price_ids=[new_plan.stripe_platform_price_id, new_plan.stripe_metered_price_id],
+        new_price_ids=[p for p in (new_plan.stripe_platform_price_id, new_plan.stripe_metered_price_id) if p],
         effective_at=effective, idempotency_key=deal.id)
 
 
@@ -270,6 +276,9 @@ def deal_item(db: Session, deal: DealRequest, names: dict[str, str] | None = Non
         "params": deal.params_json, "status": deal.status, "requested_by": deal.requested_by,
         "requester_kind": deal.requester_kind, "decision": deal.decision_json, "approver": deal.approver,
         "override_reason": deal.override_reason, "stripe_object_id": deal.stripe_object_id,
+        **({"stripe_quote_id": deal.stripe_quote_id,
+            "quote_pdf_url": f"/api/v1/deals/{deal.id}/quote/pdf" if deal.stripe_quote_id else None}
+           if settings.feature_quotes else {}),
         "last_error": (deal.decision_json or {}).get("last_error"),
         "effective_at": _to_ts(deal.effective_at), "notice_due_at": _to_ts(deal.notice_due_at),
         "created_at": created.isoformat(),

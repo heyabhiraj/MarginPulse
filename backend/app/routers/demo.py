@@ -10,7 +10,8 @@ from app.clock import get_now
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.deps import Principal, require_finance_admin
-from app.stripe_gateway import StripeGateway, get_gateway
+from app.gateways import get_gateway
+from app.stripe_gateway import StripeGateway
 
 PROGRESS = demo.DemoProgress()
 
