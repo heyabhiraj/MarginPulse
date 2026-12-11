@@ -17,6 +17,7 @@ import type { MarginDetail, MarginStatus } from "../../../lib/types";
 import { pricePer, quantity, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
+import { UsageAlertButton } from "./alerts";
 import { CountryTag } from "./overview";
 import { PortalButton } from "./PortalButton";
 
@@ -383,6 +384,7 @@ export function CustomerDetail({ id }: { id: string }) {
           </Link>
           <ChangePlanLink endCustomerId={detail.end_customer_id} below={below} checkPlans={detail.unit != null && detail.unit.unit !== "minutes"} />
           <PortalButton endCustomerId={detail.end_customer_id} />
+          <UsageAlertButton endCustomerId={detail.end_customer_id} name={detail.name} view={view} />
         </div>
       </div>
       <div className="cust">

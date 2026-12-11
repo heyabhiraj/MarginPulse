@@ -117,3 +117,4 @@
   .hero .flash{animation:none!important}
   .gauge-fill,.gauge-dot{transition:none}
 }
+.alert-input{display:flex;align-items:center;gap:8px}.alert-input .input{flex:1}

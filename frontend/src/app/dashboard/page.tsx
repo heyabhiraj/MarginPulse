@@ -12,6 +12,7 @@ import { unitFromSpec } from "../../lib/units";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../lib/useCurrentUser";
 import { loadOnboardingState, onboards } from "./onboarding/_onboarding/steps";
+import { UsageAlertBanners } from "./_pulse/alerts";
 import { floorCrossings, hasCalls, statusMap } from "./_pulse/model";
 import {
   CostMixPanel,
@@ -112,6 +113,7 @@ export default function MarginPulsePage() {
   } else {
     body = (
       <>
+        <UsageAlertBanners alerts={data.alerts} />
         <FloorAlertStrip customers={data.customers} floorBps={data.policy.floor_bps} />
         <PulseTiles data={data} loading={false} />
         <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} view={view} />

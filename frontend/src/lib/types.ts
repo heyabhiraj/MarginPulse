@@ -108,6 +108,19 @@ export type LatestCall = {
   cost_total_micros: number;
 };
 
+/** One fired usage alert of this period (`GET /margin/customers` → `alerts`; empty when the feature is off). */
+export type UsageAlert = {
+  end_customer_id: string;
+  name: string;
+  /** In meter units (raw tokens, billable minutes). */
+  threshold_units: number;
+  value: number | null;
+  /** Unix seconds. */
+  triggered_at: UnixSeconds;
+  /** "{name} passed {threshold} {unit plural} this period". */
+  message: string;
+};
+
 /** `GET /margin/customers` — sorted worst margin first, `no_usage` last. */
 export type MarginList = {
   customers: MarginSnapshot[];
@@ -123,7 +136,12 @@ export type MarginList = {
   latest_calls: LatestCall[];
   /** The company's unit; absent reads as minutes. */
   unit?: UnitSpec;
+  /** Usage alerts that fired this period, newest first; absent or empty when the feature is off. */
+  alerts?: UsageAlert[];
 };
+
+/** `PUT /customers/{id}/alert`. */
+export type UsageAlertSet = { end_customer_id: string; threshold_units: number | null; stripe_alert_id: string | null };
 
 export type CostBasis = { micros_per_min: number; minutes: number; source: "trailing_30d" | "default" };
 

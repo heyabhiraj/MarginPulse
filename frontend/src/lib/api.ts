@@ -4,6 +4,7 @@
  * envelope `{"error": {"code", "message", "request_id"}}` turned into an `ApiError`.
  */
 import type {
+  UsageAlertSet,
   AddCustomerBody,
   AddedCustomer,
   ApiKeyList,
@@ -196,6 +197,10 @@ export const syncStripe = () => post<{ imported: number }>("/setup/sync-stripe")
 
 /** Net-30 plans: creates the Stripe customer and its send_invoice subscription. 409 for a card plan or a used reference. */
 export const addCustomer = (body: AddCustomerBody) => post<AddedCustomer>("/customers", body);
+
+/** Usage alert (finance admins, `features.usage_alerts`): `thresholdUnits` in meter units, or null to remove it. */
+export const setUsageAlert = (endCustomerId: string, thresholdUnits: number | null) =>
+  put<UsageAlertSet>(`/customers/${id(endCustomerId)}/alert`, { threshold_units: thresholdUnits });
 
 // --- demo console (404 unless APP_ENV=development and DEMO_CONSOLE=true; finance admins only) ----------------
 

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const params = { id: "ec_bluefin" };
@@ -66,7 +67,8 @@ describe("Customer detail (S2)", () => {
     expect(mathValue("Floor")).toBe("30%");
     expect(screen.getByRole("img", { name: /floor 30%/ })).toBeTruthy();
     expect(api.mock.calls.map(([input]) => String(input))).not.toContain(LIST);
-    expect(api.mock.calls.every(([input]) => String(input).startsWith(`${LIST}/`))).toBe(true);
+    // The identity lookup (role gates) is the only other request.
+    expect(api.mock.calls.every(([input]) => String(input).startsWith(`${LIST}/`) || String(input) === "/api/v1/auth/me")).toBe(true);
   });
 
   it("R-44: links the Stripe customer to the Stripe dashboard in a new tab", async () => {
@@ -369,5 +371,96 @@ describe("Customer detail (batch 2): non-minute usage wording and plan link", ()
     mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin) } });
     renderPage();
     expect(await screen.findByRole("link", { name: "Change plan" })).toBeTruthy();
+  });
+});
+
+// --- Task 22: usage alerts ----------------------------------------------------------------------------------
+
+const ALERT_ME = (usageAlerts: boolean, role: "finance_admin" | "deal_desk" = "finance_admin") => ({
+  email: "owner@acme.example",
+  customer_id: "t_acme",
+  role,
+  tenant: {
+    id: "t_acme", name: "Acme Legal", source: "self_serve", usage_unit: "tokens", unit_label: null, per: 1000,
+    price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: "acct_1",
+    features: { cancel_at_source: true, usage_alerts: usageAlerts, quotes: true },
+  },
+});
+
+describe("Customer detail (Task 22): Set usage alert", () => {
+  function alertFetch(opts: { usageAlerts?: boolean; role?: "finance_admin" | "deal_desk"; put?: { status?: number; body: unknown } } = {}) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).replace(/\?.*$/, "");
+      const method = (init?.method ?? "GET").toUpperCase();
+      const r =
+        method === "PUT" && path === "/api/v1/customers/ec_bluefin/alert"
+          ? (opts.put ?? { body: { end_customer_id: "ec_bluefin", threshold_units: null, stripe_alert_id: null } })
+          : path === `${LIST}/ec_bluefin` ? { body: marginDetail(bluefin, { unit: { unit: "tokens", per: 1000, price_suffix: "/1K tokens", singular: "token", plural: "tokens" } }) }
+          : path === "/api/v1/auth/me" ? { body: ALERT_ME(opts.usageAlerts ?? true, opts.role) }
+          : { status: 404, body: { detail: "Not Found" } };
+      const status = r.status ?? 200;
+      return { ok: status < 400, status, headers: new Headers(), json: async () => r.body };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+  const puts = (m: ReturnType<typeof alertFetch>) =>
+    m.mock.calls.filter(([, i]) => (i as RequestInit | undefined)?.method === "PUT");
+
+  it("Save alert PUTs the threshold in the unit's own quantity", async () => {
+    const api = alertFetch();
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Set usage alert" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Stripe checks usage about once a minute.")).toBeTruthy();
+    await userEvent.type(within(dialog).getByLabelText(/Alert me when Bluefin Health passes/), "5000000");
+    expect(within(dialog).getByText("tokens")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save alert" }));
+    await waitFor(() => expect(puts(api)).toHaveLength(1));
+    const [url, init] = puts(api)[0];
+    expect(String(url)).toBe("/api/v1/customers/ec_bluefin/alert");
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ threshold_units: 5000000 });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("Remove alert PUTs null", async () => {
+    const api = alertFetch();
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Set usage alert" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove alert" }));
+    await waitFor(() => expect(puts(api)).toHaveLength(1));
+    expect(JSON.parse(String((puts(api)[0][1] as RequestInit).body))).toEqual({ threshold_units: null });
+  });
+
+  it("does not save an empty or non-positive threshold", async () => {
+    const api = alertFetch();
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Set usage alert" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save alert" }));
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/whole number/i);
+    expect(puts(api)).toHaveLength(0);
+  });
+
+  it("shows the server's message when saving fails and keeps the dialog open", async () => {
+    alertFetch({ put: { status: 409, body: { detail: "Create a plan first: alerts need your Stripe meter." } } });
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Set usage alert" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText(/Alert me when/), "10");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save alert" }));
+    expect(await within(dialog).findByText(/Create a plan first/)).toBeTruthy();
+  });
+
+  it("flag off or deal desk: no Set usage alert action", async () => {
+    alertFetch({ usageAlerts: false });
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Set usage alert" })).toBeNull());
+    cleanup();
+    alertFetch({ role: "deal_desk" });
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    expect(screen.queryByRole("button", { name: "Set usage alert" })).toBeNull();
   });
 });

@@ -304,3 +304,79 @@ describe("Margin Pulse (Task 18): Portal link row action", () => {
     expect(push).not.toHaveBeenCalled();
   });
 });
+
+// --- Task 22: usage alerts ----------------------------------------------------------------------------------
+
+const ALERT_ME = (usageAlerts: boolean, role: "finance_admin" | "deal_desk" = "finance_admin") => ({
+  email: "owner@acme.example",
+  customer_id: "t_acme",
+  role,
+  tenant: {
+    id: "t_acme", name: "Acme Legal", source: "self_serve", usage_unit: "tokens", unit_label: null, per: 1000,
+    price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: "acct_1",
+    features: { cancel_at_source: true, usage_alerts: usageAlerts, quotes: true },
+  },
+});
+
+const ALERT = {
+  end_customer_id: "ec_bluefin", name: "Acme Client One", threshold_units: 5_000_000, value: 5_000_120,
+  triggered_at: 1797100000, message: "Acme Client One passed 5,000,000 tokens this period",
+};
+
+function alertApi(opts: { usageAlerts?: boolean; alerts?: unknown[] } = {}) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input).replace(/\?.*$/, "");
+    const body =
+      path === LIST ? marginList([bluefin, lantern], { alerts: opts.alerts ?? [ALERT] } as never)
+      : path === "/api/v1/auth/me" ? ALERT_ME(opts.usageAlerts ?? true)
+      : null;
+    const status = body ? 200 : 404;
+    return { ok: status < 400, status, headers: new Headers(), json: async () => body ?? { detail: "Not Found" } };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+describe("Margin Pulse (Task 22): usage alert banners", () => {
+  afterEach(() => {
+    try { window.sessionStorage.clear(); } catch { /* ignore */ }
+  });
+
+  it("shows a banner with the alert message and says it is not real time", async () => {
+    alertApi();
+    renderPage();
+    const banner = await screen.findByRole("group", { name: "Usage alert" });
+    expect(within(banner).getByText("Acme Client One passed 5,000,000 tokens this period")).toBeTruthy();
+    expect(within(banner).queryByText(/real.?time/i)).toBeNull();
+  });
+
+  it("dismiss hides the banner, and it stays hidden after a re-render", async () => {
+    alertApi();
+    const first = renderPage();
+    await userEvent.click(await within(await screen.findByRole("group", { name: "Usage alert" })).findByRole("button", { name: /Dismiss/ }));
+    expect(screen.queryByRole("group", { name: "Usage alert" })).toBeNull();
+    first.unmount();
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Margin Pulse" });
+    await screen.findByRole("table", { name: /Customers this period/ });
+    expect(screen.queryByRole("group", { name: "Usage alert" })).toBeNull();
+  });
+
+  it("a newer trigger of the same customer is not dismissed", async () => {
+    alertApi();
+    const first = renderPage();
+    await userEvent.click(await within(await screen.findByRole("group", { name: "Usage alert" })).findByRole("button", { name: /Dismiss/ }));
+    first.unmount();
+    cleanup();
+    alertApi({ alerts: [{ ...ALERT, triggered_at: ALERT.triggered_at + 5000 }] });
+    renderPage();
+    expect(await screen.findByRole("group", { name: "Usage alert" })).toBeTruthy();
+  });
+
+  it("flag off: no banner even if the list carries alerts", async () => {
+    alertApi({ usageAlerts: false });
+    renderPage();
+    await screen.findByRole("table", { name: /Customers this period/ });
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Usage alert" })).toBeNull());
+  });
+});
