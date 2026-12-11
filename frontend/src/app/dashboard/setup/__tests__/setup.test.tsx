@@ -811,5 +811,39 @@ describe("Team card", () => {
     renderSetup();
     await waitFor(() => expect(screen.getByText("sales@aurva.example")).toBeTruthy());
     expect(screen.queryByRole("button", { name: "Add teammate" })).toBeNull();
+    expect(screen.getByText("Only finance admins can add teammates.")).toBeTruthy();
+  });
+
+  it("moves focus to Copy after adding a teammate", async () => {
+    mockApi(
+      setupRoutes({
+        [TEAM]: { body: MEMBERS },
+        [ADD_MEMBER]: { status: 201, body: { email: "ops@acme.example", role: "deal_desk", temporary_password: "Tmp-pass-1234" } },
+      }),
+    );
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: "Add teammate" }));
+    fireEvent.change(screen.getByLabelText("Teammate email"), { target: { value: "ops@acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await screen.findByText("Tmp-pass-1234");
+    const card = screen.getByRole("heading", { name: "Team" }).closest("section") as HTMLElement;
+    const copy = within(card).getByRole("button", { name: "Copy" });
+    await waitFor(() => expect(document.activeElement).toBe(copy));
+  });
+
+  it("links the add error to the email input", async () => {
+    mockApi(
+      setupRoutes({
+        [TEAM]: { body: MEMBERS },
+        [ADD_MEMBER]: { status: 409, body: { error: { code: "conflict", message: "exists" } } },
+      }),
+    );
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: "Add teammate" }));
+    fireEvent.change(screen.getByLabelText("Teammate email"), { target: { value: "ops@acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const card = screen.getByRole("heading", { name: "Team" }).closest("section") as HTMLElement;
+    const alert = await within(card).findByRole("alert");
+    expect(screen.getByLabelText("Teammate email").getAttribute("aria-describedby")).toBe(alert.id);
   });
 });

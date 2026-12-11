@@ -13,6 +13,7 @@ const MIN_PASSWORD = 10;
 function registerError(error: unknown): string {
   const err = toApiError(error);
   if (err.status === 409) return "An account with this email already exists.";
+  if (err.status === 429) return "Too many attempts. Wait a minute and try again.";
   if (err.status === 0) return "Can't reach MarginPulse. Check that the backend is running.";
   return err.message || "We couldn't create the workspace. Try again in a moment.";
 }

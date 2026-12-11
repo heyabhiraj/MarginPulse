@@ -24,6 +24,8 @@ type SegmentedControlProps<T extends string> = {
   className?: string;
   /** ids of elements that describe the group (e.g. a role-gate note). */
   describedBy?: string;
+  /** Marks the group as failing validation (aria-invalid). */
+  invalid?: boolean;
 };
 
 /**
@@ -38,6 +40,7 @@ export function SegmentedControl<T extends string>({
   block = false,
   className,
   describedBy,
+  invalid = false,
 }: SegmentedControlProps<T>) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const enabled = options.map((o, i) => (o.disabled ? -1 : i)).filter((i) => i >= 0);
@@ -67,7 +70,7 @@ export function SegmentedControl<T extends string>({
   const cls = ["seg", block ? "block" : "", className ?? ""].filter(Boolean).join(" ");
 
   return (
-    <div className={cls} role="radiogroup" aria-label={label} aria-describedby={describedBy}>
+    <div className={cls} role="radiogroup" aria-label={label} aria-describedby={describedBy} aria-invalid={invalid || undefined}>
       {options.map((option, index) => (
         <button
           key={option.value}

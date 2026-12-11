@@ -259,6 +259,38 @@ describe("Plans", () => {
     ]);
   });
 
+  it("removing a tier keeps focus inside the editor, even at the five-tier cap", async () => {
+    mockApi({ [ME]: { body: owner(ACME) }, [PLANS]: { body: EMPTY }, [CONNECTION]: { body: CONNECTED } });
+    renderPlans();
+    const dialog = await openDrawer("New plan");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Tokens" }));
+    for (let i = 0; i < 4; i++) fireEvent.click(within(dialog).getByRole("button", { name: "Add tier" }));
+    expect((within(dialog).getByRole("button", { name: "Add tier" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove tier 3" }));
+    await flush();
+    const active = document.activeElement as HTMLElement;
+    expect(active).not.toBe(document.body);
+    expect(within(dialog).getByRole("group", { name: "Usage tiers" }).contains(active)).toBe(true);
+    // Below the cap "Add tier" is enabled again and takes the focus.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove tier 2" }));
+    await flush();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Add tier" }));
+  });
+
+  it("marks the unit picker invalid and focuses it when it is the only problem", async () => {
+    mockApi({ [ME]: { body: owner(ACME) }, [PLANS]: { body: EMPTY }, [CONNECTION]: { body: CONNECTED } });
+    renderPlans();
+    const dialog = await openDrawer("New plan");
+    type(within(dialog).getByLabelText("Plan name"), "Docs");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create plan" }));
+    await flush();
+    const group = within(dialog).getByRole("radiogroup", { name: "Unit" });
+    expect(group.getAttribute("aria-invalid")).toBe("true");
+    const err = within(dialog).getByText("Choose a unit for your first plan.");
+    expect(group.getAttribute("aria-describedby")).toContain(err.id);
+    expect(group.contains(document.activeElement)).toBe(true);
+  });
+
   it("edit: shows the archive notice, keeps the unit and PUTs the new prices to the plan key", async () => {
     const api = mockApi({
       [ME]: { body: owner(ACME_TOKENS) },

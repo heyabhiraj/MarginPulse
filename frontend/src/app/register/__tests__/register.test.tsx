@@ -82,6 +82,14 @@ describe("Register", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("maps a 429 to a friendly wait message", async () => {
+    mockApi({ [REGISTER]: { status: 429, body: { error: { code: "rate_limited", message: "Request limit exceeded" } } } });
+    render(<RegisterPage />);
+    fill("correct horse battery");
+    fireEvent.click(screen.getByRole("button", { name: /CREATE WORKSPACE/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Too many attempts. Wait a minute and try again.");
+  });
+
   it("shows another server error's own message inline", async () => {
     mockApi({ [REGISTER]: { status: 422, body: { error: { code: "validation_error", message: "Enter a valid email address" } } } });
     render(<RegisterPage />);

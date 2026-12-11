@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { Icon } from "../../../../components/Icon";
 import { addTeamMember, listTeam, toApiError } from "../../../../lib/api";
@@ -30,6 +30,11 @@ export function TeamCard({ finance }: { finance: boolean }) {
   // The temporary password lives in component state only: never persisted, never logged.
   const [created, setCreated] = useState<NewTeamMember | null>(null);
   const [copied, setCopied] = useState<"" | "yes" | "no">("");
+
+  const copyRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (created) copyRef.current?.focus(); // the Add form just unmounted: land on the password's Copy button
+  }, [created]);
 
   const load = useCallback(() => {
     listTeam()
@@ -95,7 +100,7 @@ export function TeamCard({ finance }: { finance: boolean }) {
           </p>
           <p className="team-pw">
             <code>{created.temporary_password}</code>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={copy}>
+            <button ref={copyRef} type="button" className="btn btn-secondary btn-sm" onClick={copy}>
               <Icon name="copy" />
               Copy
             </button>
@@ -109,6 +114,12 @@ export function TeamCard({ finance }: { finance: boolean }) {
         </div>
       ) : null}
 
+      {!finance ? (
+        <p className="gate step-note">
+          <Icon name="lock" />
+          Only finance admins can add teammates.
+        </p>
+      ) : null}
       {finance && !adding ? (
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAdding(true)}>
           <Icon name="user" />
@@ -127,6 +138,7 @@ export function TeamCard({ finance }: { finance: boolean }) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               aria-invalid={error ? true : undefined}
+              aria-describedby={error ? `${ids}-err` : undefined}
             />
           </div>
           <div className="field">
@@ -137,7 +149,7 @@ export function TeamCard({ finance }: { finance: boolean }) {
             </select>
           </div>
           {error ? (
-            <p className="field-err" role="alert">
+            <p className="field-err" role="alert" id={`${ids}-err`}>
               <Icon name="alert" />
               {error}
             </p>

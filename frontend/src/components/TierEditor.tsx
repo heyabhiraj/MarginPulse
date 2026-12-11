@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import { Icon } from "./Icon";
 import { exampleLine, pricePer, readTierDrafts, type TierDraft, type UnitView } from "../lib/units";
@@ -36,6 +36,8 @@ function example(tiers: ReturnType<typeof readTierDrafts>["tiers"], view: UnitVi
 export function TierEditor({ view, tiers, onChange, disabled = false, showErrors = false }: TierEditorProps) {
   const ids = useId();
   const addRef = useRef<HTMLButtonElement>(null);
+  const rowsRef = useRef<HTMLOListElement>(null);
+  const refocus = useRef<number | null>(null);
   const read = readTierDrafts(tiers);
   const line = example(read.tiers, view);
   const priceLabel = `Price per ${pricePer(view)}`;
@@ -46,9 +48,22 @@ export function TierEditor({ view, tiers, onChange, disabled = false, showErrors
     if (tiers.length < MAX_TIERS) onChange([...tiers, { up_to: "", price: "" }]);
   };
   const remove = (index: number) => {
+    refocus.current = index;
     onChange(tiers.filter((_, i) => i !== index));
-    addRef.current?.focus(); // the removed row's button is gone
   };
+  // The removed row's button is gone: once the new rows are rendered, focus "Add tier", or, while it is still
+  // disabled (at the 5-tier cap), the first input of the row that took the removed row's place.
+  useEffect(() => {
+    const removed = refocus.current;
+    if (removed == null) return;
+    refocus.current = null;
+    if (addRef.current && !addRef.current.disabled) addRef.current.focus();
+    else {
+      const rows = rowsRef.current?.querySelectorAll<HTMLInputElement>("li.tier-row input");
+      const row = Math.min(Math.max(removed - 1, 0), tiers.length - 1);
+      rows?.[row * 2]?.focus();
+    }
+  }, [tiers.length]);
 
   return (
     <fieldset className="tier-editor" disabled={disabled} aria-describedby={`${ids}-help`}>
@@ -57,7 +72,7 @@ export function TierEditor({ view, tiers, onChange, disabled = false, showErrors
         Each tier prices the {view.plural} between the tier before it and its own Up to. Leave the last Up to blank: it
         covers everything above.
       </p>
-      <ol className="tier-rows">
+      <ol className="tier-rows" ref={rowsRef}>
         {tiers.map((tier, index) => {
           const last = index === tiers.length - 1;
           const upId = `${ids}-up-${index}`;

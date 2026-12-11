@@ -282,7 +282,10 @@ export function PlanForm({ formId, plan, unit, busy, error, onSubmit, onEdited }
 
   // After a failed submit, move focus to the first field that needs attention (UX spec §8).
   useEffect(() => {
-    if (focusError) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+    if (!focusError) return;
+    const target = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    // A radio group isn't focusable itself: land on its tab stop (the checked option, or the first).
+    (target?.getAttribute("role") === "radiogroup" ? target.querySelector<HTMLElement>('[tabindex="0"]') : target)?.focus();
   }, [focusError]);
 
   const update = (change: Partial<FormState>) => {
@@ -346,6 +349,7 @@ export function PlanForm({ formId, plan, unit, busy, error, onSubmit, onEdited }
             onChange={(next) => update({ unit: next || null })}
             className="unit-seg"
             describedBy={`${ids}-unit-help ${ids}-unit-err`}
+            invalid={Boolean(errors.unit)}
           />
           <p className="help" id={`${ids}-unit-help`}>
             What you bill for. Every plan uses this unit and it can&apos;t be changed later. Tokens are priced per 1,000.
