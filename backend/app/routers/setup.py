@@ -13,7 +13,7 @@ from app.config import settings
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
 from app.gateways import get_gateway, get_optional_gateway
-from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan
+from app.models import BillingEvent, EndCustomer, MarginPolicy, MeterBatch, PricingPlan, Tenant
 from app.stripe_gateway import StripeGateway
 
 log = logging.getLogger(__name__)
@@ -79,8 +79,14 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
     dead = db.scalar(select(func.count()).select_from(MeterBatch).where(
         MeterBatch.tenant_id == tid, MeterBatch.status == "dead")) or 0
 
+    tenant = db.get(Tenant, tid)
+    if tenant is not None and tenant.source != "seeded":
+        stripe_check = (_stripe_check(gateway) if tenant.stripe_key_enc
+                        else {"key": "stripe", "ok": False, "detail": "Connect your Stripe test key"})
+    else:
+        stripe_check = _stripe_check(gateway)
     checks = [
-        _stripe_check(gateway),
+        stripe_check,
         {"key": "meter", "ok": bool(policy.stripe_meter_id),
          "detail": "Meter voice_minutes connected" if policy.stripe_meter_id
          else "Meter voice_minutes not found — run make stripe-bootstrap"},

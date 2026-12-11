@@ -38,6 +38,7 @@ from app.routers import demo as demo_router
 from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
 from app.routers import setup as setup_router
+from app.routers import stripe_connection as stripe_connection_router
 from app.stripe_gateway import StripeGateway
 from app.tenants import ensure_tenant, tenant_summary
 from app.webhooks import apply_legacy_billing, handle_event
@@ -198,6 +199,7 @@ app.include_router(deals_router.router)
 app.include_router(invoices_router.router)
 app.include_router(audit_router.router)
 app.include_router(setup_router.router)
+app.include_router(stripe_connection_router.router)
 app.include_router(demo_router.router)
 
 

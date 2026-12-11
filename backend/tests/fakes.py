@@ -18,6 +18,9 @@ class FakeStripeGateway:
         self.prices: dict[str, str] = {}
         self.held: set[str] = set()
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
+        self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
+        self.account_error: Exception | None = None
+        self.access_error: Exception | None = None
         self._n: dict[str, int] = {}
 
     def _next(self, prefix: str) -> str:
@@ -50,7 +53,14 @@ class FakeStripeGateway:
     # Protocol
     def account_summary(self) -> dict:
         self._record("account_summary")
-        return {"id": "acct_test", "livemode": False}
+        if self.account_error is not None:
+            raise self.account_error
+        return dict(self.account)
+
+    def check_access(self) -> None:
+        self._record("check_access")
+        if self.access_error is not None:
+            raise self.access_error
 
     def customer_now(self, stripe_customer_id: str) -> int:
         self._record("customer_now", stripe_customer_id=stripe_customer_id)

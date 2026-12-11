@@ -17,6 +17,14 @@ from app.config import settings
 log = logging.getLogger(__name__)
 
 
+class InvalidStripeKey(Exception):
+    """Stripe rejected the key (AuthenticationError)."""
+
+
+class AccountUnavailable(Exception):
+    """The key is valid but can't read the account (restricted key, PermissionError)."""
+
+
 class DuplicateMeterEvent(Exception):
     """Stripe already holds a meter event with this identifier (ruling R-26: the earlier send succeeded)."""
 
@@ -55,7 +63,8 @@ class InvoiceInfo:
 
 
 class StripeGateway(Protocol):
-    def account_summary(self) -> dict: ...  # {"id": str, "livemode": bool}
+    def account_summary(self) -> dict: ...  # {"id": str, "name": str | None, "livemode": bool}
+    def check_access(self) -> None: ...  # cheap authenticated read; raises InvalidStripeKey / AccountUnavailable
     def customer_now(self, stripe_customer_id: str) -> int: ...  # test-clock frozen_time or wall clock
     def send_meter_event(self, *, event_name: str, stripe_customer_id: str, value: int, identifier: str, timestamp: int) -> None: ...  # raises DuplicateMeterEvent
     def meter_event_total(self, *, meter_id: str, stripe_customer_id: str, start: int, end: int) -> int: ...
@@ -144,8 +153,23 @@ class LiveStripeGateway:
 
     # account / time
     def account_summary(self) -> dict:
-        account = self._v1.accounts.retrieve_current()
-        return {"id": account["id"], "livemode": self._livemode}
+        try:
+            account = self._v1.accounts.retrieve_current()
+        except stripe.AuthenticationError:
+            raise InvalidStripeKey() from None
+        except stripe.PermissionError:
+            raise AccountUnavailable() from None
+        name = ((account.get("business_profile") or {}).get("name")
+                or ((account.get("settings") or {}).get("dashboard") or {}).get("display_name"))
+        return {"id": account["id"], "name": name, "livemode": self._livemode}
+
+    def check_access(self) -> None:
+        try:
+            self._client.v1.billing.meters.list({"limit": 1})
+        except stripe.AuthenticationError:
+            raise InvalidStripeKey() from None
+        except stripe.PermissionError:
+            raise AccountUnavailable() from None
 
     def customer_now(self, stripe_customer_id: str) -> int:
         clock = self._v1.customers.retrieve(stripe_customer_id).get("test_clock")
