@@ -2,7 +2,7 @@
  * Pure helpers for Margin Pulse (S1) and Customer detail (S2). Everything shown comes from the API (ruling
  * R-25); these functions only sort, word and scale it.
  */
-import { pct, pctCompact } from "../../../lib/format";
+import { pct, pctCompact, usd } from "../../../lib/format";
 import { mixParts, partValue } from "../../../components/CostMixBar";
 import type { CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
 import { MINUTES_VIEW, type UnitView } from "../../../lib/units";
@@ -136,6 +136,14 @@ export const statusMap = (customers: MarginSnapshot[]) =>
   new Map(customers.map((c) => [c.end_customer_id, c.status] as const));
 
 // --- cost mix ---------------------------------------------------------------------------------------------
+
+/**
+ * Period totals in cents: whole dollars for Aurva (`$4,712`, as today); for other units cents while under $100, so a
+ * token company's first events read `$0.08 billed · cost $0.06`, not `$0 billed · cost $0` (I3).
+ */
+export function totalUsd(cents: number, view: UnitView = MINUTES_VIEW): string {
+  return view.unit !== "minutes" && Math.abs(cents) < 10_000 ? usd(cents) : usd(cents, { whole: true });
+}
 
 export const mixTotal = (mix: CostMix) => Object.values(mix).reduce((sum, v) => sum + v, 0);
 

@@ -68,10 +68,11 @@ function activeItem(pathname: string): NavItem {
 export const ROLE_LABELS: Record<Role, string> = { finance_admin: "Finance admin", deal_desk: "Deal desk" };
 const roleLabel = (role?: string | null) => (role ? (ROLE_LABELS as Record<string, string>)[role] ?? role : null);
 
-const MODE_TIPS: Record<EnforcementMode, string> = {
-  shadow: "Shadow mode: MarginPulse records what it would block or hold, but doesn't stop anything.",
-  enforce: "Enforcing: blocks discounts below the floor and holds invoices that don't match the call ledger.",
-};
+/** A self-serve company's invoices are checked against its usage ledger; Aurva's against its call ledger. */
+const modeTip = (mode: EnforcementMode, selfServe: boolean) =>
+  mode === "shadow"
+    ? "Shadow mode: MarginPulse records what it would block or hold, but doesn't stop anything."
+    : `Enforcing: blocks discounts below the floor and holds invoices that don't match the ${selfServe ? "usage" : "call"} ledger.`;
 
 const humanize = (id: string) => id.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
@@ -474,7 +475,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                   <Link
                     href="/dashboard/setup"
                     className={`chip chip-mode mode-${mode} tip-below tip-left`}
-                    data-tip={MODE_TIPS[mode]}
+                    data-tip={modeTip(mode, user.tenant?.source === "self_serve")}
                     aria-label={`Mode: ${mode === "shadow" ? "Shadow" : "Enforcing"}. Change in Setup.`}
                   >
                     <Icon name={mode === "shadow" ? "eye" : "shield"} />

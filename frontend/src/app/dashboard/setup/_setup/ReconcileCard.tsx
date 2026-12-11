@@ -19,7 +19,7 @@ export function ReconcileCard({ view }: { view: UnitView }) {
   return (
     <section className="card recon-card" aria-labelledby={`${id}-recon`}>
       <h2 id={`${id}-recon`}>Usage reconciliation</h2>
-      <p>{`Compares what Stripe has counted with your ${view.plural} ledger. ${CANCEL_NOTE}`}</p>
+      <p>{`Compares what Stripe has counted with your usage ledger, in ${view.plural}. ${CANCEL_NOTE}`}</p>
       {recon.error && !recon.data ? <p role="alert">{recon.error.message}</p> : null}
       {rows.length ? (
         <ul className="recon-list">

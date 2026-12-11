@@ -76,7 +76,8 @@ export function submitHint(kind: DealKind, verdict: Verdict): string {
  * sentence and the note can be shown separately; both stay the backend's exact words.
  */
 export function splitExplanation(explanation: string): { main: string; note: string | null } {
-  const at = explanation.indexOf(" Not enough call history for ");
+  // Aurva: "Not enough call history for …"; every other unit: "Not enough usage history for …".
+  const at = explanation.search(/ Not enough (call|usage) history for /);
   if (at < 0) return { main: explanation, note: null };
   return { main: explanation.slice(0, at).trim(), note: explanation.slice(at).trim() };
 }

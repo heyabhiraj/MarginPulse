@@ -11,6 +11,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import MarginPulsePage from "../page";
+import { Icon } from "../../../components/Icon";
 import { ToastProvider } from "../../../components/Toast";
 import { clock, day } from "../../../lib/format";
 import type { MarginSnapshot } from "../../../lib/types";
@@ -81,6 +82,8 @@ describe("Margin Pulse (S1)", () => {
     renderPage();
 
     expect(await screen.findByText("No calls yet.")).toBeTruthy();
+    expect(screen.getByText("Send your first call record and MarginPulse starts tracking margin within seconds.")).toBeTruthy();
+    expect(document.querySelector(".hero-sub")!.textContent).toBe("No calls this period yet");
     expect(screen.getByRole("link", { name: "Open setup" }).getAttribute("href")).toBe("/dashboard/setup");
     expect(screen.queryByRole("group", { name: "Floor alert" })).toBeNull();
   });
@@ -292,6 +295,69 @@ describe("Margin Pulse (batch 2): non-minute usage wording", () => {
     mockApi({ [LIST]: { body: idle } });
     renderPage();
     expect(await screen.findByText("Cost mix appears after the first call.")).toBeTruthy();
+  });
+});
+
+describe("Margin Pulse (final fixes): a token company's first numbers", () => {
+  const TOKENS = { unit: "tokens" as const, per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  // 40,000 tokens at $0.002/1K bill $0.08; the snippet's costs are $0.056.
+  const first: MarginSnapshot = {
+    ...lantern, end_customer_id: "ec_contoso", external_ref: "contoso", name: "Contoso Law", minutes: 40_000,
+    revenue_cents: 8, cost_micros: 56_000, price_micros_per_min: 2_000, cost_micros_per_min: 1_400, margin_bps: 3000,
+    status: "healthy", cost_mix_micros_per_min: { llm: 1_190, embedding: 210 },
+  };
+  const tiles = () => Array.from(document.querySelectorAll(".tile")).map((t) => t.textContent ?? "");
+
+  it("I3: shows cents under $100 so a small total isn't $0 billed · cost $0", async () => {
+    mockApi({ [LIST]: { body: marginList([first], { unit: TOKENS }) } });
+    renderPage();
+
+    await dataRows();
+    expect(document.querySelector(".hero-sub")!.textContent).toBe("40,000 tokens · $0.08 billed so far · cost $0.06");
+    expect(tiles().find((t) => t.includes("Revenue"))).toContain("$0.08");
+    expect(tiles().find((t) => t.startsWith("Cost"))).toContain("$0.06");
+  });
+
+  it("I3: a token company at $100 or more reads whole dollars; Aurva always whole dollars", async () => {
+    const big = { ...first, revenue_cents: 1_234_567, cost_micros: 8_700_000_000 };
+    mockApi({ [LIST]: { body: marginList([big], { unit: TOKENS }) } });
+    renderPage();
+    await dataRows();
+    expect(document.querySelector(".hero-sub")!.textContent).toBe("40,000 tokens · $12,346 billed so far · cost $8,700");
+    cleanup();
+
+    const tiny = { ...bluefin, revenue_cents: 8, cost_micros: 56_000 };
+    mockApi({ [LIST]: { body: marginList([tiny]) } });
+    renderPage();
+    await dataRows();
+    expect(document.querySelector(".hero-sub")!.textContent).toBe("40,120 min · $0 billed so far · cost $0");
+  });
+
+  it("item 11: no usage yet speaks of usage events, not calls", async () => {
+    mockApi({ [LIST]: { body: marginList([], { unit: TOKENS }) } });
+    renderPage();
+
+    expect(await screen.findByText("No usage yet.")).toBeTruthy();
+    expect(screen.getByText("Send your first usage event and MarginPulse starts tracking margin within seconds.")).toBeTruthy();
+    expect(document.querySelector(".hero-sub")!.textContent).toBe("No usage this period yet");
+    expect(document.body.textContent).not.toMatch(/call/i);
+  });
+
+  it("item 11: the tokens tile has no phone icon; Aurva's minutes tile keeps it", async () => {
+    const phone = render(<Icon name="phone" />).container.innerHTML;
+    cleanup();
+    mockApi({ [LIST]: { body: marginList([first], { unit: TOKENS }) } });
+    renderPage();
+    await dataRows();
+    const tokensTile = Array.from(document.querySelectorAll(".tile")).find((t) => t.textContent?.includes("Tokens"))!;
+    expect(tokensTile.querySelector("svg")?.outerHTML).not.toBe(phone);
+    cleanup();
+
+    mockApi({ [LIST]: { body: marginList([bluefin]) } });
+    renderPage();
+    await dataRows();
+    const minutesTile = Array.from(document.querySelectorAll(".tile")).find((t) => t.textContent?.includes("Minutes"))!;
+    expect(minutesTile.querySelector("svg")?.outerHTML).toBe(phone);
   });
 });
 

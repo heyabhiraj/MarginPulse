@@ -731,6 +731,24 @@ describe("Invoices (Task 16): units and net-30", () => {
     expect(within(drawer()).getByText("Nothing is charged until this invoice matches your usage ledger.")).toBeTruthy();
   });
 
+  it("tokens: a waiting or undelivered invoice speaks of usage batches, not call batches", async () => {
+    const waiting: Invoice = { ...heldBluefin, stripe_invoice_id: "in_w", status: "waiting", diff_json: { pending_batches: 3 } };
+    const failed: Invoice = {
+      ...heldBluefin, stripe_invoice_id: "in_x", customer: "Lantern Retail", diff_json: { reason: "usage delivery failed" },
+    };
+    mockApi({ [INVOICES]: () => ({ body: { items: [waiting, failed], held_count: 1, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).getByText("3 usage batches are still on their way to Stripe. Checking again in 30s.")).toBeTruthy();
+    escape();
+    fireEvent.click(openRow("Lantern Retail"));
+    const panel = screen.getByRole("dialog", { name: /Lantern Retail/ });
+    expect(within(panel).getByText("A usage batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.")).toBeTruthy();
+    expect(within(panel).getByText("A usage batch failed to reach Stripe")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("call batch");
+  });
+
   it("keeps the minutes copy when the list has no unit or says minutes", async () => {
     mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
     await renderInvoices();

@@ -611,6 +611,9 @@ describe("Onboarding wizard", () => {
       .join(" ");
     expect(hints).toContain("Indian Stripe accounts can only bill customers outside India (e.g. US, GB).");
 
+    // A token company's examples, not Aurva's Harbor Telecare / cc_harbor.
+    expect(screen.getByLabelText("Customer name").getAttribute("placeholder")).toBe("Contoso Law");
+    expect(screen.getByLabelText("Your reference").getAttribute("placeholder")).toBe("contoso");
     fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Contoso Law" } });
     fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "acme_c1" } });
     fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
@@ -707,7 +710,7 @@ describe("Onboarding wizard", () => {
     await waitFor(() => expect(callsTo(api, MODE)).toEqual([{ mode: "enforce" }]));
     expect(
       await screen.findByText(
-        "Enforce: discounts below the floor need an override, and invoices that don't match the call ledger are held.",
+        "Enforce: discounts below the floor need an override, and invoices that don't match the usage ledger are held.",
       ),
     ).toBeTruthy();
 

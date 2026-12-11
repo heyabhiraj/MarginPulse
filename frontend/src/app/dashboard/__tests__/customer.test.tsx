@@ -197,6 +197,7 @@ describe("Customer detail (S2)", () => {
     expect(
       await screen.findByText("Not enough call history for Bluefin Health (120 min). Using your default cost of $0.060/min."),
     ).toBeTruthy();
+    expect(screen.getByText("default cost (not enough call history)")).toBeTruthy();
     expect(mathValue("Lowest price")).toBe("$0.080/min");
   });
 
@@ -373,6 +374,20 @@ describe("Customer detail (batch 2): non-minute usage wording and plan link", ()
       ["llm", "$0.008", "100%"],
       ["Total", "$0.008", "100%"],
     ]);
+  });
+
+  it("item 11: a default cost basis for tokens says usage history, in the note and the math card", async () => {
+    mockApi({
+      [`${LIST}/ec_bluefin`]: {
+        body: marginDetail(bluefin, { unit: TOKENS, basis: { micros_per_min: 60_000, minutes: 120, source: "default" }, min_price_micros_per_min: 80_000 }),
+      },
+    });
+    renderPage();
+    expect(
+      await screen.findByText("Not enough usage history for Bluefin Health (120 tokens). Using your default cost of $0.060/1K tokens."),
+    ).toBeTruthy();
+    expect(screen.getByText("default cost (not enough usage history)")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("call history");
   });
 
   it("tokens: empty cost mix says usage event", async () => {

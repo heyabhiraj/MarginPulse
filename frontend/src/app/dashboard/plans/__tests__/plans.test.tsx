@@ -388,6 +388,9 @@ describe("Plans", () => {
 
     expect(await screen.findByText(/Connect Stripe first/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "New plan" }).getAttribute("aria-disabled")).toBe("true");
+    // Stripe is connected in onboarding step 1, not on Setup.
+    expect(screen.getByRole("link", { name: "Open onboarding" }).getAttribute("href")).toBe("/dashboard/onboarding");
+    expect(screen.queryByRole("link", { name: "Open Setup" })).toBeNull();
   });
 
   it("stops at three plans", async () => {

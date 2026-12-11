@@ -15,10 +15,10 @@ import { TeamCard } from "./TeamCard";
 import { getMarginCustomers, getPlans, getSetupStatus, setMode, syncStripe, toApiError } from "../../../../lib/api";
 import { feeLine, tierLine } from "../../../../lib/plans";
 import type { EnforcementMode, Plan, SetupCheck, SetupStatus } from "../../../../lib/types";
-import { unitOf, type UnitView } from "../../../../lib/units";
+import { unitOf, unitView, type UnitView } from "../../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../../../lib/useCurrentUser";
-import { MODE_COPY, allOk, checksFor, formatDuration, policyLine } from "./model";
+import { allOk, checksFor, formatDuration, modeCopy, modeToast, policyLine, usageCheckDetail } from "./model";
 import { CUSTOMER_NOTE, EVENT_NOTE, SNIPPETS, usageSnippets } from "./snippets";
 
 /** Live checks refresh often enough that "First call received" turns green while the engineer watches (UX F4). */
@@ -32,8 +32,11 @@ function withCode(text: string): ReactNode[] {
   return text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
 }
 
-/** One live check: its `detail` verbatim, with an icon and a word (never colour alone). */
-function CheckLine({ check }: { check: SetupCheck }) {
+/**
+ * One live check: its `detail` verbatim, with an icon and a word (never colour alone). A self-serve company reads the
+ * first-call check as first usage.
+ */
+function CheckLine({ check, usage }: { check: SetupCheck; usage: boolean }) {
   const waiting = check.key === "first_call" && !check.ok;
   const tone = check.ok ? "ok" : waiting ? "wait" : "fail";
   const word = check.ok ? "Done: " : waiting ? "Waiting: " : "Needs attention: ";
@@ -41,17 +44,17 @@ function CheckLine({ check }: { check: SetupCheck }) {
     <li className={`check ${tone}`}>
       <Icon name={check.ok ? "checkCircle" : waiting ? "spinner" : "xCircle"} spin={waiting} />
       <span className="sr-only">{word}</span>
-      <span>{check.detail}</span>
+      <span>{usage && check.key === "first_call" ? usageCheckDetail(check.detail) : check.detail}</span>
     </li>
   );
 }
 
-function CheckList({ checks }: { checks: SetupCheck[] }) {
+function CheckList({ checks, usage = false }: { checks: SetupCheck[]; usage?: boolean }) {
   if (!checks.length) return null;
   return (
     <ul className="checks">
       {checks.map((c) => (
-        <CheckLine key={c.key} check={c} />
+        <CheckLine key={c.key} check={c} usage={usage} />
       ))}
     </ul>
   );
@@ -124,6 +127,52 @@ function SetupSkeleton() {
   );
 }
 
+/** The self-serve company's examples (onboarding's Add customer uses the same), never Aurva's Harbor Telecare. */
+const SELF_SERVE_PLACEHOLDERS = { name: "Contoso Law", ref: "contoso" };
+
+/**
+ * Item 9: a self-serve company's Checkout link subscribes the customer to its first card plan (Aurva's form sends no
+ * `plan_key`, so the backend uses `standard`). Invoice plans can't use Checkout: those customers are added in
+ * onboarding (the backend answers 409 "This plan bills by invoice. Use Add customer.").
+ */
+function SelfServeCheckout({ plans }: { plans: Plan[] | undefined }) {
+  if (!plans) return null;
+  if (!plans.length) {
+    return (
+      <p>
+        Create a plan first: each customer subscribes to one of your plans. <Link href="/dashboard/onboarding">Open onboarding</Link>
+      </p>
+    );
+  }
+  const card = plans.find((p) => p.collection.method === "charge_automatically");
+  if (!card) {
+    return (
+      <p>
+        {plans.length === 1 ? `${plans[0].name} bills by invoice` : "Your plans bill by invoice"}, so customers are added
+        with their billing email instead of Checkout.{" "}
+        <Link href="/dashboard/onboarding">Add a customer in onboarding</Link>
+      </p>
+    );
+  }
+  return (
+    <>
+      <p>
+        Send a Stripe Checkout link for {card.name}. The customer appears on Margin Pulse as soon as they pay.
+      </p>
+      <CheckoutLinkForm
+        key={card.plan_key}
+        planKey={card.plan_key}
+        placeholders={SELF_SERVE_PLACEHOLDERS}
+        refHint={
+          <>
+            Your ID for this customer; usage events send it as <code>customer</code>.
+          </>
+        }
+      />
+    </>
+  );
+}
+
 // --- screen -----------------------------------------------------------------------------------------------
 
 /** S6 — Setup: live integration checks, copy-paste snippets, Shadow/Enforce, Checkout onboarding (UX spec S6). */
@@ -135,7 +184,8 @@ export function SetupScreen() {
   const plans = usePoll(getPlans, PLANS_POLL_MS);
   // A self-serve company sends usage events in its own unit; Aurva keeps the call-record snippets (byte-identical).
   const selfServe = user?.tenant?.source === "self_serve";
-  const view = unitOf(user);
+  // I1: `/plans` is fresh; `/auth/me` may have been read before the first plan picked the unit (as Plans does).
+  const view = plans.data ? unitView(plans.data.unit, plans.data.unit_label) : unitOf(user);
   const customers = usePoll(getMarginCustomers, 30_000, selfServe);
   const ids = useId();
   const modeGateId = `${ids}-mode-gate`;
@@ -160,10 +210,7 @@ export function SetupScreen() {
       toast.show({
         kind: "info",
         title: result.mode === "shadow" ? "Shadow mode on" : "Enforcing",
-        body:
-          result.mode === "shadow"
-            ? "MarginPulse records what it would block or hold, but doesn't stop anything."
-            : "Discounts below the floor need an override; invoices that don't match the call ledger are held.",
+        body: modeToast(result.mode, view),
       });
     } catch (err) {
       setModeOverride(null);
@@ -183,7 +230,7 @@ export function SetupScreen() {
         imported > 0
           ? {
               title: "Subscriptions imported",
-              body: `${imported} ${imported === 1 ? "subscription" : "subscriptions"} linked to contact centers.`,
+              body: `${imported} ${imported === 1 ? "subscription" : "subscriptions"} linked to ${selfServe ? "customers" : "contact centers"}.`,
             }
           : { kind: "info", title: "Nothing new to import", body: "Every Stripe subscription on your plans is already linked." },
       );
@@ -202,7 +249,7 @@ export function SetupScreen() {
     <div className="page-head">
       <div>
         <h1>Get MarginPulse running in 4 steps</h1>
-        <p>Connect Stripe, send call records, then choose how strict MarginPulse should be.</p>
+        <p>Connect Stripe, send {selfServe ? "usage events" : "call records"}, then choose how strict MarginPulse should be.</p>
       </div>
       <div className="setup-chips">
         {user?.tenant?.source === "self_serve" ? (
@@ -220,7 +267,7 @@ export function SetupScreen() {
         {ttfc != null ? (
           <span className="chip">
             <Icon name="clock" />
-            {`Time to first call: ${formatDuration(ttfc)}`}
+            {`Time to first ${selfServe ? "usage" : "call"}: ${formatDuration(ttfc)}`}
           </span>
         ) : null}
       </div>
@@ -290,7 +337,9 @@ export function SetupScreen() {
             <CheckList checks={step2} />
             <PlanTiers plans={plans.data?.plans} view={view} />
             {finance ? (
-              <p className="step-note">Links subscriptions already on these plans in Stripe to contact centers here.</p>
+              <p className="step-note">
+                Links subscriptions already on these plans in Stripe to {selfServe ? "customers" : "contact centers"} here.
+              </p>
             ) : (
               <p className="gate step-note" id={importGateId}>
                 <Icon name="lock" />
@@ -300,7 +349,7 @@ export function SetupScreen() {
           </SetupStep>
 
           <SetupStep n={3} title={selfServe ? "Send your first usage" : "Send your first call"} done={Boolean(firstCall?.ok)}>
-            <CheckList checks={step3} />
+            <CheckList checks={step3} usage={selfServe} />
             {firstCall?.ok ? (
               <Link className="step-link" href="/dashboard">
                 See it on Margin Pulse
@@ -356,7 +405,7 @@ export function SetupScreen() {
                 describedBy={finance ? undefined : modeGateId}
               />
             </div>
-            <p className="mode-desc">{MODE_COPY[mode]}</p>
+            <p className="mode-desc">{modeCopy(mode, view)}</p>
             {finance ? null : (
               <p className="gate" id={modeGateId}>
                 <Icon name="lock" />
@@ -369,7 +418,7 @@ export function SetupScreen() {
         <div className="setup-side">
           <section className="card" aria-labelledby={`${ids}-policy`}>
             <h2 id={`${ids}-policy`}>Policy</h2>
-            <p>{policyLine(data.policy)}</p>
+            <p>{policyLine(data.policy, view)}</p>
           </section>
           <section className="card" aria-labelledby={`${ids}-hooks`}>
             <h2 id={`${ids}-hooks`}>Webhooks</h2>
@@ -379,8 +428,14 @@ export function SetupScreen() {
           {selfServe && finance && user?.tenant?.features?.cancel_at_source ? <ReconcileCard view={view} /> : null}
           <section className="card side-checkout" aria-labelledby={`${ids}-new`}>
             <h2 id={`${ids}-new`}>New customer</h2>
-            <p>Send a Stripe Checkout link. The customer appears on Margin Pulse as soon as they pay.</p>
-            <CheckoutLinkForm />
+            {selfServe ? (
+              <SelfServeCheckout plans={plans.data?.plans} />
+            ) : (
+              <>
+                <p>Send a Stripe Checkout link. The customer appears on Margin Pulse as soon as they pay.</p>
+                <CheckoutLinkForm />
+              </>
+            )}
           </section>
         </div>
       </div>

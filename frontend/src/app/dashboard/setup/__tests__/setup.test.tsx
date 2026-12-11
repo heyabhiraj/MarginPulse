@@ -13,7 +13,7 @@ import SetupPage from "../page";
 import { CUSTOMER_NOTE, SNIPPETS } from "../_setup/snippets";
 import { DemoConsole } from "../../../../components/DemoConsole";
 import { ToastProvider } from "../../../../components/Toast";
-import type { DemoProgress, DemoStripeSyncRow, Me, PlanList, SetupCheck, SetupStatus } from "../../../../lib/types";
+import type { DemoProgress, DemoStripeSyncRow, Me, Plan, PlanList, SetupCheck, SetupStatus } from "../../../../lib/types";
 import { bluefin, lantern, marginList, northwind, sequence } from "../../__tests__/fixtures";
 
 // --- API stub keyed by "METHOD /path" ---------------------------------------------------------------------
@@ -173,6 +173,10 @@ describe("Setup (S6)", () => {
     expect(screen.getByRole("heading", { name: /^1\. Stripe connected, done$/ })).toBeTruthy();
     expect(screen.queryByText(/Time to first call/)).toBeNull();
     expect(screen.getByText("floor 25% · notice 14 days · default cost $0.060/min · min history 500 min")).toBeTruthy();
+    // Aurva keeps its call wording and the Harbor Telecare example.
+    expect(screen.getByText("Connect Stripe, send call records, then choose how strict MarginPulse should be.")).toBeTruthy();
+    expect(screen.getByLabelText("Customer name").getAttribute("placeholder")).toBe("Harbor Telecare");
+    expect(screen.getByLabelText("Your reference").getAttribute("placeholder")).toBe("cc_harbor");
   });
 
   it("shows the first call, the time to first call and a link to Margin Pulse once it arrives", async () => {
@@ -290,12 +294,13 @@ describe("Setup (S6)", () => {
     mockApi(
       setupRoutes({
         [ME]: { body: { ...FINANCE, customer_id: tenant.id, tenant } },
+        [PLANS]: { body: { ...PLAN_LIST, unit: "tokens", per: 1000, price_suffix: "/1K tokens" } },
         "GET /api/v1/margin/customers": { body: marginList([acme]) },
       }),
     );
     renderSetup();
 
-    await screen.findByText("Waiting for your first call…");
+    await screen.findByText("Waiting for your first usage event…");
     expect(await screen.findByText(/\/api\/v1\/usage/)).toBeTruthy();
     expect(document.body.textContent).toContain("cc_acme");
     expect(document.body.textContent).not.toContain("/api/v1/calls");
@@ -336,6 +341,11 @@ describe("Setup (S6)", () => {
     await waitFor(() => expect(toasts.textContent).toContain("Enforcing"));
     await waitFor(() => expect(screen.getByRole("radio", { name: /Enforce: block & hold/ }).getAttribute("aria-checked")).toBe("true"));
     expect(screen.getByText(/^Currently/).textContent).toBe("Currently Enforcing");
+    // Aurva keeps the call ledger.
+    expect(
+      screen.getByText("Enforce: discounts below the floor need an override, and invoices that don't match the call ledger are held."),
+    ).toBeTruthy();
+    expect(toasts.textContent).toContain("invoices that don't match the call ledger are held.");
   });
 
   it("R-41: a deal-desk user can't change the mode or import subscriptions", async () => {
@@ -1014,9 +1024,128 @@ describe("Cancel at source", () => {
   it("Setup: no card, and no reconcile request, when the flag is off or the tenant is seeded", async () => {
     const api = mockApi(setupRoutes({ [ME]: meWith(false, "self_serve"), [RECONCILE]: { body: { customers: [], note: NOTE } } }));
     renderSetup();
-    await screen.findByText("Waiting for your first call…");
+    await screen.findByText(/^Waiting for your first/);
     await flush();
     expect(screen.queryByRole("heading", { name: "Usage reconciliation" })).toBeNull();
     expect(callsTo(api, RECONCILE)).toHaveLength(0);
+  });
+});
+
+// --- Final fixes: a self-serve token company on Setup ------------------------------------------------------
+
+describe("Setup for a self-serve token company", () => {
+  /** `/auth/me` read before the first plan: no unit yet (I1). */
+  const ACME_STALE = {
+    id: "acme-legal-x7k2", name: "Acme Legal", source: "self_serve" as const, usage_unit: null, unit_label: null,
+    per: 1, price_suffix: "/min", singular: "minute", plural: "minutes", stripe_connected: true, stripe_account_id: null,
+    features: { cancel_at_source: true, usage_alerts: false, quotes: false },
+  };
+  const ACME_ME: Me = { email: "owner@acme.example", customer_id: ACME_STALE.id, role: "finance_admin", tenant: ACME_STALE };
+  const GROWTH_NET30: Plan = {
+    plan_key: "growth", name: "Growth", version: 1, platform_fee_cents: 0,
+    collection: { method: "send_invoice", days_until_due: 30 },
+    stripe: { product_id: "prod_g", platform_price_id: null, metered_price_id: "price_g_usage" },
+    tiers: [{ up_to: null, unit_amount_micros: 2_000 }],
+  };
+  const STARTER_CARD: Plan = { ...GROWTH_NET30, plan_key: "starter", name: "Starter", collection: { method: "charge_automatically", days_until_due: null } };
+  const tokenPlans = (plans: Plan[]): PlanList => ({ unit: "tokens", unit_label: null, per: 1000, price_suffix: "/1K tokens", plans });
+  const acmeRoutes = (plans = tokenPlans([GROWTH_NET30]), extra: Record<string, Route> = {}) =>
+    setupRoutes({
+      [ME]: { body: ACME_ME },
+      [PLANS]: { body: plans },
+      "GET /api/v1/usage/reconcile": { body: { customers: [], note: "" } },
+      ...extra,
+    });
+
+  it("I1: reads the unit from /plans when /auth/me predates the first plan: tokens in snippets, reconcile and policy", async () => {
+    mockApi(acmeRoutes());
+    renderSetup();
+
+    expect(await screen.findByText(/\$0\.002\/1K tokens/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("tab", { name: "Python" }));
+    const code = screen.getByRole("tabpanel").textContent ?? "";
+    expect(code).toContain('"quantity": 40000,  # tokens');
+    expect(code).not.toContain("# seconds");
+    // S-12 in Setup too: Growth's $0.002/1K tokens prices the snippet's costs.
+    expect(code).toContain('"costs": {"llm": "0.0476", "embedding": "0.0084"}');
+    expect(document.body.textContent).toContain("quantity is in tokens");
+
+    const recon = (await screen.findByRole("heading", { name: "Usage reconciliation" })).closest("section") as HTMLElement;
+    expect(recon.textContent).toContain("usage ledger, in tokens");
+    expect(recon.textContent).not.toContain("minutes");
+    expect(screen.getByText("floor 25% · notice 14 days · default cost $0.060/1K tokens · min history 500 tokens")).toBeTruthy();
+  });
+
+  it("I2 + wording: says usage events, customers, First usage received and the usage ledger", async () => {
+    let mode: SetupStatus["mode"] = "shadow";
+    const status = () =>
+      setupStatus({ mode, time_to_first_call_seconds: 372 }, { first_call: { ok: true, detail: "First call received 12s ago" } });
+    const api = mockApi(
+      acmeRoutes(undefined, {
+        [STATUS]: () => ({ body: status() }),
+        [MODE]: (body) => {
+          mode = (body as { mode: SetupStatus["mode"] }).mode;
+          return { body: { mode } };
+        },
+        [SYNC_STRIPE]: { body: { imported: 2 } },
+      }),
+    );
+    renderSetup();
+
+    expect(await screen.findByText("First usage received 12s ago")).toBeTruthy();
+    expect(screen.queryByText(/First call/)).toBeNull();
+    expect(screen.getByText("Time to first usage: 6 min")).toBeTruthy();
+    expect(screen.getByText("Connect Stripe, send usage events, then choose how strict MarginPulse should be.")).toBeTruthy();
+    expect(screen.getByText("Links subscriptions already on these plans in Stripe to customers here.")).toBeTruthy();
+
+    const enforce = screen.getByRole("radio", { name: /Enforce: block & hold/ });
+    await waitFor(() => expect(enforce.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(enforce);
+    await waitFor(() => expect(callsTo(api, MODE)).toEqual([{ mode: "enforce" }]));
+    expect(
+      await screen.findByText("Enforce: discounts below the floor need an override, and invoices that don't match the usage ledger are held."),
+    ).toBeTruthy();
+    const toasts = document.querySelector(".toasts") as HTMLElement;
+    await waitFor(() => expect(toasts.textContent).toContain("invoices that don't match the usage ledger are held."));
+
+    fireEvent.click(screen.getByRole("button", { name: "Import existing subscriptions" }));
+    await waitFor(() => expect(toasts.textContent).toContain("2 subscriptions linked to customers."));
+    expect(document.body.textContent).not.toContain("call ledger");
+    expect(document.body.textContent).not.toContain("contact center");
+  });
+
+  it("waiting for the first usage event says so, not first call", async () => {
+    mockApi(acmeRoutes());
+    renderSetup();
+    expect(await screen.findByText("Waiting for your first usage event…")).toBeTruthy();
+    expect(screen.queryByText("Waiting for your first call…")).toBeNull();
+  });
+
+  it("item 9: New customer sends the first card plan's key, with self-serve placeholders", async () => {
+    const url = "https://checkout.stripe.com/c/pay/cs_test_acme";
+    const api = mockApi(acmeRoutes(tokenPlans([GROWTH_NET30, STARTER_CARD]), { [CHECKOUT]: { body: { url } } }));
+    renderSetup();
+
+    const name = await screen.findByLabelText("Customer name");
+    expect(name.getAttribute("placeholder")).toBe("Contoso Law");
+    expect(screen.getByLabelText("Your reference").getAttribute("placeholder")).toBe("contoso");
+    expect(document.body.textContent).not.toContain("contact center");
+    fireEvent.change(name, { target: { value: "Contoso Law" } });
+    fireEvent.change(screen.getByLabelText("Country"), { target: { value: "us" } });
+    fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "contoso" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
+    await waitFor(() =>
+      expect(callsTo(api, CHECKOUT)).toEqual([{ name: "Contoso Law", country: "US", external_ref: "contoso", plan_key: "starter" }]),
+    );
+  });
+
+  it("item 9: with only invoice plans, New customer points to onboarding's Add customer instead of Checkout", async () => {
+    mockApi(acmeRoutes());
+    renderSetup();
+
+    const card = (await screen.findByRole("heading", { name: "New customer" })).closest("section") as HTMLElement;
+    await waitFor(() => expect(within(card).getByText(/Growth bills by invoice/)).toBeTruthy());
+    expect(within(card).queryByRole("button", { name: "Create Checkout link" })).toBeNull();
+    expect(within(card).getByRole("link", { name: /Add a customer/ }).getAttribute("href")).toBe("/dashboard/onboarding");
   });
 });

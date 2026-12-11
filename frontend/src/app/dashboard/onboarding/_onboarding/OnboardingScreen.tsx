@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 
 import "./onboarding.css";
 import { PlanForm } from "../../plans/_plans/PlansScreen";
-import { MODE_COPY } from "../../setup/_setup/model";
+import { modeCopy, modeToast } from "../../setup/_setup/model";
 import { CUSTOMER_NOTE, EVENT_NOTE, usageSnippets } from "../../setup/_setup/snippets";
 import { CheckoutLinkForm } from "../../../../components/CheckoutLinkForm";
 import { CodeTabs } from "../../../../components/CodeTabs";
@@ -520,6 +520,7 @@ function CustomerStep({
             planKey={plan.plan_key}
             defaults={{ country: DEFAULT_COUNTRY }}
             countryHint={COUNTRY_HINT}
+            placeholders={{ name: "Contoso Law", ref: "contoso" }}
             refHint={
               <>
                 Your ID for this customer; usage events send it as <code>customer</code>.
@@ -667,6 +668,7 @@ function UsageStep({
 
 function GoLiveStep({
   finance,
+  view,
   mode,
   busy,
   complete,
@@ -674,6 +676,7 @@ function GoLiveStep({
   onFinish,
 }: {
   finance: boolean;
+  view: UnitView;
   mode: EnforcementMode;
   busy: boolean;
   complete: boolean;
@@ -699,7 +702,7 @@ function GoLiveStep({
         describedBy={finance ? `${ids}-desc` : `${ids}-desc ${ids}-gate`}
       />
       <p className="ob-mode-desc" id={`${ids}-desc`}>
-        {MODE_COPY[mode]}
+        {modeCopy(mode, view)}
       </p>
       {finance ? null : <Gate id={`${ids}-gate`}>{MODE_LOCK}</Gate>}
       <div className="ob-actions">
@@ -814,7 +817,7 @@ export function OnboardingScreen() {
     setAnnouncement(`${finished.map((s) => `${s.title}: done.`).join(" ")}${next ? ` Next: ${next.title}.` : ""}`);
   }, [doneKey, current]);
 
-  async function changeMode(next: EnforcementMode) {
+  async function changeMode(next: EnforcementMode, view: UnitView) {
     if (!finance || modeBusy) return;
     setModeBusy(true);
     setModeOverride(next);
@@ -824,10 +827,7 @@ export function OnboardingScreen() {
       toast.show({
         kind: "info",
         title: result.mode === "shadow" ? "Shadow mode on" : "Enforcing",
-        body:
-          result.mode === "shadow"
-            ? "MarginPulse records what it would block or hold, but doesn't stop anything."
-            : "Discounts below the floor need an override; invoices that don't match the usage ledger are held.",
+        body: modeToast(result.mode, view),
       });
     } catch (err) {
       setModeOverride(null);
@@ -1017,10 +1017,11 @@ export function OnboardingScreen() {
         return (
           <GoLiveStep
             finance={finance}
+            view={view}
             mode={mode}
             busy={modeBusy}
             complete={state.complete}
-            onMode={changeMode}
+            onMode={(next) => changeMode(next, view)}
             onFinish={() => router.push("/dashboard")}
           />
         );

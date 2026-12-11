@@ -385,3 +385,26 @@ describe("demo console steps aside below 1280px (I2)", () => {
     expect(document.activeElement).toBe(button);
   });
 });
+
+describe("AppShell mode tip (final fixes)", () => {
+  const selfServe = {
+    email: "owner@acme.example", customer_id: "acme", role: "deal_desk" as const,
+    tenant: {
+      id: "acme", name: "Acme Legal", source: "self_serve" as const, usage_unit: "tokens" as const, unit_label: null, per: 1000,
+      price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    },
+  };
+
+  it("a self-serve company's Enforcing chip speaks of the usage ledger; Aurva's of the call ledger", async () => {
+    mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
+    const { unmount } = render(<AppShell user={selfServe} onSignOut={() => undefined}><p>x</p></AppShell>);
+    const chip = (await screen.findByText("Enforcing")).closest("a")!;
+    expect(chip.getAttribute("data-tip")).toBe("Enforcing: blocks discounts below the floor and holds invoices that don't match the usage ledger.");
+    unmount();
+
+    render(<AppShell user={user} onSignOut={() => undefined}><p>x</p></AppShell>);
+    const aurva = (await screen.findByText("Enforcing")).closest("a")!;
+    expect(aurva.getAttribute("data-tip")).toBe("Enforcing: blocks discounts below the floor and holds invoices that don't match the call ledger.");
+  });
+});

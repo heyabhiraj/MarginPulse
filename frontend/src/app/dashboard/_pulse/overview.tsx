@@ -27,6 +27,7 @@ import {
   mixTotal,
   planName,
   sortCustomers,
+  totalUsd,
   type Sort,
   type SortKey,
 } from "./model";
@@ -83,15 +84,16 @@ export function Hero({ data, withCalls, loading, error, updatedAt }: HeroProps) 
   const margin = withCalls ? (t?.margin_bps ?? null) : null;
   const flash = useFlashOnChange(margin);
   const period = data?.period;
-  let sub: ReactNode = "No calls this period yet";
+  const view = unitFromSpec(data?.unit);
+  let sub: ReactNode = view.unit === "minutes" ? "No calls this period yet" : "No usage this period yet";
   if (loading) sub = "Loading this period…";
   else if (!data) sub = "Waiting for MarginPulse to answer";
   else if (withCalls && t) {
     sub = (
       <>
-        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> {shortUnit(unitFromSpec(data?.unit), t.minutes)} ·{" "}
-        <Flash value={t.revenue_cents}><b>{usd(t.revenue_cents, { whole: true })}</b></Flash> billed so far · cost{" "}
-        <Flash value={t.cost_micros}><b>{usd(microsToCents(t.cost_micros), { whole: true })}</b></Flash>
+        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> {shortUnit(view, t.minutes)} ·{" "}
+        <Flash value={t.revenue_cents}><b>{totalUsd(t.revenue_cents, view)}</b></Flash> billed so far · cost{" "}
+        <Flash value={t.cost_micros}><b>{totalUsd(microsToCents(t.cost_micros), view)}</b></Flash>
       </>
     );
   }
@@ -160,17 +162,22 @@ export function PulseTiles({ data, loading }: { data?: MarginList; loading: bool
   const below = totals.below_floor_count;
   return (
     <div className="tiles">
-      <MetricTile label={capitalUnit(view)} icon="phone" value={int(totals.minutes)} sub={`Billable ${view.plural} this period`} />
+      <MetricTile
+        label={capitalUnit(view)}
+        icon={view.unit === "minutes" ? "phone" : "zap"}
+        value={int(totals.minutes)}
+        sub={`Billable ${view.plural} this period`}
+      />
       <MetricTile
         label="Revenue (this period)"
         icon="receipt"
-        value={usd(totals.revenue_cents, { whole: true })}
+        value={totalUsd(totals.revenue_cents, view)}
         sub="Platform fees + usage tiers"
       />
       <MetricTile
         label="Cost"
         icon="layers"
-        value={usd(microsToCents(totals.cost_micros), { whole: true })}
+        value={totalUsd(microsToCents(totals.cost_micros), view)}
         sub={view.unit === "minutes" ? "STT, LLM, TTS and telephony" : "Your usage costs"}
       />
       <MetricTile

@@ -50,7 +50,7 @@ export function MathCard({
   const basisHint = basis
     ? basis.source === "trailing_30d"
       ? `trailing 30 days · ${int(basis.minutes)} billable ${shortUnit(view, basis.minutes)}`
-      : "default cost (not enough call history)"
+      : `default cost (not enough ${view.unit === "minutes" ? "call" : "usage"} history)`
     : undefined;
   const money = (micros: number) => `${usdPerUnit(micros, view.unit)}${view.suffix}`;
   const rows: { label: string; value: ReactNode; hint?: ReactNode; total?: boolean }[] = [

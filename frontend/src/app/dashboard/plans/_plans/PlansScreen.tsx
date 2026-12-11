@@ -550,7 +550,7 @@ export function PlansScreen() {
         {createBlock === CONNECT_FIRST ? (
           <>
             {" "}
-            <Link href="/dashboard/setup">Open Setup</Link>
+            <Link href="/dashboard/onboarding">Open onboarding</Link>
           </>
         ) : null}
       </p>

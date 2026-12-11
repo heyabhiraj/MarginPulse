@@ -9,7 +9,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import DealsPage from "../page";
-import { datesLine, parsePercent, shortError } from "../_desk/model";
+import { datesLine, parsePercent, shortError, splitExplanation } from "../_desk/model";
 import { ToastProvider } from "../../../../components/Toast";
 import type { Deal, Decision, Me } from "../../../../lib/types";
 import { bluefin, lantern, marginList, northwind } from "../../__tests__/fixtures";
@@ -1236,5 +1236,18 @@ describe("Deal Desk helpers", () => {
   it("accepts only whole percents from 1 to 100", () => {
     expect(["", "0", "101", "1.5", "-3", "abc"].map((v) => parsePercent(v).ok)).toEqual([false, false, false, false, false, false]);
     expect(["1", "30", " 100 "].map((v) => parsePercent(v).ok)).toEqual([true, true, true]);
+  });
+});
+
+describe("splitExplanation (final fixes)", () => {
+  it("splits off a token company's usage-history note as it does Aurva's call-history note", () => {
+    const usage = "Not enough usage history for Contoso Law (120 tokens). Using your default cost of $0.060/1K tokens.";
+    expect(splitExplanation(`Contoso Law's usage costs $0.060/1K tokens over the last 30 days. ${usage}`)).toEqual({
+      main: "Contoso Law's usage costs $0.060/1K tokens over the last 30 days.",
+      note: usage,
+    });
+    const call = "Not enough call history for Bluefin Health (120 min). Using your default cost of $0.060/min.";
+    expect(splitExplanation(`Allowed. ${call}`)).toEqual({ main: "Allowed.", note: call });
+    expect(splitExplanation("Allowed.")).toEqual({ main: "Allowed.", note: null });
   });
 });

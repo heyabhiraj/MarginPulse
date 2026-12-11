@@ -73,6 +73,7 @@ export default function MarginPulsePage() {
   const announcement = useFloorAnnouncement(data);
   const withCalls = data ? hasCalls(data) : false;
   const view = unitFromSpec(data?.unit);
+  const minutes = view.unit === "minutes";
 
   let body;
   if (loading) {
@@ -96,8 +97,8 @@ export default function MarginPulsePage() {
         <PulseTiles data={data} loading={false} />
         <section className="card">
           <EmptyState
-            icon="phone"
-            title="No calls yet."
+            icon={minutes ? "phone" : "zap"}
+            title={minutes ? "No calls yet." : "No usage yet."}
             actions={
               <Link className="btn btn-primary" href="/dashboard/setup">
                 Open setup
@@ -105,7 +106,9 @@ export default function MarginPulsePage() {
               </Link>
             }
           >
-            Send your first call record and MarginPulse starts tracking margin within seconds.
+            {minutes
+              ? "Send your first call record and MarginPulse starts tracking margin within seconds."
+              : "Send your first usage event and MarginPulse starts tracking margin within seconds."}
           </EmptyState>
         </section>
       </>

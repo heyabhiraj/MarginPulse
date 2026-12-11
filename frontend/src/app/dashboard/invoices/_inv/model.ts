@@ -28,11 +28,12 @@ export function holdBanner(n: number, view: UnitView = MINUTES_VIEW): { lead: st
   return { lead: `${n} ${plural(n, "invoice", "invoices")} held`, rest: ` — nothing is charged until it matches your ${ledgerWord(view)} ledger.` };
 }
 
-/** UX §7 waiting copy, with the right grammar for a single batch. */
-export function waitingSentence(n: number): string {
+/** UX §7 waiting copy, with the right grammar for a single batch: `call batch` for Aurva, `usage batch` otherwise. */
+export function waitingSentence(n: number, view: UnitView = MINUTES_VIEW): string {
+  const batch = `${ledgerWord(view)} batch`;
   return n === 1
-    ? "1 call batch is still on its way to Stripe. Checking again in 30s."
-    : `${int(n)} call batches are still on their way to Stripe. Checking again in 30s.`;
+    ? `1 ${batch} is still on its way to Stripe. Checking again in 30s.`
+    : `${int(n)} ${batch}es are still on their way to Stripe. Checking again in 30s.`;
 }
 
 /** The finance admin's reason, written into diff_json by `release_invoice`. */
@@ -60,7 +61,7 @@ export function causeSentence(inv: Invoice, view: UnitView = MINUTES_VIEW): stri
     return "Usage for this period still hadn't reached Stripe after the waiting time, so the invoice can't be verified yet.";
   }
   if (d.reason === DELIVERY_FAILED) {
-    return "A call batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.";
+    return `A ${ledgerWord(view)} batch for this period couldn't be delivered to Stripe, so Stripe is missing usage.`;
   }
   if (typeof d.reason === "string" && d.reason) return `MarginPulse couldn't verify this invoice: ${d.reason}.`;
   if (isMismatch(inv)) {
@@ -179,11 +180,11 @@ export function stepsOf(inv: Invoice, view: UnitView = MINUTES_VIEW): Step[] {
   const correction = inv.correction_cents ?? 0;
 
   let delivered: string | undefined;
-  if (inv.status === "waiting" && typeof d.pending_batches === "number") delivered = waitingSentence(d.pending_batches);
+  if (inv.status === "waiting" && typeof d.pending_batches === "number") delivered = waitingSentence(d.pending_batches, view);
   else if (inv.status === "not_checked") delivered = "No usage on this invoice";
   else if (isChargedOutside(inv)) delivered = "Not verified before Stripe charged it";
   else if (d.reason === DELIVERY_STILL_MISSING) delivered = "Usage still not delivered after the waiting time";
-  else if (d.reason === DELIVERY_FAILED) delivered = "A call batch failed to reach Stripe";
+  else if (d.reason === DELIVERY_FAILED) delivered = `A ${ledgerWord(view)} batch failed to reach Stripe`;
   else if (inv.ledger_quantity != null && st[0] === "done") delivered = `${int(inv.ledger_quantity)} ledger ${view.plural} delivered to Stripe`;
 
   let minutes: string | undefined;

@@ -60,7 +60,7 @@ function WhyCard({ detail, floorBps, view }: { detail: MarginDetail; floorBps: n
           <div className="strip info math-note">
             <Icon name="info" />
             <p>
-              Not enough call history for {detail.name} ({int(basis.minutes)} {shortUnit(view, basis.minutes)}). Using your default cost of{" "}
+              Not enough {view.unit === "minutes" ? "call" : "usage"} history for {detail.name} ({int(basis.minutes)} {shortUnit(view, basis.minutes)}). Using your default cost of{" "}
               {usdPerUnit(basis.micros_per_min, view.unit)}{view.suffix}.
             </p>
           </div>
@@ -350,7 +350,7 @@ export function CustomerDetail({ id }: { id: string }) {
             <span className="sep" aria-hidden="true">·</span>
             <span>{planName(detail.plan_key)} plan</span>
             <span className="sep" aria-hidden="true">·</span>
-            <code title="Your reference for this contact center">{detail.external_ref}</code>
+            <code title={`Your reference for this ${view.unit === "minutes" ? "contact center" : "customer"}`}>{detail.external_ref}</code>
             {stripeId ? (
               <>
                 <span className="sep" aria-hidden="true">·</span>
