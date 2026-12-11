@@ -34,7 +34,7 @@ from app import billing, verification
 from app.config import settings
 from app.database import SessionLocal
 from app.event_pull import pull_tenant_events
-from app.gateways import gateway_for_tenant
+from app.gateways import Unavailable, resolve_gateway
 from app.metering import run_metering_tick
 from app.models import Call, InvoiceVerification, MeterBatch, Tenant
 from app.stripe_gateway import StripeGateway
@@ -46,7 +46,7 @@ REDRIVE_IDLE_SECONDS = 120
 CHARGE_DECIDED = ("verified", "released")
 OPEN_VERIFICATIONS = ("waiting", "verifying", *CHARGE_DECIDED)  # statuses a worker step may still act on
 
-Resolve = Callable[[Session, str], StripeGateway | None]
+Resolve = Callable[[Session, str], StripeGateway | Unavailable | None]
 _skip_logged: set[str] = set()  # tenants this process has already logged as skipped (no usable Stripe key)
 
 
@@ -101,31 +101,38 @@ def _worker_tenant_ids(db: Session) -> list[str]:
     return sorted(ids)
 
 
-def _skip(tenant_id: str, reason: str) -> None:
+def _skip(tenant_id: str, reason: str, *, seeded: bool) -> None:
+    """Log a skipped tenant once per process. A seeded tenant (or an id without a tenant row) only lacks a gateway
+    when the platform key is missing: a deployment problem, so a WARNING; a self-serve tenant without a key is normal
+    until it connects one."""
     if tenant_id not in _skip_logged:
         _skip_logged.add(tenant_id)
-        log.info("Worker skips tenant %s: %s; its usage stays unclaimed and its invoices are not rechecked until it "
-                 "has a usable Stripe key", tenant_id, reason)
+        log.log(logging.WARNING if seeded else logging.INFO,
+                "Worker skips tenant %s: %s; its usage stays unclaimed and its invoices are not rechecked until it "
+                "has a usable Stripe key", tenant_id, reason)
 
 
-def tenant_gateways(db: Session, resolve: Resolve = gateway_for_tenant) -> list[tuple[str, StripeGateway, str]]:
+def tenant_gateways(db: Session, resolve: Resolve = resolve_gateway) -> list[tuple[str, StripeGateway, str]]:
     """(tenant id, that tenant's own gateway, its meter event name) for every tenant the worker can serve now.
 
-    A tenant that resolves to None (self-serve without a key, unreadable key, seeded without a platform key) or whose
-    resolution raises is skipped, never given another tenant's or the platform's gateway; it is logged once per
-    process by id (exception type only, never its text), and again only after it has been usable in between.
+    A tenant that resolves to no gateway (self-serve without a key, unreadable key, seeded without a platform key) or
+    whose resolution raises is skipped, never given another tenant's or the platform's gateway. Resolution itself is
+    quiet; the skip is logged here once per process by id (exception type only, never its text), and again only
+    after the tenant has been usable in between.
     """
     tenants = {t.id: t for t in db.scalars(select(Tenant))}
     result = []
     for tenant_id in _worker_tenant_ids(db):
+        row = tenants.get(tenant_id)
+        seeded = row is None or row.source == "seeded"
         try:
             gateway = resolve(db, tenant_id)
         except Exception as exc:
             db.rollback()
-            _skip(tenant_id, f"resolving its Stripe gateway failed ({type(exc).__name__})")
+            _skip(tenant_id, f"resolving its Stripe gateway failed ({type(exc).__name__})", seeded=seeded)
             continue
-        if gateway is None:
-            _skip(tenant_id, "no usable Stripe key")
+        if gateway is None or isinstance(gateway, Unavailable):
+            _skip(tenant_id, gateway.reason if gateway is not None else "no usable Stripe key", seeded=seeded)
             continue
         _skip_logged.discard(tenant_id)
         result.append((tenant_id, gateway, meter_event_name(tenants.get(tenant_id))))
@@ -158,7 +165,7 @@ def _tenant_tick(db_factory: Callable[[], Session], tenant_id: str, gateway: Str
 
 
 def tick_all(db_factory: Callable[[], Session], *, now: int, recheck: bool = True, pull: bool = True,
-             resolve: Resolve = gateway_for_tenant) -> dict:
+             resolve: Resolve = resolve_gateway) -> dict:
     """One worker iteration: every servable tenant on its own gateway (one tenant's failure never stops another),
     then the legacy outbox once. `pull`: also pull each self-serve tenant's Stripe events.
     Returns `{"tenants": {id: {pulled, metering, rechecked, redriven}}, "legacy_sent": n}`."""

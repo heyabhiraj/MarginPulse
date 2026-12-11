@@ -197,7 +197,9 @@ class Call(Base):
     billable_units = synonym("billable_minutes")  # unit-neutral name; the column keeps its legacy name
     unit: Mapped[str | None] = mapped_column(String(20))  # minutes|tokens|requests|custom
     raw_quantity: Mapped[int | None] = mapped_column(BigInteger)  # seconds for minutes, else the quantity sent
-    costs_json: Mapped[dict | None] = mapped_column(JSON)  # usage-endpoint rows: component -> micros
+    # usage-endpoint rows: component -> micros. NULL marks a voice row (margin, chain), so an explicit None must be
+    # stored as SQL NULL, never as the JSON text 'null'.
+    costs_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     cost_stt_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_llm_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_tts_micros: Mapped[int] = mapped_column(BigInteger, default=0)

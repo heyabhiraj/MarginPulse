@@ -180,6 +180,52 @@ def test_tick_all_skips_a_tenant_whose_key_cannot_be_read(db, db_factory, tenant
     assert ACME in caplog.text and "sk_test" not in caplog.text
 
 
+def test_worker_resolves_an_unreadable_key_quietly(db, db_factory, tenant, selfserve, monkeypatch, no_skip_memory,
+                                                   caplog):
+    # The worker ticks every 2 s: an unreadable key must not log a WARNING per tick, only one skip line per process.
+    monkeypatch.setattr(stripe_gateway, "build_gateway", lambda key: FakeStripeGateway())
+    monkeypatch.setattr(settings, "stripe_secret_key", "sk_test_platform")
+    connect_key(db, ACME, "sk_test_acme")
+    monkeypatch.setattr(settings, "marginpulse_secret_key", Fernet.generate_key().decode())  # rotated: unreadable
+    with caplog.at_level("DEBUG"):
+        for i in range(3):
+            assert ACME not in tick_all(db_factory, now=NOW + 2 * i)["tenants"]
+    about_acme = [r for r in caplog.records if ACME in r.getMessage()]
+    assert len(about_acme) == 1 and about_acme[0].name == "app.worker"
+    assert "SecretUnreadable" in about_acme[0].getMessage() and "sk_test" not in caplog.text
+
+
+def test_request_path_still_logs_an_unreadable_key(db, selfserve, monkeypatch, caplog):
+    from fastapi import HTTPException
+
+    from app.gateways import RECONNECT, require_gateway
+
+    connect_key(db, ACME, "sk_test_acme")
+    monkeypatch.setattr(settings, "marginpulse_secret_key", Fernet.generate_key().decode())
+    with caplog.at_level("WARNING", logger="app.gateways"), pytest.raises(HTTPException) as err:
+        require_gateway(db, ACME)
+    assert (err.value.status_code, err.value.detail) == (409, RECONNECT)
+    assert ACME in caplog.text and "sk_test" not in caplog.text
+
+
+def test_seeded_tenant_without_platform_key_warns_once(db, db_factory, tenant, monkeypatch, no_skip_memory, caplog):
+    monkeypatch.setattr(settings, "stripe_secret_key", "")
+    add_calls(db, tenant.customers["bluefin"], minutes=30, cost_micros_per_min=60_000, calls=3)
+    with caplog.at_level("INFO", logger="app.worker"):
+        for i in range(3):
+            assert "aurva" not in tick_all(db_factory, now=NOW + 2 * i)["tenants"]
+    about_aurva = [r for r in caplog.records if "aurva" in r.getMessage()]
+    assert len(about_aurva) == 1 and about_aurva[0].levelname == "WARNING"
+    assert "platform" in about_aurva[0].getMessage()
+
+
+def test_selfserve_without_key_is_logged_at_info(db, tenant, selfserve, no_skip_memory, caplog):
+    with caplog.at_level("INFO", logger="app.worker"):
+        tenant_gateways(db, resolve=lambda db, tid: {"aurva": FakeStripeGateway()}.get(tid))
+    [record] = [r for r in caplog.records if ACME in r.getMessage()]
+    assert record.levelname == "INFO"
+
+
 def test_skipped_tenant_is_logged_once_per_process(db, tenant, selfserve, no_skip_memory, caplog):
     P = FakeStripeGateway()
     with caplog.at_level("INFO", logger="app.worker"):

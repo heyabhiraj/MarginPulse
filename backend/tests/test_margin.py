@@ -336,3 +336,21 @@ def test_margin_list_includes_unit(api, selfserve, growth):
 def test_aurva_margin_unit_is_minutes(api, tenant):
     api.login("finance@aurva.example")
     assert api.get("/api/v1/margin/customers").json()["unit"]["price_suffix"] == "/min"
+
+
+def test_voice_row_written_with_explicit_none_costs_counts_as_voice(db, tenant):
+    # costs_json=None must be stored as SQL NULL, not the JSON text 'null', or the row stops counting as voice.
+    from sqlalchemy import text
+
+    from app.margin import customer_snapshot
+    from app.models import Call
+
+    ec = tenant.customers["bluefin"]
+    [call] = add_calls(db, ec, minutes=10, cost_micros_per_min=100_000, calls=1)
+    call.costs_json = None
+    db.commit()
+    assert db.execute(text("SELECT costs_json IS NULL FROM calls WHERE id = :id"), {"id": call.id}).scalar_one() == 1
+    assert db.query(Call).filter(Call.costs_json.is_(None)).count() == 1
+    snap = customer_snapshot(db, ec=ec, policy=db.get(MarginPolicy, "aurva"),
+                             plan=db.get(PricingPlan, ("aurva", "standard")))
+    assert snap.cost_mix_micros_per_min == {"stt": 25_000, "llm": 25_000, "tts": 20_000, "telephony": 30_000}

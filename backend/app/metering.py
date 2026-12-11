@@ -4,7 +4,9 @@
 its calls' `meter_batch_id` before anything is sent (write-ahead). `send_due_batches` then sends each batch as one
 meter event with identifier `mpb_{batch.id}` and keeps resending the same identifier until Stripe acknowledges it.
 Stripe rejects a repeated identifier, which means an earlier send already landed: that counts as sent (ruling
-R-26). Failures back off `min(2**attempts, 300)` s; the 8th failure dead-letters the batch and audits it.
+R-26). Failures back off `min(2**attempts, 300)` s; the 8th failure dead-letters the batch and audits it. A key
+Stripe rejects (revoked, or missing a permission) is not the batch's fault: it consumes no attempt, the batch stays
+due, the rest of that gateway's sends wait for the next tick and the outage is logged once (exception type only).
 
 Every step takes an optional `tenant_id`: the worker runs one tenant at a time on that tenant's own gateway and meter
 event name (self-serve spec §3), so a tenant's calls, clocks and batches never reach another tenant's Stripe key.
@@ -24,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.config import settings
 from app.models import Call, EndCustomer, MeterBatch
-from app.stripe_gateway import DuplicateMeterEvent, StripeGateway
+from app.stripe_gateway import DuplicateMeterEvent, StripeGateway, is_key_rejected
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ MAX_ERROR_CHARS = 1_000
 BOOKKEEPING_RETRY_SECONDS = 30  # delay after our own DB/audit failure (not a Stripe failure)
 CLAIM_LIMIT = 50_000  # calls per claim; any remainder is claimed on the next tick
 _ID_CHUNK = 500  # call ids per UPDATE … WHERE id IN (…)
+KEY_REJECTED = "Stripe rejected the API key; reconnect Stripe. The batch is retried and keeps its attempts."
+_key_rejected_logged: set[str | None] = set()  # tenant ids (None: legacy all-tenant runs) logged this outage
 
 
 @dataclass
@@ -73,9 +77,19 @@ def resolve_clock_times(db: Session, gateway: StripeGateway, *, tenant_id: str |
         try:
             times[clock_id] = int(gateway.customer_now(stripe_customer_id))
         except Exception as exc:
+            if is_key_rejected(exc):  # every other lookup on this key fails the same way
+                _log_key_rejected(tenant_id, exc)
+                break
             log.warning("Test clock %s: time lookup failed (%s); its customers are skipped this tick",
                         clock_id, type(exc).__name__)
     return times
+
+
+def _log_key_rejected(tenant_id: str | None, exc: Exception) -> None:
+    if tenant_id not in _key_rejected_logged:
+        _key_rejected_logged.add(tenant_id)
+        log.warning("Stripe rejected the key of tenant %s (%s): meter delivery waits, no attempt is consumed, until "
+                    "Stripe is reconnected", tenant_id or "(all)", type(exc).__name__)
 
 
 def claim_batches(db: Session, *, now: int, limit: int = CLAIM_LIMIT, clock_times: dict[str, int] | None = None,
@@ -148,6 +162,9 @@ def send_due_batches(db: Session, gateway: StripeGateway, *, event_name: str, no
             log.exception("Meter batch %s: bookkeeping failed; it stays pending and is retried", batch_id)
             _defer(db, batch_id, exc, now=now)
             outcome = "failed"
+        if outcome == "rejected":  # the key itself was refused: every other batch on it would fail the same way
+            report.failed += 1
+            break
         if outcome is not None:
             setattr(report, outcome, getattr(report, outcome) + 1)
     return report
@@ -191,7 +208,12 @@ def _send(db: Session, gateway: StripeGateway, batch: MeterBatch, *, event_name:
     except DuplicateMeterEvent:
         log.info("Meter batch %s was already delivered (duplicate identifier)", batch.identifier)
     except Exception as exc:
+        if is_key_rejected(exc):  # not the batch's fault: keep its attempts, leave it due, never store Stripe's text
+            batch.last_error = f"{type(exc).__name__}: {KEY_REJECTED}"
+            _log_key_rejected(batch.tenant_id, exc)
+            return "rejected"
         return _failed(db, batch, exc, now=now)
+    _key_rejected_logged.discard(batch.tenant_id)
     batch.status = "sent"
     batch.sent_at = datetime.now(timezone.utc)
     batch.last_error = None

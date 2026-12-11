@@ -49,6 +49,12 @@ def is_stripe_error(exc: BaseException) -> bool:
                             MeterEventNotCancellable))
 
 
+def is_key_rejected(exc: BaseException) -> bool:
+    """True when Stripe refused the key itself (revoked or rolled key, or a restricted key missing a permission).
+    Its message echoes the masked key ("sk_test_****…"), so callers store the exception type only."""
+    return isinstance(exc, (stripe.AuthenticationError, stripe.PermissionError, InvalidStripeKey, AccountUnavailable))
+
+
 def is_transient_stripe_error(exc: BaseException) -> bool:
     """True when Stripe couldn't answer right now (network, rate limit, 5xx): retry later, never give up on the work."""
     return isinstance(exc, (stripe.APIConnectionError, stripe.RateLimitError, stripe.APIError))

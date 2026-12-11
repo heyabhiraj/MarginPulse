@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -22,6 +23,9 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 UNKNOWN_COUNTRY = "ZZ"
+STRIPE_CHECK_TTL_SECONDS = 60
+_monotonic = time.monotonic
+_stripe_checks: dict[str, tuple[float, StripeGateway, dict]] = {}  # tenant id -> (expires at, gateway, check)
 
 
 class ModeBody(BaseModel):
@@ -57,6 +61,20 @@ def _stripe_check(gateway: StripeGateway | None) -> dict:
     except Exception:  # noqa: BLE001 - detail is deliberately generic
         log.warning("Stripe account check failed", exc_info=True)
         return {"key": "stripe", "ok": False, "detail": "Stripe rejected the key — check STRIPE_SECRET_KEY"}
+
+
+def _cached_stripe_check(tenant_id: str, gateway: StripeGateway | None) -> dict:
+    """`_stripe_check`, at most once a minute per tenant: the setup page polls every few seconds. Keyed on the
+    gateway object too (one per Stripe key), so a newly connected key is checked at once."""
+    if gateway is None:
+        return _stripe_check(None)
+    now = _monotonic()
+    cached = _stripe_checks.get(tenant_id)
+    if cached is not None and cached[1] is gateway and now < cached[0]:
+        return dict(cached[2])
+    check = _stripe_check(gateway)
+    _stripe_checks[tenant_id] = (now + STRIPE_CHECK_TTL_SECONDS, gateway, check)
+    return dict(check)
 
 
 def _bootstrap_checks(policy: MarginPolicy, plans: dict[str, PricingPlan]) -> tuple[dict, dict]:
@@ -107,11 +125,11 @@ def setup_status(gateway: StripeGateway | None = Depends(get_optional_gateway), 
 
     tenant = db.get(Tenant, tid)
     if tenant is not None and tenant.source != "seeded":
-        stripe_check = (_stripe_check(gateway) if tenant.stripe_key_enc
+        stripe_check = (_cached_stripe_check(tid, gateway) if tenant.stripe_key_enc
                         else {"key": "stripe", "ok": False, "detail": "Connect your Stripe test key"})
         meter_check, plans_check = _plan_builder_checks(tenant, policy, plans)
     else:
-        stripe_check = _stripe_check(gateway)
+        stripe_check = _cached_stripe_check(tid, gateway)
         meter_check, plans_check = _bootstrap_checks(policy, plans)
     checks = [
         stripe_check,
