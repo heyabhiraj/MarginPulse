@@ -1,16 +1,20 @@
 """Event pull for self-serve tenants (self-serve spec §3, Review Focus 2): Stripe events are pulled per tenant with
 that tenant's own gateway, processed oldest first, and the cursor moves only past events that were processed."""
 
+import json
 import logging
 
 import pytest
+import stripe
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
-from app import stripe_gateway, webhooks
+from app import event_pull, stripe_gateway, webhooks
 from app.config import settings
-from app.event_pull import PullReport, format_cursor, parse_cursor, pull_tenant_events
-from app.models import BillingEvent, EndCustomer, InvoiceVerification, StripeCustomer, Tenant, TenantBilling
+from app.event_pull import LOOKBACK_SECONDS, PullReport, format_cursor, parse_cursor, pull_tenant_events
+from app.models import (AuditEvent, BillingEvent, EndCustomer, InvoiceVerification, StripeCustomer, Tenant,
+                        TenantBilling)
 from app.stripe_gateway import PULLED_EVENT_TYPES
 from app.webhooks import event_tenant, handle_event, process_event
 from app.worker import tick_all
@@ -26,6 +30,12 @@ NOW = ts("2027-01-10") + 900
 @pytest.fixture()
 def db_factory(db_engine):
     return sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False)
+
+
+@pytest.fixture(autouse=True)
+def fresh_failure_counters(monkeypatch):
+    """The worker keeps failure counters in memory; every test starts with none."""
+    monkeypatch.setattr(event_pull, "_failures", {})
 
 
 class Handled(list):
@@ -85,7 +95,8 @@ def test_pull_processes_oldest_first_and_moves_cursor(db, selfserve, fake_stripe
     assert handled == ["evt_1", "evt_2", "evt_3"] and _tenant(db).event_cursor == "102:evt_3"
     assert report == PullReport(processed=3, skipped=0, failed_event_id=None)
     assert handled.scopes == [TID, TID, TID]
-    assert kwargs_of(fake_stripe, "list_events_since") == {"created_gte": 99, "types": list(PULLED_EVENT_TYPES)}
+    assert kwargs_of(fake_stripe, "list_events_since") == {"created_gte": 99 - LOOKBACK_SECONDS,
+                                                           "types": list(PULLED_EVENT_TYPES)}
     assert _recorded(db) == {"evt_1", "evt_2", "evt_3"}
 
 
@@ -112,7 +123,7 @@ def test_failing_event_stops_page_and_is_retried_next_tick(db, selfserve, fake_s
 
     r2 = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW)
     assert r2.processed == 2 and _tenant(db).event_cursor == "102:evt_3"
-    assert r2.failed_event_id is None
+    assert r2.failed_event_id is None and event_pull._failures == {}  # a later success clears the failure count
     assert handled == ["evt_1", "evt_2", "evt_3"]  # the failed event first, nothing after it skipped, evt_1 not redone
     assert _recorded(db) == {"evt_1", "evt_2", "evt_3"}
 
@@ -152,7 +163,7 @@ def test_other_tenants_unaffected_by_failure(db_engine, selfserve, monkeypatch):
     assert handled == [(TID, "evt_1"), (BETA, "evt_b1"), (BETA, "evt_b2"), (BETA, "evt_b3")]
     assert result["tenants"][TID]["pulled"] == {"processed": 1, "skipped": 0, "failed_event_id": "evt_2"}
     assert result["tenants"][BETA]["pulled"] == {"processed": 3, "skipped": 0, "failed_event_id": None}
-    assert all(kw["created_gte"] == 99 for name, kw in beta.calls if name == "list_events_since")
+    assert all(kw["created_gte"] == 39 for name, kw in beta.calls if name == "list_events_since")
 
 
 def test_duplicate_event_is_skipped_and_cursor_advances(db, selfserve, fake_stripe, handled):
@@ -211,20 +222,20 @@ def test_unreadable_cursor_is_noop(db, selfserve, fake_stripe):
 
 
 def test_pull_lists_from_the_cursor_second_and_does_not_redo_the_cursor_event(db, selfserve, fake_stripe, handled):
-    """Several events can share a second: the pull asks from that second again; the cursor's own event is not redone
-    and an event of the same second that was already recorded is dropped by the event-id dedupe."""
+    """Several events can share a second: the pull asks again from a minute before the cursor second; the cursor's own
+    event is not redone and events already recorded are dropped by the event-id dedupe (and not counted again)."""
     _invoice_event(fake_stripe, "evt_0", 99)
     _invoice_event(fake_stripe, "evt_a", 100)
     _invoice_event(fake_stripe, "evt_b", 100)
     _invoice_event(fake_stripe, "evt_c", 100)
-    db.add(BillingEvent(stripe_event_id="evt_a", event_type="invoice.created", status="received"))
-    db.add(BillingEvent(stripe_event_id="evt_b", event_type="invoice.created", status="received"))
+    for event_id in ("evt_0", "evt_a", "evt_b"):
+        db.add(BillingEvent(stripe_event_id=event_id, event_type="invoice.created", status="received"))
     db.commit()
     _cursor(db, value="100:evt_b")
     report = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW)
-    assert kwargs_of(fake_stripe, "list_events_since")["created_gte"] == 100
+    assert kwargs_of(fake_stripe, "list_events_since")["created_gte"] == 100 - LOOKBACK_SECONDS
     assert handled == ["evt_c"] and _tenant(db).event_cursor == "100:evt_c"
-    assert report == PullReport(processed=1, skipped=1, failed_event_id=None)  # evt_a: duplicate
+    assert report == PullReport(processed=1, skipped=0, failed_event_id=None)  # evt_0, evt_a: seen before the cursor
 
 
 def test_an_event_listed_before_the_cursor_never_moves_it_back(db, selfserve, fake_stripe, handled):
@@ -233,7 +244,7 @@ def test_an_event_listed_before_the_cursor_never_moves_it_back(db, selfserve, fa
     db.add(BillingEvent(stripe_event_id="evt_a", event_type="invoice.created", status="received"))
     db.commit()
     _cursor(db, value="100:evt_b")
-    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW) == PullReport(skipped=1)
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW) == PullReport()
     assert handled == [] and _tenant(db).event_cursor == "100:evt_b"
 
 
@@ -394,7 +405,7 @@ def test_tick_all_pulls_only_selfserve_tenants_on_their_own_key(db, db_factory, 
     connect_key(db, TID, "sk_test_acme")
     _cursor(db)
     tick_all(db_factory, now=NOW + 5)
-    assert kwargs_of(built["sk_test_acme"], "list_events_since") == {"created_gte": 99,
+    assert kwargs_of(built["sk_test_acme"], "list_events_since") == {"created_gte": 39,
                                                                      "types": list(PULLED_EVENT_TYPES)}
     assert not any(n == "list_events_since" for n, _ in built["sk_test_platform"].calls)
 
@@ -415,3 +426,155 @@ def test_a_failing_list_call_is_isolated(db, db_factory, selfserve, fake_stripe)
 
 def test_event_pull_interval_setting():
     assert settings.event_pull_seconds == 5
+
+
+# --- fix round 1: bounded skip of a permanently failing event, lookback ----------------------------------------
+
+def _always_failing(monkeypatch, event_id: str, exc: Exception) -> list[str]:
+    """`event_id` always raises `exc`; every other event is handled (ids recorded)."""
+    handled: list[str] = []
+
+    def handler(db, gateway, event, *, now, tenant_id=None):
+        if event["id"] == event_id:
+            raise exc
+        handled.append(event["id"])
+        return "ignored"
+
+    monkeypatch.setattr(webhooks, "handle_event", handler)
+    return handled
+
+
+def _missing(message="No such invoice: 'in_evt_2'; secret sk_test_leak"):
+    return stripe.InvalidRequestError(message, "id", code="resource_missing")
+
+
+def test_permanent_failure_is_retried_below_the_attempt_limit(db, selfserve, fake_stripe, monkeypatch, caplog):
+    _cursor(db)
+    _three_acme_events(fake_stripe)
+    handled = _always_failing(monkeypatch, "evt_2", _missing())
+    n, window = settings.event_skip_after_attempts, settings.event_skip_after_seconds
+    with caplog.at_level(logging.WARNING, logger="app.event_pull"):
+        for attempt in range(n - 1):  # long past the time window, but too few attempts
+            report = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + attempt * 10 * window)
+            assert report.failed_event_id == "evt_2"
+    assert _tenant(db).event_cursor == "100:evt_1" and handled == ["evt_1"]
+    assert _recorded(db) == {"evt_1"} and db.scalar(select(AuditEvent)) is None
+    assert len(caplog.records) == 1  # logged on the first failure (and every Nth), not every tick
+
+
+def test_permanent_failure_is_retried_within_the_time_window(db, selfserve, fake_stripe, monkeypatch):
+    _cursor(db)
+    _three_acme_events(fake_stripe)
+    handled = _always_failing(monkeypatch, "evt_2", _missing())
+    n, window = settings.event_skip_after_attempts, settings.event_skip_after_seconds
+    for _ in range(n + 3):  # plenty of attempts, all within the window
+        assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW).failed_event_id == "evt_2"
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + window - 1).failed_event_id == "evt_2"
+    assert _tenant(db).event_cursor == "100:evt_1" and handled == ["evt_1"] and _recorded(db) == {"evt_1"}
+
+
+def test_permanent_failure_is_skipped_after_bounded_retries(db, selfserve, fake_stripe, monkeypatch, caplog):
+    _cursor(db)
+    _three_acme_events(fake_stripe)
+    handled = _always_failing(monkeypatch, "evt_2", _missing())
+    n, window = settings.event_skip_after_attempts, settings.event_skip_after_seconds
+    for attempt in range(n - 1):
+        pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + attempt)
+    with caplog.at_level(logging.WARNING, logger="app.event_pull"):
+        report = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + window)  # attempt N, window passed
+    assert report == PullReport(processed=1, skipped=1, failed_event_id=None)
+    assert handled == ["evt_1", "evt_3"]  # the events after it are processed in the same pull
+    assert _tenant(db).event_cursor == "102:evt_3"
+    skipped = db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == "evt_2"))
+    assert (skipped.status, skipped.event_type, skipped.data_json, skipped.customer_id) == (
+        "skipped", "invoice.created", "{}", None)
+    audit = db.scalar(select(AuditEvent).where(AuditEvent.action == "stripe.event_skipped"))
+    assert (audit.tenant_id, audit.actor, audit.actor_kind) == (TID, "event_pull", "system")
+    assert json.loads(audit.details_json) == {"event_id": "evt_2", "type": "invoice.created",
+                                              "error_type": "InvalidRequestError", "attempts": n}
+    for text in (audit.details_json, caplog.text):
+        assert "sk_test" not in text and "No such invoice" not in text  # never the exception text
+    assert "evt_2" in caplog.text
+    assert event_pull._failures == {}
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + window + 5) == PullReport()
+
+
+@pytest.mark.parametrize("exc", [
+    stripe.RateLimitError("Too many requests"),
+    stripe.APIConnectionError("Network down"),
+    stripe.APIError("Stripe 500"),
+    OperationalError("SELECT 1", {}, Exception("database is locked")),
+], ids=["rate_limit", "connection", "api_5xx", "db_operational"])
+def test_transient_failures_are_never_skipped(db, selfserve, fake_stripe, monkeypatch, exc):
+    _cursor(db)
+    _three_acme_events(fake_stripe)
+    handled = _always_failing(monkeypatch, "evt_2", exc)
+    window = settings.event_skip_after_seconds
+    for attempt in range(3 * settings.event_skip_after_attempts):
+        report = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + attempt * 2 * window)
+        assert report.failed_event_id == "evt_2"
+    assert _tenant(db).event_cursor == "100:evt_1" and handled == ["evt_1"]
+    assert _recorded(db) == {"evt_1"} and db.scalar(select(AuditEvent)) is None
+
+
+def test_a_webhook_copy_of_a_skipped_event_is_a_duplicate(db, selfserve, fake_stripe, monkeypatch):
+    _cursor(db)
+    ev = _invoice_event(fake_stripe, "evt_2", 101)
+    _always_failing(monkeypatch, "evt_2", _missing())
+    for attempt in range(settings.event_skip_after_attempts):
+        pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + attempt * settings.event_skip_after_seconds)
+    assert _tenant(db).event_cursor == "101:evt_2"
+    platform = FakeStripeGateway()
+    assert process_event(db, platform, ev, now=NOW, tenant_id=None) == "duplicate"
+    assert process_event(db, fake_stripe, ev, now=NOW, tenant_id=TID) == "duplicate"
+    assert platform.calls == []
+
+
+def test_a_skipped_lookback_event_never_moves_the_cursor_back(db, selfserve, fake_stripe, monkeypatch):
+    _invoice_event(fake_stripe, "evt_late", 95)
+    _invoice_event(fake_stripe, "evt_1", 100)
+    db.add(BillingEvent(stripe_event_id="evt_1", event_type="invoice.created", status="received"))
+    db.commit()
+    _cursor(db, value="100:evt_1")
+    _always_failing(monkeypatch, "evt_late", _missing())
+    for attempt in range(settings.event_skip_after_attempts):
+        pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW + attempt * settings.event_skip_after_seconds)
+    assert db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == "evt_late")).status == "skipped"
+    assert _tenant(db).event_cursor == "100:evt_1"
+
+
+def test_lookback_processes_a_late_visible_event_once(db, selfserve, fake_stripe, handled):
+    _cursor(db)
+    _invoice_event(fake_stripe, "evt_1", 100)
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW).processed == 1
+    assert _tenant(db).event_cursor == "100:evt_1"
+    _invoice_event(fake_stripe, "evt_late", 100 - LOOKBACK_SECONDS)  # became visible after the cursor passed it
+    _invoice_event(fake_stripe, "evt_too_old", 100 - LOOKBACK_SECONDS - 1)
+    report = pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW)
+    assert kwargs_of(fake_stripe, "list_events_since")["created_gte"] == 100 - LOOKBACK_SECONDS
+    assert report == PullReport(processed=1) and handled == ["evt_1", "evt_late"]
+    assert _tenant(db).event_cursor == "100:evt_1"  # the cursor never moves back
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW) == PullReport()  # processed once
+    assert handled == ["evt_1", "evt_late"] and _recorded(db) == {"evt_1", "evt_late"}
+
+
+def test_lookback_before_a_new_cursor_never_moves_it_back_in_time(db, selfserve, fake_stripe, handled):
+    """At connect the cursor is "<connected at>:"; an earlier event in the lookback is processed (deduped) but the
+    cursor stays at the connect second until an event at or after it is processed."""
+    _cursor(db, value="100:")
+    _invoice_event(fake_stripe, "evt_before", 70)
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW) == PullReport(processed=1)
+    assert _tenant(db).event_cursor == "100:"
+    _invoice_event(fake_stripe, "evt_after", 101)
+    assert pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW) == PullReport(processed=1)
+    assert _tenant(db).event_cursor == "101:evt_after" and handled == ["evt_before", "evt_after"]
+
+
+def test_lookback_never_lists_before_zero(db, selfserve, fake_stripe):
+    _cursor(db, value="10:")
+    pull_tenant_events(db, fake_stripe, tenant_id=TID, now=NOW)
+    assert kwargs_of(fake_stripe, "list_events_since")["created_gte"] == 0
+
+
+def test_skip_settings_defaults():
+    assert settings.event_skip_after_attempts == 5 and settings.event_skip_after_seconds == 120

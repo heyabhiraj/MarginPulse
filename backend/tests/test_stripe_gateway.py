@@ -488,3 +488,12 @@ def test_pulled_event_types_fit_stripe_limit():
     assert len(set(stripe_gateway.PULLED_EVENT_TYPES)) == len(stripe_gateway.PULLED_EVENT_TYPES)
     assert {"invoice.created", "checkout.session.completed", "customer.subscription.updated",
             "billing.alert.triggered"} <= set(stripe_gateway.PULLED_EVENT_TYPES)
+
+
+def test_is_transient_stripe_error():
+    for exc in (stripe.APIConnectionError("down"), stripe.RateLimitError("slow down"), stripe.APIError("500")):
+        assert stripe_gateway.is_transient_stripe_error(exc), type(exc).__name__
+    for exc in (stripe.InvalidRequestError("No such invoice", "id", code="resource_missing"),
+                stripe.AuthenticationError("bad key"), stripe.PermissionError("restricted"),
+                RuntimeError("boom"), KeyError("in_1")):
+        assert not stripe_gateway.is_transient_stripe_error(exc), type(exc).__name__

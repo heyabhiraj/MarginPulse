@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     verification_recheck_seconds: int = Field(default=30, gt=0)
     verification_max_wait_seconds: int = Field(default=3000, gt=0)
     event_pull_seconds: int = Field(default=5, gt=0)  # how often the worker pulls each self-serve tenant's events
+    # A pulled event that keeps failing with a permanent error is skipped (recorded + audited) once it has failed at
+    # least this many times over at least this many seconds; transient Stripe and database errors are never skipped.
+    event_skip_after_attempts: int = Field(default=5, gt=0)
+    event_skip_after_seconds: int = Field(default=120, gt=0)
     demo_sales_email: str = "sales@aurva.example"
     demo_sales_password: str = Field(default="mp_demo_password_change_me", min_length=12)
     stripe_meter_event_name: str = "marginpulse_usage"

@@ -44,6 +44,11 @@ def is_stripe_error(exc: BaseException) -> bool:
     return isinstance(exc, (stripe.StripeError, InvalidStripeKey, AccountUnavailable, DuplicateMeterEvent))
 
 
+def is_transient_stripe_error(exc: BaseException) -> bool:
+    """True when Stripe couldn't answer right now (network, rate limit, 5xx): retry later, never give up on the work."""
+    return isinstance(exc, (stripe.APIConnectionError, stripe.RateLimitError, stripe.APIError))
+
+
 @dataclass(frozen=True)
 class SubscriptionInfo:
     id: str
