@@ -190,3 +190,34 @@ def test_network_error_message_never_contains_key(monkeypatch):
         mp.record_calls([rec(1)])
     assert "secret-key-123" not in str(ei.value)
     assert ei.value.status is None
+
+
+def usage_ev(i):
+    return {"event_id": f"e{i}", "customer": "x", "occurred_at": "2026-01-01T00:00:00Z", "quantity": 1000,
+            "costs": {"llm": "0.01"}}
+
+
+def usage_ok(body):
+    return {"results": [{"event_id": e["event_id"], "status": "accepted", "billable_units": 1000, "error": None}
+                        for e in body["events"]]}
+
+
+def test_record_usage_posts_events_in_chunks_of_500():
+    srv, state = make_server(lambda n, b: (200, usage_ok(b), {}))
+    mp = MarginPulse("k", base_url=f"http://127.0.0.1:{srv.server_port}", sleep=lambda s: None)
+    results = mp.record_usage([usage_ev(i) for i in range(1001)])
+    srv.shutdown()
+    assert len(results) == 1001
+    assert [r["path"] for r in state["requests"]] == ["/api/v1/usage"] * 3
+    assert [len(r["body"]["events"]) for r in state["requests"]] == [500, 500, 1]
+    assert state["requests"][0]["key"] == "k"
+    assert mp.record_usage([]) == []
+
+
+def test_record_usage_retries_on_503():
+    srv, state = make_server(lambda n, b: (503, {}, {}) if n == 0 else (200, usage_ok(b), {}))
+    sleeps = []
+    mp = MarginPulse("secret-key-123", base_url=f"http://127.0.0.1:{srv.server_port}", sleep=sleeps.append)
+    assert len(mp.record_usage([usage_ev(1)])) == 1
+    srv.shutdown()
+    assert sleeps == [0.5] and len(state["requests"]) == 2

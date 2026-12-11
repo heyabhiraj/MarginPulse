@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, BigInteger, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.database import Base
 
@@ -192,6 +192,10 @@ class Call(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     duration_seconds: Mapped[int] = mapped_column(Integer)
     billable_minutes: Mapped[int] = mapped_column(BigInteger)
+    billable_units = synonym("billable_minutes")  # unit-neutral name; the column keeps its legacy name
+    unit: Mapped[str | None] = mapped_column(String(20))  # minutes|tokens|requests|custom
+    raw_quantity: Mapped[int | None] = mapped_column(BigInteger)  # seconds for minutes, else the quantity sent
+    costs_json: Mapped[dict | None] = mapped_column(JSON)  # usage-endpoint rows: component -> micros
     cost_stt_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_llm_micros: Mapped[int] = mapped_column(BigInteger, default=0)
     cost_tts_micros: Mapped[int] = mapped_column(BigInteger, default=0)

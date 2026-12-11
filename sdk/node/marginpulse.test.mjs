@@ -77,3 +77,14 @@ test("apiKey is trimmed, bad keys rejected without echo, network errors never le
   const mp = new MarginPulse({ apiKey: "secret-key-123", fetch: bad, sleep: async () => {} });
   await assert.rejects(() => mp.recordCalls([rec(1)]), (e) => !e.message.includes("secret-key-123"));
 });
+
+test("recordUsage chunks and posts to /api/v1/usage", async () => {
+  const ev = (i) => ({ event_id: `e${i}`, customer: "x", occurred_at: "2026-01-01T00:00:00Z", quantity: 1000, costs: { llm: "0.01" } });
+  const f = fakeFetch((n, b) => (n === 0 ? json(503, {}) : json(200, { results: b.events.map((e) => ({ event_id: e.event_id, status: "accepted", billable_units: 1000, error: null })) })));
+  const mp = new MarginPulse({ apiKey: "k", baseUrl: "http://x/", fetch: f, sleep: async () => {} });
+  const results = await mp.recordUsage(Array.from({ length: 1001 }, (_, i) => ev(i)));
+  assert.equal(results.length, 1001);
+  assert.deepEqual(f.requests.map((r) => r.body.events.length), [500, 500, 500, 1]);
+  assert.ok(f.requests.every((r) => r.url === "http://x/api/v1/usage"));
+  assert.deepEqual(await mp.recordUsage([]), []);
+});

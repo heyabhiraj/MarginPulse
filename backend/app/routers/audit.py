@@ -17,7 +17,7 @@ router = APIRouter()
 KIND_PREFIXES = {
     "decisions": ("deal.",),
     "invoices": ("invoice.",),
-    "calls": ("calls.", "meter.", "demo."),
+    "calls": ("calls.", "usage.", "meter.", "demo."),
     "settings": ("policy.", "checkout.", "customer.", "tenant.", "team.", "stripe.", "plan."),
 }
 
