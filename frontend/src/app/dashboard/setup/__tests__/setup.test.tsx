@@ -758,3 +758,58 @@ describe("Demo console (S7)", () => {
     await waitFor(() => expect(within(toasts).getByRole("link", { name: /Open/ }).getAttribute("href")).toBe(url));
   });
 });
+
+
+// --- Team card (Task 14) ----------------------------------------------------------------------------------
+
+const TEAM = "GET /api/v1/team";
+const ADD_MEMBER = "POST /api/v1/team";
+const MEMBERS = {
+  members: [
+    { email: "finance@aurva.example", role: "finance_admin", created_at: "2026-12-01T00:00:00" },
+    { email: "sales@aurva.example", role: "deal_desk", created_at: "2026-12-02T00:00:00" },
+  ],
+};
+
+describe("Team card", () => {
+  it("lists members with their roles", async () => {
+    mockApi(setupRoutes({ [TEAM]: { body: MEMBERS } }));
+    renderSetup();
+    const card = (await screen.findByRole("heading", { name: "Team" })).closest("section") as HTMLElement;
+    await waitFor(() => expect(within(card).getByText("sales@aurva.example")).toBeTruthy());
+    expect(within(card).getByText("finance@aurva.example")).toBeTruthy();
+    expect(within(card).getByText("Finance admin")).toBeTruthy();
+    expect(within(card).getByText("Deal desk")).toBeTruthy();
+  });
+
+  it("shows the temporary password once, with Copy and the once-only sentence", async () => {
+    const fetchMock = mockApi(
+      setupRoutes({
+        [TEAM]: { body: MEMBERS },
+        [ADD_MEMBER]: { status: 201, body: { email: "ops@acme.example", role: "deal_desk", temporary_password: "Tmp-pass-1234" } },
+      }),
+    );
+    const writeText = vi.fn(async () => undefined);
+    setClipboard(writeText);
+    renderSetup();
+    fireEvent.click(await screen.findByRole("button", { name: "Add teammate" }));
+    fireEvent.change(screen.getByLabelText("Teammate email"), { target: { value: "ops@acme.example" } });
+    fireEvent.change(screen.getByLabelText("Role"), { target: { value: "deal_desk" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("Tmp-pass-1234")).toBeTruthy();
+    expect(screen.getByText("Share this temporary password now. It won't be shown again.")).toBeTruthy();
+    expect(callsTo(fetchMock, ADD_MEMBER)).toEqual([{ email: "ops@acme.example", role: "deal_desk" }]);
+    const card = screen.getByRole("heading", { name: "Team" }).closest("section") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
+    await flush();
+    expect(writeText).toHaveBeenCalledWith("Tmp-pass-1234");
+    expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
+  });
+
+  it("gives a deal desk user no Add teammate button", async () => {
+    mockApi(setupRoutes({ [ME]: { body: SALES }, [TEAM]: { body: MEMBERS } }));
+    renderSetup();
+    await waitFor(() => expect(screen.getByText("sales@aurva.example")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Add teammate" })).toBeNull();
+  });
+});

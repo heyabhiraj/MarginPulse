@@ -10,6 +10,7 @@ import { EmptyState } from "../../../../components/EmptyState";
 import { Icon } from "../../../../components/Icon";
 import { SegmentedControl, type SegmentOption } from "../../../../components/SegmentedControl";
 import { useToast } from "../../../../components/Toast";
+import { TeamCard } from "./TeamCard";
 import { getPlans, getSetupStatus, setMode, syncStripe, toApiError } from "../../../../lib/api";
 import { feeLine, tierLine } from "../../../../lib/plans";
 import type { EnforcementMode, Plan, SetupCheck, SetupStatus } from "../../../../lib/types";
@@ -342,6 +343,7 @@ export function SetupScreen() {
             <h2 id={`${ids}-hooks`}>Webhooks</h2>
             {webhooks.length ? <CheckList checks={webhooks} /> : <p>No webhook check reported.</p>}
           </section>
+          <TeamCard finance={finance} />
           <section className="card side-checkout" aria-labelledby={`${ids}-new`}>
             <h2 id={`${ids}-new`}>New customer</h2>
             <p>Send a Stripe Checkout link. The customer appears on Margin Pulse as soon as they pay.</p>

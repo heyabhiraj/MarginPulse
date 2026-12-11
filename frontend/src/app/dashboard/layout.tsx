@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { AppShell } from "../../components/AppShell";
@@ -130,6 +131,9 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
             </button>
           </form>
           <div className="login-demo">
+            <p>
+              <Link href="/register">New company? Create a workspace</Link>
+            </p>
             <p>Local demo accounts (finance admin and deal desk) are listed in the setup guide.</p>
           </div>
         </div>
