@@ -66,10 +66,11 @@ export default function Home() {
             MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.
           </p>
           <div className="hero-actions">
-            <a className="home-button home-button-dark" href="/dashboard">Explore the dashboard <span aria-hidden="true">→</span></a>
+            <a className="home-button home-button-dark" href="/dashboard">Try the live demo <span aria-hidden="true">→</span></a>
             <a className="hero-secondary" href="#platform">See how it works <span aria-hidden="true">↓</span></a>
           </div>
           <p className="hero-note"><span aria-hidden="true">✳</span> Built for vendors that bill US and UK contact centers per minute through Stripe.</p>
+          <p className="hero-note"><span aria-hidden="true">✳</span> Live demo runs in a Stripe sandbox with fictional data. Sign in as <strong>finance@aurva.example</strong>; the email is prefilled.</p>
         </div>
 
         <div className="hero-visual" aria-label="Illustrative Margin Pulse preview">
