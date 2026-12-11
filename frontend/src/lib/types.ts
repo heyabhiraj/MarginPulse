@@ -378,5 +378,28 @@ export type DemoStripeSyncRow = {
   injected_minutes: number;
   /** stripe == ledger + injected and nothing pending — the backend's verdict; the console gates on it alone. */
   ok: boolean;
+  /** Identifiers MarginPulse itself injected that Stripe can still cancel (empty when none / not allowed). */
+  cancellable?: CancellableUsage[];
+  cancel_allowed?: boolean;
+  end_customer_id?: string;
+  reason?: string | null;
 };
 export type DemoStripeSync = { customers: DemoStripeSyncRow[] };
+
+/** A usage identifier MarginPulse recorded that Stripe can still withdraw (24 h window, before the period closes). */
+export type CancellableUsage = { identifier: string; units: number };
+/** `GET /usage/reconcile` rows (backend/app/reconcile.py): the ledger vs Stripe per end customer. */
+export type ReconcileRow = {
+  end_customer_id: string;
+  external_ref: string;
+  name: string;
+  ledger_units: number;
+  stripe_units: number;
+  pending_units: number;
+  surplus_units: number;
+  cancellable: CancellableUsage[];
+  cancel_allowed: boolean;
+  reason: string | null;
+};
+export type Reconcile = { customers: ReconcileRow[]; note: string };
+export type CancelResult = { cancelled: string[]; note?: string };

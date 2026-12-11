@@ -899,3 +899,108 @@ describe("Team card", () => {
     expect(screen.getByLabelText("Teammate email").getAttribute("aria-describedby")).toBe(alert.id);
   });
 });
+
+// --- Cancel at source (Task 20) ---------------------------------------------------------------------------
+
+const CANCEL = "POST /api/v1/usage/cancel-at-source";
+const RECONCILE = "GET /api/v1/usage/reconcile";
+const NOTE = "Stripe takes about 90 seconds to reflect a cancellation.";
+
+function tenantWith(cancel: boolean, source: "seeded" | "self_serve" = "seeded") {
+  return {
+    id: "aurva", name: "Aurva", source, usage_unit: null, unit_label: null, per: 1, price_suffix: "/min",
+    singular: "minute", plural: "minutes", stripe_connected: true, stripe_account_id: null,
+    features: { cancel_at_source: cancel, usage_alerts: false, quotes: false },
+  };
+}
+const meWith = (cancel: boolean, source: "seeded" | "self_serve" = "seeded"): Route => ({
+  body: { ...FINANCE, tenant: tenantWith(cancel, source) },
+});
+const CAN = [{ identifier: "mp-inject-1", units: 20 }];
+const injectedRow = (extra: Partial<DemoStripeSyncRow> = {}): DemoStripeSyncRow => ({
+  ...row("Bluefin Health", "cc_bluefin", 40_120, 40_140, 0, 20),
+  end_customer_id: "ec_bluefin",
+  cancellable: CAN,
+  cancel_allowed: true,
+  ...extra,
+});
+const CANCEL_BTN = /Cancel at source/;
+
+async function checkedConsole(routes: Record<string, Route>) {
+  const api = mockApi({ [PROGRESS]: { body: DONE }, ...routes });
+  renderConsole();
+  await flush();
+  fireEvent.click(button(CHECK));
+  await flush();
+  return api;
+}
+
+describe("Cancel at source", () => {
+  it("Demo console: cancels the injected identifier, toasts the 90 s note and re-checks Stripe", async () => {
+    let checks = 0;
+    const api = await checkedConsole({
+      [ME]: meWith(true),
+      [STRIPE_SYNC]: () => ({ body: { customers: [checks++ === 0 ? injectedRow() : injectedRow({ cancellable: [], cancel_allowed: false, ok: false })] } }),
+      [CANCEL]: { body: { cancelled: ["mp-inject-1"], note: NOTE } },
+    });
+    fireEvent.click(button(CANCEL_BTN));
+    await flush();
+    expect(callsTo(api, CANCEL)).toEqual([{ end_customer_id: "ec_bluefin", identifiers: ["mp-inject-1"] }]);
+    expect(screen.getByText("Cancelled at Stripe")).toBeTruthy();
+    expect(document.body.textContent).toContain("about 90 seconds");
+    expect(callsTo(api, STRIPE_SYNC).length).toBe(2); // re-checked, not assumed
+  });
+
+  it("Demo console: cancel_allowed=false disables the button and puts the reason in the tooltip", async () => {
+    const api = await checkedConsole({
+      [ME]: meWith(true),
+      [STRIPE_SYNC]: {
+        body: { customers: [injectedRow({ cancel_allowed: false, reason: "The period has closed. Use an invoice correction instead." })] },
+      },
+      [CANCEL]: { body: { cancelled: [] } },
+    });
+    const btn = button(CANCEL_BTN);
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(btn.getAttribute("title")).toBe("The period has closed. Use an invoice correction instead.");
+    fireEvent.click(btn);
+    await flush();
+    expect(callsTo(api, CANCEL)).toHaveLength(0);
+  });
+
+  it("Demo console: no button when the flag is off", async () => {
+    await checkedConsole({ [ME]: meWith(false), [STRIPE_SYNC]: { body: { customers: [injectedRow()] } } });
+    expect(screen.queryByRole("button", { name: CANCEL_BTN })).toBeNull();
+  });
+
+  it("Setup: self-serve Usage reconciliation card cancels a surplus identifier", async () => {
+    const rec = {
+      customers: [{
+        end_customer_id: "ec_acme", external_ref: "cc_acme", name: "Acme Legal", ledger_units: 100, stripe_units: 120,
+        pending_units: 0, surplus_units: 20, cancellable: CAN, cancel_allowed: true, reason: null,
+      }],
+      note: NOTE,
+    };
+    const api = mockApi(setupRoutes({
+      [ME]: meWith(true, "self_serve"),
+      [RECONCILE]: { body: rec },
+      [CANCEL]: { body: { cancelled: ["mp-inject-1"] } },
+    }));
+    renderSetup();
+    const card = (await screen.findByRole("heading", { name: "Usage reconciliation" })).closest("section") as HTMLElement;
+    expect(card.textContent).toContain("Acme Legal");
+    fireEvent.click(await within(card).findByRole("button", { name: CANCEL_BTN }));
+    await flush();
+    expect(callsTo(api, CANCEL)).toEqual([{ end_customer_id: "ec_acme", identifiers: ["mp-inject-1"] }]);
+    expect(screen.getByText("Cancelled at Stripe")).toBeTruthy();
+    expect(document.body.textContent).toContain("about 90 seconds");
+  });
+
+  it("Setup: no card, and no reconcile request, when the flag is off or the tenant is seeded", async () => {
+    const api = mockApi(setupRoutes({ [ME]: meWith(false, "self_serve"), [RECONCILE]: { body: { customers: [], note: NOTE } } }));
+    renderSetup();
+    await screen.findByText("Waiting for your first call…");
+    await flush();
+    expect(screen.queryByRole("heading", { name: "Usage reconciliation" })).toBeNull();
+    expect(callsTo(api, RECONCILE)).toHaveLength(0);
+  });
+});

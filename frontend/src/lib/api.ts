@@ -10,6 +10,7 @@ import type {
   AuditKind,
   AuditList,
   AuditVerify,
+  CancelResult,
   CheckoutLinkBody,
   Deal,
   DealList,
@@ -29,6 +30,7 @@ import type {
   Plan,
   PlanBody,
   PlanList,
+  Reconcile,
   RegisterBody,
   Role,
   SetupStatus,
@@ -203,4 +205,7 @@ export const demoProgress = () => api<DemoProgress>("/demo/progress");
 export const demoStripeSync = () => api<DemoStripeSync>("/demo/stripe-sync");
 export const demoInjectDuplicate = (endCustomerId: string, minutes = 20) =>
   post<{ identifier: string; minutes: number }>("/demo/inject-duplicate", { end_customer_id: endCustomerId, minutes });
+export const getReconcile = () => api<Reconcile>("/usage/reconcile");
+export const cancelAtSource = (endCustomerId: string, identifiers: string[]) =>
+  post<CancelResult>("/usage/cancel-at-source", { end_customer_id: endCustomerId, identifiers });
 export const demoAdvanceClock = () => post<{ advanced_to: number }>("/demo/advance-clock");
