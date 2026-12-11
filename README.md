@@ -37,7 +37,7 @@ Any SaaS company can also run MarginPulse on its own Stripe sandbox, next to the
 3. **Pick a unit and build a plan** (onboarding, then `/dashboard/plans`): minutes (priced per minute), tokens (per 1,000 tokens), requests (per request) or a custom unit (per unit, with your own label). One unit and one Stripe meter per company; 1–3 plans, card or send-invoice (net-N).
 4. **Add customers** by Checkout link (card plans) or Add customer (send-invoice plans), then send usage with its costs to `POST /api/v1/usage` (see [`sdk/README.md`](sdk/README.md)).
 
-Self-serve companies receive their Stripe events by a pull in the worker (every `EVENT_PULL_SECONDS`, default 5) instead of webhooks. The self-serve rehearsal (`make rehearse-selfserve`, once it lands) needs `SELF_SERVE_STRIPE_KEY` in `.env`: a test key of a **second** Stripe sandbox, so it never touches the Aurva sandbox behind `STRIPE_SECRET_KEY`.
+Self-serve companies receive their Stripe events by a pull in the worker (every `EVENT_PULL_SECONDS`, default 5) instead of webhooks. The self-serve rehearsal (`make rehearse-selfserve`, expects `SELF-SERVE REHEARSAL OK`) uses `SELF_SERVE_STRIPE_KEY` from `.env` if set, else `STRIPE_SECRET_KEY`: with one key both companies live on one Stripe account, the self-serve company getting its own meter, products, prices and customers, and the platform webhook answering its events as foreign (its own event pull processes them). For a clean split, type the test key of a second sandbox into `SELF_SERVE_STRIPE_KEY` yourself.
 
 ### Showcase checklist
 

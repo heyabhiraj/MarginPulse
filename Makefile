@@ -27,7 +27,7 @@ PORT_BUSY_CHECK := busy=$$(lsof -ti tcp:8000 -sTCP:LISTEN 2>/dev/null | tr '\n' 
 	if [ -n "$$busy" ]; then echo "port 8000 is already in use (pid $${busy% }); stop that process first (make stop, \
 	or kill it), then run make dev again"; exit 1; fi
 
-.PHONY: dev stop demo-reset stripe-bootstrap webhooks test rehearse up docker-demo-reset
+.PHONY: dev stop demo-reset stripe-bootstrap webhooks test rehearse rehearse-selfserve up docker-demo-reset
 
 ## Local: stripe listen + API (demo console on) + worker, in the background. Logs (redacted) and PIDs in $(RUN)/.
 ## Refuses to start while anything else listens on :8000 (a stale API would pass the health check).
@@ -84,6 +84,10 @@ test:
 
 rehearse:
 	@$(LOAD_ENV); cd backend && $(PY) -m scripts.rehearse
+
+## Self-serve journey against the Stripe sandbox: the key is SELF_SERVE_STRIPE_KEY, else STRIPE_SECRET_KEY (one shared sandbox).
+rehearse-selfserve:
+	@$(LOAD_ENV); if [ -z "$$SELF_SERVE_STRIPE_KEY" ] && [ -z "$$STRIPE_SECRET_KEY" ]; then echo "SELF_SERVE_STRIPE_KEY (or STRIPE_SECRET_KEY) missing in .env"; exit 1; fi; cd backend && $(PY) -m scripts.rehearse_selfserve
 
 ## Docker alternatives
 up:
