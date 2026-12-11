@@ -1,0 +1,65 @@
+databases:
+  - name: marginpulse-db
+    plan: basic-256mb
+    databaseName: marginpulse
+    user: marginpulse
+
+services:
+  - type: web
+    name: marginpulse-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars: &backend-env
+      - key: APP_ENV
+        value: production
+      - key: AUTO_MIGRATE
+        value: "true"
+      - key: DEMO_CONSOLE
+        value: "false"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: marginpulse-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DEMO_API_KEY
+        generateValue: true
+      - key: DEMO_CUSTOMER_ID
+        value: aurva
+      - key: DEMO_EMAIL
+        value: finance@aurva.example
+      - key: DEMO_PASSWORD
+        sync: false
+      - key: DEMO_SALES_EMAIL
+        value: sales@aurva.example
+      - key: DEMO_SALES_PASSWORD
+        sync: false
+      - key: DASHBOARD_ORIGIN
+        sync: false # set to the marginpulse-web URL, e.g. https://marginpulse-web.onrender.com
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false # signing secret of the dashboard webhook endpoint
+
+  - type: worker
+    name: marginpulse-worker
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.worker
+    numInstances: 1
+    envVars: *backend-env
+
+  - type: web
+    name: marginpulse-web
+    runtime: node
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    envVars:
+      - key: API_PROXY_URL
+        sync: false # set to the marginpulse-api URL (needed at build time)
