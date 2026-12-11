@@ -250,6 +250,9 @@ export type Deal = {
   effective_at: UnixSeconds | null;
   notice_due_at: UnixSeconds | null;
   created_at: IsoDateTime;
+  /** Only present when the quotes flag is on; `quote_pdf_url` is a same-origin MarginPulse route, not a Stripe URL. */
+  stripe_quote_id?: string | null;
+  quote_pdf_url?: string | null;
 };
 
 export type DealList = { items: Deal[]; pending: Deal[] };

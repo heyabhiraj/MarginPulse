@@ -163,6 +163,8 @@ export const requestOverride = (dealId: string) => post<Deal>(`/deals/${id(dealI
 export const approveOverride = (dealId: string, reason: string) => post<Deal>(`/deals/${id(dealId)}/approve`, { reason });
 /** Ruling R-16: re-run a `failed` deal (idempotent on the Stripe side). */
 export const retryDeal = (dealId: string) => post<Deal>(`/deals/${id(dealId)}/retry`);
+/** Create (or return the existing) Stripe quote for an applied or overridden deal. */
+export const createQuote = (dealId: string) => post<Deal>(`/deals/${id(dealId)}/quote`);
 
 // --- invoices ---------------------------------------------------------------------------------------------
 

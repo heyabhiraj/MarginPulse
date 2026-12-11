@@ -147,6 +147,7 @@ type HistoryProps = {
   busy: ReadonlySet<string>;
   onRetry(deal: Deal): void;
   onRequestOverride(deal: Deal): void;
+  onCreateQuote(deal: Deal): void;
 };
 
 /**
@@ -181,7 +182,7 @@ function useApplyingSince(deals: Deal[]): ReadonlyMap<string, number> {
   return since;
 }
 
-export function RequestHistory({ deals, user, loading, errorText, busy, onRetry, onRequestOverride }: HistoryProps) {
+export function RequestHistory({ deals, user, loading, errorText, busy, onRetry, onRequestOverride, onCreateQuote }: HistoryProps) {
   const list = deals ?? [];
   const applyingSince = useApplyingSince(list);
   const now = Date.now();
@@ -215,6 +216,7 @@ export function RequestHistory({ deals, user, loading, errorText, busy, onRetry,
                 busy={busy.has(deal.id)}
                 onRetry={onRetry}
                 onRequestOverride={onRequestOverride}
+                onCreateQuote={onCreateQuote}
               />
             ))}
           </tbody>
@@ -242,6 +244,7 @@ function HistoryRow({
   busy,
   onRetry,
   onRequestOverride,
+  onCreateQuote,
 }: {
   deal: Deal;
   /** Failed, or stuck in `applying` for over 30 s (I4): a deal applying right now shows only its pill. */
@@ -250,10 +253,12 @@ function HistoryRow({
   busy: boolean;
   onRetry(deal: Deal): void;
   onRequestOverride(deal: Deal): void;
+  onCreateQuote(deal: Deal): void;
 }) {
   const gateId = useId();
   const scheduled = deal.kind === "reprice" && deal.status === "applied" && deal.effective_at != null;
   const gate = canRetry(deal, user);
+  const quotable = (user?.tenant?.features.quotes ?? false) && (deal.status === "applied" || deal.status === "overridden");
   const what = `${requestText(deal)} for ${customerOf(deal)}`;
   return (
     <tr>
@@ -320,7 +325,31 @@ function HistoryRow({
           </span>
         ) : null}
       </td>
-      <td>{deal.stripe_object_id ? <code>{deal.stripe_object_id}</code> : <span className="muted">—</span>}</td>
+      <td>
+        {deal.stripe_object_id ? <code>{deal.stripe_object_id}</code> : <span className="muted">—</span>}
+        {quotable && deal.quote_pdf_url ? (
+          <div className="hist-fix">
+            <a href={deal.quote_pdf_url} target="_blank" rel="noopener noreferrer">
+              Quote PDF ↗<span className="sr-only"> for {customerOf(deal)}</span>
+            </a>
+          </div>
+        ) : null}
+        {quotable && !deal.quote_pdf_url ? (
+          <div className="hist-fix">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-disabled={busy || undefined}
+              onClick={() => {
+                if (!busy) onCreateQuote(deal);
+              }}
+            >
+              {busy ? "Creating quote…" : "Create quote"}
+              <span className="sr-only"> {what}</span>
+            </button>
+          </div>
+        ) : null}
+      </td>
     </tr>
   );
 }

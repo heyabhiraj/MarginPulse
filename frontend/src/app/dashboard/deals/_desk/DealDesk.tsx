@@ -13,6 +13,7 @@ import { useToast } from "../../../../components/Toast";
 import { VerdictCard, type Verdict } from "../../../../components/VerdictCard";
 import {
   approveOverride,
+  createQuote,
   evaluateDeal,
   getMarginCustomers,
   getPlans,
@@ -236,6 +237,17 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
         show(failureOf(toApiError(err), "retry the change"));
       }
     });
+  /** Quote fields from each create response, shown at once rather than after the next poll. */
+  const [quotes, setQuotes] = useState<Readonly<Record<string, Deal>>>({});
+  const makeQuote = (deal: Deal) =>
+    withBusy(deal.id, async () => {
+      try {
+        const made = await createQuote(deal.id);
+        setQuotes((q) => ({ ...q, [deal.id]: made }));
+      } catch (err) {
+        show(failureOf(toApiError(err), "create the quote"));
+      }
+    });
   const askOverride = (deal: Deal) =>
     withBusy(deal.id, async () => {
       try {
@@ -324,13 +336,16 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
           onApprove={openApprove}
         />
         <RequestHistory
-          deals={deals.data?.items}
+          deals={deals.data?.items.map((d) =>
+            d.quote_pdf_url || !quotes[d.id] ? d : { ...d, stripe_quote_id: quotes[d.id].stripe_quote_id, quote_pdf_url: quotes[d.id].quote_pdf_url }
+          )}
           user={user}
           loading={deals.loading}
           errorText={dealsError}
           busy={busyIds}
           onRetry={retry}
           onRequestOverride={askOverride}
+          onCreateQuote={makeQuote}
         />
       </div>
       <ApproveDialog

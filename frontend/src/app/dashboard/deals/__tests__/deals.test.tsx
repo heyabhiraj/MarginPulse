@@ -553,6 +553,79 @@ describe("Deal Desk (S3)", () => {
     expect(callsTo(api, "POST /api/v1/deals/deal_8/retry")).toHaveLength(1);
   });
 
+  describe("quotes", () => {
+    const withQuotes = (on: boolean): Me => ({
+      ...SALES,
+      tenant: { features: { cancel_at_source: false, usage_alerts: false, quotes: on } } as Me["tenant"],
+    });
+    const applied: Deal = {
+      ...baseDeal,
+      id: "deal_q",
+      status: "applied",
+      decision: bluefinPremium,
+      stripe_object_id: "coupon_BF10",
+    };
+
+    it("an applied deal shows Create quote; clicking POSTs and the row then links Quote PDF", async () => {
+      const api = mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": {
+            body: { ...applied, stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" },
+          },
+        }),
+      );
+      await renderPage();
+      const history = screen.getByRole("table", { name: "Request history" });
+      expect(within(history).queryByRole("link", { name: /Quote PDF/ })).toBeNull();
+      fireEvent.click(within(history).getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(callsTo(api, "POST /api/v1/deals/deal_q/quote")).toHaveLength(1);
+      const link = within(history).getByRole("link", { name: /^Quote PDF/ }) as HTMLAnchorElement;
+      expect(link.getAttribute("href")).toBe("/api/v1/deals/deal_q/quote/pdf");
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+      expect(within(history).queryByRole("button", { name: /^Create quote/ })).toBeNull();
+    });
+
+    it("a deal that already has a quote shows only the link", async () => {
+      const quoted = { ...applied, status: "overridden", stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" };
+      mockApi(routes({ [ME]: { body: withQuotes(true) }, [DEALS]: { body: { items: [quoted], pending: [] } } }));
+      await renderPage();
+      const history = screen.getByRole("table", { name: "Request history" });
+      expect(within(history).getByRole("link", { name: /^Quote PDF/ })).toBeTruthy();
+      expect(within(history).queryByRole("button", { name: /^Create quote/ })).toBeNull();
+    });
+
+    it("blocked rows have no Create quote button", async () => {
+      const blocked: Deal = { ...applied, id: "deal_b", status: "blocked" };
+      mockApi(routes({ [ME]: { body: withQuotes(true) }, [DEALS]: { body: { items: [blocked], pending: [] } } }));
+      await renderPage();
+      expect(screen.queryByRole("button", { name: /Create quote/ })).toBeNull();
+    });
+
+    it("flag off hides the button", async () => {
+      mockApi(routes({ [ME]: { body: withQuotes(false) }, [DEALS]: { body: { items: [applied], pending: [] } } }));
+      await renderPage();
+      expect(screen.queryByRole("button", { name: /Create quote/ })).toBeNull();
+    });
+
+    it("a failed create shows the backend message", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(409, "Only applied changes can be quoted."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Only applied changes can be quoted.");
+    });
+  });
+
   it("an interrupted (applying) override can only be retried by a finance admin", async () => {
     const applying: Deal = { ...pendingDeal, id: "deal_5", status: "applying", approver: FINANCE.email };
     mockApi(routes({ [DEALS]: { body: { items: [applying], pending: [] } } }));
