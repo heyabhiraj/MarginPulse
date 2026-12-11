@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from app.margin import CostBasis
+from app.units import UnitSpec
 from app.money import (
     MICROS_PER_CENT,
     Tier,
@@ -26,6 +27,7 @@ class PlanTerms:
     plan_key: str
     platform_fee_cents: int
     tiers: tuple[Tier, ...]
+    per: int = 1  # meter units per display unit the tiers are priced in
 
 
 @dataclass(frozen=True)
@@ -42,17 +44,26 @@ class Decision:
 
 
 def revenue_after_cents(volume: int, plan: PlanTerms, percent_off: int) -> int:
-    total = plan.platform_fee_cents + graduated_charge_cents(volume, plan.tiers)
+    total = plan.platform_fee_cents + graduated_charge_cents(volume, plan.tiers, plan.per)
     return apply_percent_off_cents(total, percent_off)
 
 
 def effective_price_micros(volume: int, plan: PlanTerms, percent_off: int = 0) -> int:
-    return revenue_after_cents(volume, plan, percent_off) * MICROS_PER_CENT // max(volume, 1)
+    return revenue_after_cents(volume, plan, percent_off) * MICROS_PER_CENT * plan.per // max(volume, 1)
 
 
 def format_usd_per_min(micros: int) -> str:
     dollars = (Decimal(micros) / Decimal(1_000_000)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
     return f"${dollars}"
+
+
+def format_usd_per_unit(micros: int, unit: UnitSpec | None) -> str:
+    """Minutes keep the 3-decimal per-minute format; other units show exact dollars, at least 3 decimals."""
+    if unit is None or unit.unit == "minutes":
+        return format_usd_per_min(micros)
+    text = f"{Decimal(micros) / Decimal(1_000_000):.6f}".rstrip("0")
+    whole, _, frac = text.partition(".")
+    return f"${whole}.{frac.ljust(3, '0')}"
 
 
 def _format_floor(floor_bps: int) -> str:
@@ -69,6 +80,7 @@ def evaluate(
     percent_off: int,
     floor_bps: int,
     change: Literal["discount", "plan"],
+    unit: UnitSpec | None = None,
 ) -> Decision:
     if not 0 <= percent_off <= 100:
         raise ValueError("percent_off must be between 0 and 100")
@@ -76,29 +88,43 @@ def evaluate(
     cost = basis.micros_per_min
     min_price = min_price_micros(cost, floor_bps)
     revenue = revenue_after_cents(volume, plan, percent_off)
-    price = revenue * MICROS_PER_CENT // max(volume, 1)
+    price = revenue * MICROS_PER_CENT * plan.per // max(volume, 1)
     allowed = price >= min_price
-    c, pmin, peff = format_usd_per_min(cost), format_usd_per_min(min_price), format_usd_per_min(price)
+    minutes_unit = unit is None or unit.unit == "minutes"
+    suffix = "/min" if minutes_unit else unit.price_suffix
+    c, pmin, peff = (format_usd_per_unit(v, unit) for v in (cost, min_price, price))
     if allowed:
-        text = f"Allowed. {customer_name} would pay {peff}/min, above your minimum of {pmin}/min."
-    else:
+        text = f"Allowed. {customer_name} would pay {peff}{suffix}, above your minimum of {pmin}{suffix}."
+    elif minutes_unit:
         text = (
             f"{customer_name}'s calls cost {c}/min over the last 30 days. "
             f"At your {_format_floor(floor_bps)}% floor the lowest price you can charge is {pmin}/min. "
             f"This {change} would charge {peff}/min."
         )
-    if basis.source == "default":
-        text += (
-            f" Not enough call history for {customer_name} ({basis.minutes} min). "
-            f"Using your default cost of {c}/min."
+    else:
+        text = (
+            f"{customer_name}'s usage costs {c}{suffix} over the last 30 days. "
+            f"At your {_format_floor(floor_bps)}% floor the lowest price you can charge is {pmin}{suffix}. "
+            f"This {change} would charge {peff}{suffix}."
         )
+    if basis.source == "default":
+        if minutes_unit:
+            text += (
+                f" Not enough call history for {customer_name} ({basis.minutes} min). "
+                f"Using your default cost of {c}/min."
+            )
+        else:
+            text += (
+                f" Not enough usage history for {customer_name} ({basis.minutes} {unit.plural}). "
+                f"Using your default cost of {c}{suffix}."
+            )
     return Decision(
         allowed=allowed,
         rule="R1",
         cost_micros_per_min=cost,
         min_price_micros_per_min=min_price,
         price_micros_per_min=price,
-        margin_bps_after=margin_bps(revenue, cost * volume),
+        margin_bps_after=margin_bps(revenue, cost * volume // plan.per),
         volume_minutes=volume,
         basis_source=basis.source,
         explanation=text,

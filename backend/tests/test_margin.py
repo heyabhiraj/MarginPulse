@@ -279,3 +279,60 @@ def test_call_times_carry_utc(api, tenant, db):
     for stamp in (latest, recent):
         parsed = datetime.fromisoformat(stamp)
         assert parsed.utcoffset() == timedelta(0) and parsed == started, stamp
+
+
+# --- per display unit (Task 10) ---------------------------------------------------------------------------------
+
+def _add_usage(db, ec, *, tokens, costs, started_at=None):
+    from app.models import Call
+    total = sum(costs.values())
+    db.add(Call(tenant_id=ec.tenant_id, end_customer_id=ec.id, call_id="u1",
+                started_at=started_at or datetime(2026, 12, 11, tzinfo=timezone.utc), duration_seconds=0,
+                billable_minutes=tokens, unit="tokens", raw_quantity=tokens, costs_json=dict(costs),
+                cost_total_micros=total, payload_hash="0" * 64, prev_hash="0" * 64, row_hash="0" * 64))
+    db.commit()
+
+
+def test_token_margin_per_1k(db, growth):
+    from app.margin import customer_snapshot
+    from app.units import unit_spec
+    _add_usage(db, growth.customer, tokens=1_000_000, costs={"llm": 1_500_000})
+    s = customer_snapshot(db, ec=growth.customer, policy=db.get(MarginPolicy, growth.tenant_id), plan=growth.plan,
+                          unit=unit_spec("tokens"))
+    assert (s.revenue_cents, s.cost_micros_per_min, s.price_micros_per_min, s.margin_bps) == (1200, 1500, 12000, 8750)
+
+
+def test_cost_mix_uses_costs_json_components(db, selfserve):
+    from app.margin import customer_snapshot
+    from app.money import Tier, tiers_to_json
+    from app.units import unit_spec
+    plan = PricingPlan(tenant_id=selfserve.tenant_id, plan_key="growth", name="Growth", platform_fee_cents=0,
+                       tiers_json=tiers_to_json([Tier(None, 2_000)]))
+    _add_usage(db, selfserve.customer, tokens=1_000_000, costs={"llm": 1_000_000, "embedding": 500_000})
+    s = customer_snapshot(db, ec=selfserve.customer, policy=db.get(MarginPolicy, selfserve.tenant_id), plan=plan,
+                          unit=unit_spec("tokens"))
+    assert s.cost_mix_micros_per_min == {"llm": 1000, "embedding": 500}
+
+
+def test_cost_basis_per_unit(db, growth):
+    from app.margin import cost_basis
+    _add_usage(db, growth.customer, tokens=2_000_000, costs={"llm": 3_000_000})
+    pol = db.get(MarginPolicy, growth.tenant_id)
+    pol.min_basis_minutes = 1000
+    basis = cost_basis(db, tenant_id=growth.tenant_id, end_customer_id=growth.customer.id,
+                       now=datetime(2026, 12, 20, tzinfo=timezone.utc), policy=pol, per=1000)
+    assert (basis.micros_per_min, basis.minutes, basis.source) == (1500, 2_000_000, "trailing_30d")
+
+
+def test_margin_list_includes_unit(api, selfserve, growth):
+    api.login("finance@acme.example")
+    body = api.get("/api/v1/margin/customers").json()
+    assert body["unit"] == {"unit": "tokens", "per": 1000, "price_suffix": "/1K tokens", "singular": "token",
+                            "plural": "tokens"}
+    detail = api.get(f"/api/v1/margin/customers/{growth.customer.id}").json()
+    assert detail["unit"]["per"] == 1000
+
+
+def test_aurva_margin_unit_is_minutes(api, tenant):
+    api.login("finance@aurva.example")
+    assert api.get("/api/v1/margin/customers").json()["unit"]["price_suffix"] == "/min"

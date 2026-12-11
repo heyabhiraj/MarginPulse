@@ -21,6 +21,7 @@ from app.deps import Principal
 from app.gateways import require_gateway
 from app.margin import cost_basis, customer_snapshot
 from app.models import APIKey, EndCustomer, MarginPolicy, PricingPlan, UsageEvent
+from app.units import tenant_unit
 from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("MarginPulse")
@@ -131,9 +132,10 @@ def get_margin(customer_ref: str, api_key: str | None = None) -> dict:
         plan = db.scalar(select(PricingPlan).where(PricingPlan.tenant_id == tenant_id, PricingPlan.plan_key == ec.plan_key))
         if pol is None or plan is None:
             return _error("margin policy or pricing plan not configured")
-        snapshot = dataclasses.asdict(customer_snapshot(db, ec=ec, policy=pol, plan=plan))
-        basis = cost_basis(db, tenant_id=tenant_id, end_customer_id=ec.id, now=_now(), policy=pol)
-        return {**snapshot, "basis": dataclasses.asdict(basis),
+        unit = tenant_unit(db, tenant_id)
+        snapshot = dataclasses.asdict(customer_snapshot(db, ec=ec, policy=pol, plan=plan, unit=unit))
+        basis = cost_basis(db, tenant_id=tenant_id, end_customer_id=ec.id, now=_now(), policy=pol, per=unit.per)
+        return {**snapshot, "unit": dataclasses.asdict(unit), "basis": dataclasses.asdict(basis),
                 "min_price_micros_per_min": money.min_price_micros(basis.micros_per_min, pol.floor_bps)}
 
 

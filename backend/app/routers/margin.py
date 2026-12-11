@@ -11,6 +11,7 @@ from app.database import get_db
 from app.deals import deal_item
 from app.deps import Principal, current_principal
 from app.margin import MarginSnapshot, cost_basis, customer_snapshot
+from app.units import UnitSpec, tenant_unit
 from app.models import Call, DealRequest, EndCustomer, MarginPolicy, PricingPlan
 
 router = APIRouter()
@@ -28,11 +29,11 @@ def _policy(db: Session, tenant_id: str) -> MarginPolicy:
     return policy
 
 
-def _snapshot(db: Session, ec: EndCustomer, policy: MarginPolicy) -> MarginSnapshot:
+def _snapshot(db: Session, ec: EndCustomer, policy: MarginPolicy, unit: UnitSpec) -> MarginSnapshot:
     plan = db.get(PricingPlan, (ec.tenant_id, ec.plan_key))
     if plan is None:
         raise HTTPException(status_code=404, detail=f"Pricing plan {ec.plan_key} not found")
-    return customer_snapshot(db, ec=ec, policy=policy, plan=plan)
+    return customer_snapshot(db, ec=ec, policy=policy, plan=plan, unit=unit)
 
 
 @router.get("/api/v1/margin/customers")
@@ -40,7 +41,8 @@ def list_margin(principal: Principal = Depends(current_principal), db: Session =
     tid = principal.tenant_id
     policy = _policy(db, tid)
     ecs = db.scalars(select(EndCustomer).where(EndCustomer.tenant_id == tid)).all()
-    snaps = [_snapshot(db, ec, policy) for ec in ecs]
+    unit = tenant_unit(db, tid)
+    snaps = [_snapshot(db, ec, policy, unit) for ec in ecs]
     snaps.sort(key=lambda s: (s.margin_bps is None or s.status == "no_usage", s.margin_bps or 0, s.name))
     revenue = sum(s.revenue_cents for s in snaps)
     cost = sum(s.cost_micros for s in snaps)
@@ -49,6 +51,7 @@ def list_margin(principal: Principal = Depends(current_principal), db: Session =
         select(Call).where(Call.tenant_id == tid).order_by(Call.started_at.desc(), Call.id.desc()).limit(10)
     ).all()
     return {
+        "unit": asdict(unit),
         "customers": [asdict(s) for s in snaps],
         "totals": {
             "minutes": sum(s.minutes for s in snaps), "revenue_cents": revenue, "cost_micros": cost,
@@ -73,8 +76,9 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
     if ec is None or ec.tenant_id != principal.tenant_id:
         raise HTTPException(status_code=404, detail="Customer not found")
     policy = _policy(db, ec.tenant_id)
-    snap = _snapshot(db, ec, policy)
-    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=policy)
+    unit = tenant_unit(db, ec.tenant_id)
+    snap = _snapshot(db, ec, policy, unit)
+    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=policy, per=unit.per)
     calls = db.scalars(
         select(Call).where(Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id)
         .order_by(Call.started_at.desc(), Call.id.desc()).limit(50)
@@ -85,6 +89,7 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
     ).all()
     return {
         **asdict(snap),
+        "unit": asdict(unit),
         "stripe_customer_id": ec.stripe_customer_id,
         "policy": {"floor_bps": policy.floor_bps, "at_risk_band_bps": policy.at_risk_band_bps,
                    "enforcement_mode": policy.enforcement_mode},

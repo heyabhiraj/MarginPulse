@@ -34,3 +34,35 @@ def test_r2_dates():
     assert notice_due(ts("2027-01-10"), 14) == ts("2026-12-27")
     assert next_effective_period_start(period_end=ts("2027-01-10"), now=ts("2026-12-30"), notice_days=14) == ts("2027-02-10")
     assert add_months(ts("2027-01-31"), 1) == ts("2027-02-28")
+
+
+def test_policy_text_tokens():
+    from app.units import unit_spec
+    d = evaluate(customer_name="Acme Client One", basis=CostBasis(1500, 1_000_000, "trailing_30d"),
+                 plan=PlanTerms("growth", 0, (Tier(None, 2_000),), per=1000), percent_off=40, floor_bps=2500,
+                 change="discount", unit=unit_spec("tokens"))
+    assert not d.allowed and d.explanation == (
+        "Acme Client One's usage costs $0.0015/1K tokens over the last 30 days. "
+        "At your 25% floor the lowest price you can charge is $0.002/1K tokens. "
+        "This discount would charge $0.0012/1K tokens.")
+
+
+def test_policy_text_tokens_default_note_and_allowed():
+    from app.units import unit_spec
+    u = unit_spec("tokens")
+    plan = PlanTerms("growth", 0, (Tier(None, 2_000),), per=1000)
+    d = evaluate(customer_name="Acme", basis=CostBasis(1500, 500_000, "default"), plan=plan, percent_off=0,
+                 floor_bps=2500, change="plan", unit=u)
+    assert d.allowed and d.explanation == ("Allowed. Acme would pay $0.002/1K tokens, above your minimum of "
+                                           "$0.002/1K tokens. Not enough usage history for Acme (500000 tokens). "
+                                           "Using your default cost of $0.0015/1K tokens.")
+
+
+def test_format_usd_per_unit():
+    from app.policy import format_usd_per_unit
+    from app.units import unit_spec
+    t = unit_spec("tokens")
+    assert [format_usd_per_unit(m, t) for m in (1500, 2000, 12000, 1_000_000, 1)] == [
+        "$0.0015", "$0.002", "$0.012", "$1.000", "$0.000001"]
+    assert format_usd_per_unit(125_000, unit_spec("minutes")) == "$0.125"
+    assert format_usd_per_unit(125_000, None) == "$0.125"

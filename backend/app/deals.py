@@ -20,6 +20,7 @@ from app.margin import cost_basis
 from app.models import DealRequest, EndCustomer, MarginPolicy, PricingPlan
 from app.money import tiers_from_json
 from app.stripe_gateway import StripeGateway
+from app.units import tenant_unit
 
 Kind = Literal["discount", "reprice"]
 OVERRIDE_REQUESTED_BY = "override_requested_by"  # kept in decision_json, next to last_error
@@ -55,9 +56,9 @@ def _plan_row(db: Session, tenant_id: str, plan_key: str) -> PricingPlan | None:
     return db.get(PricingPlan, (tenant_id, plan_key))
 
 
-def _terms(row: PricingPlan) -> policy.PlanTerms:
+def _terms(row: PricingPlan, per: int = 1) -> policy.PlanTerms:
     return policy.PlanTerms(plan_key=row.plan_key, platform_fee_cents=row.platform_fee_cents,
-                            tiers=tiers_from_json(row.tiers_json))
+                            tiers=tiers_from_json(row.tiers_json), per=per)
 
 
 def _validate(db: Session, ec: EndCustomer, *, kind: str, percent_off: int | None, plan_key: str | None) -> PricingPlan:
@@ -83,9 +84,10 @@ def _validate(db: Session, ec: EndCustomer, *, kind: str, percent_off: int | Non
 
 def _decide(db: Session, ec: EndCustomer, pol: MarginPolicy, plan_row: PricingPlan, *, kind: str,
             percent_off: int | None, now: datetime) -> policy.Decision:
-    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=pol)
+    unit = tenant_unit(db, ec.tenant_id)
+    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=pol, per=unit.per)
     return policy.evaluate(
-        customer_name=ec.name, basis=basis, plan=_terms(plan_row),
+        customer_name=ec.name, basis=basis, plan=_terms(plan_row, unit.per), unit=unit,
         percent_off=percent_off if kind == "discount" else 0, floor_bps=pol.floor_bps,
         change="discount" if kind == "discount" else "plan")
 
