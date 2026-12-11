@@ -9,6 +9,8 @@ from app import money
 from app.clock import get_now
 from app.database import get_db
 from app.deals import deal_item
+from app import alerts
+from app.config import settings
 from app.deps import Principal, current_principal
 from app.margin import MarginSnapshot, cost_basis, customer_snapshot
 from app.units import UnitSpec, tenant_unit
@@ -52,6 +54,7 @@ def list_margin(principal: Principal = Depends(current_principal), db: Session =
     ).all()
     return {
         "unit": asdict(unit),
+        "alerts": alerts.active_alerts(db, tid, unit) if settings.feature_usage_alerts else [],
         "customers": [asdict(s) for s in snaps],
         "totals": {
             "minutes": sum(s.minutes for s in snaps), "revenue_cents": revenue, "cost_micros": cost,

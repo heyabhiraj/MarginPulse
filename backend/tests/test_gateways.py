@@ -45,6 +45,7 @@ STRIPE_ROUTES = [
     ("PUT", "/api/v1/plans/{plan_key}"),
     ("POST", "/api/v1/customers"),
     ("POST", "/api/v1/customers/{customer_id}/portal"),
+    ("PUT", "/api/v1/customers/{customer_id}/alert"),
     ("GET", "/api/v1/usage/reconcile"),
     ("POST", "/api/v1/usage/cancel-at-source"),
 ]
@@ -62,6 +63,7 @@ def _body(path: str, selfserve) -> dict | None:
         "/api/v1/deals/{deal_id}/approve": {"reason": "Strategic account"},
         "/api/v1/invoices/{invoice_id}/release": {"reason": "Checked by hand"},
         "/api/v1/demo/inject-duplicate": {"end_customer_id": selfserve.customer.id, "minutes": 20},
+        "/api/v1/customers/{customer_id}/alert": {"threshold_units": 100},
         "/api/v1/plans": PLAN_BODY,
         "/api/v1/plans/{plan_key}": PLAN_BODY,
         "/api/v1/customers": {"name": "Acme Client Two", "email": "ap@client2.example", "country": "US",

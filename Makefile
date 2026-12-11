@@ -10,7 +10,7 @@ STRIPE ?= $(shell command -v stripe 2>/dev/null || echo /opt/homebrew/bin/stripe
 LOAD_ENV := set -a; [ -f .env ] && . ./.env; set +a
 WEBHOOK_URL := localhost:8000/api/v1/billing/webhook
 # Stripe CLI >= 1.5x requires an explicit event list for `listen --forward-to`; these are the events the API handles.
-WEBHOOK_EVENTS := invoice.created,invoice.paid,invoice.payment_succeeded,invoice.payment_failed,checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted
+WEBHOOK_EVENTS := invoice.created,invoice.paid,invoice.payment_succeeded,invoice.payment_failed,checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,billing.alert.triggered
 REDACT := sed -u -E 's/whsec_[A-Za-z0-9]+/[redacted-webhook-secret]/g; s/(sk|rk)_(test|live)_[A-Za-z0-9]+/[redacted-stripe-key]/g'
 
 # name:command-regex pairs. A PID from a pid file is killed only while its command still matches (PIDs get reused);

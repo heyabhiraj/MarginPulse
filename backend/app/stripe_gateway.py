@@ -96,6 +96,8 @@ class StripeGateway(Protocol):
     def ensure_product(self, *, product_id: str, name: str) -> str: ...
     def ensure_price(self, *, lookup_key: str, product_name: str, spec: dict) -> str: ...
     def archive_price(self, price_id: str) -> None: ...
+    def create_usage_alert(self, *, title: str, meter_id: str, stripe_customer_id: str, threshold: int) -> str: ...
+    def archive_alert(self, alert_id: str) -> None: ...
     def create_test_clock(self, *, name: str, frozen_time: int) -> str: ...
     def create_customer(self, *, name: str, email: str | None, metadata: dict, test_clock: str | None, payment_method: str | None, address: dict | None = None) -> str: ...
     def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], metadata: dict, collection: dict | None = None) -> SubscriptionInfo: ...
@@ -307,6 +309,17 @@ class LiveStripeGateway:
     def archive_price(self, price_id: str) -> None:
         """Archived prices keep billing existing subscriptions; they just can't be used for new ones."""
         self._v1.prices.update(price_id, {"active": False})
+
+    def create_usage_alert(self, *, title: str, meter_id: str, stripe_customer_id: str, threshold: int) -> str:
+        """One-time usage-threshold alert for one customer; active on create (spike T0 Q3)."""
+        return self._v1.billing.alerts.create({
+            "title": title, "alert_type": "usage_threshold",
+            "usage_threshold": {"gte": threshold, "meter": meter_id, "recurrence": "one_time",
+                                "filters": [{"type": "customer", "customer": stripe_customer_id}]},
+        })["id"]
+
+    def archive_alert(self, alert_id: str) -> None:
+        self._v1.billing.alerts.archive(alert_id)
 
     # customers, clocks, subscriptions
     def create_test_clock(self, *, name: str, frozen_time: int) -> str:

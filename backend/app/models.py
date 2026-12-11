@@ -157,6 +157,8 @@ class EndCustomer(Base):
     stripe_clock_id: Mapped[str | None] = mapped_column(String(100))
     period_start: Mapped[int] = mapped_column(Integer)
     period_end: Mapped[int] = mapped_column(Integer)
+    stripe_alert_id: Mapped[str | None] = mapped_column(String(100))
+    alert_threshold_units: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

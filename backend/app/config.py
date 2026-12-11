@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     stripe_api_version: str | None = None
     voice_meter_event_name: str = "voice_minutes"
     demo_console: bool = False
+    feature_usage_alerts: bool = True  # env FEATURE_USAGE_ALERTS; off → alert routes answer 404, no banners
     feature_cancel_at_source: bool = True  # env FEATURE_CANCEL_AT_SOURCE; off → its routes answer 404
     rate_limit_per_minute: int = Field(default=600, gt=0)
     login_rate_limit_per_minute: int = Field(default=10, gt=0)

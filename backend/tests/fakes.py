@@ -21,6 +21,7 @@ class FakeStripeGateway:
         self.price_specs: dict[str, dict] = {}  # price id -> the spec it was created with
         self.archived: set[str] = set()  # archived price ids
         self.held: set[str] = set()
+        self.alerts: dict[str, dict] = {}  # usage alert id -> its spec and whether it is active
         self.days_until_due: dict[str, int] = {}  # send-invoice invoice id -> days until due (default 30)
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
         self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
@@ -131,6 +132,17 @@ class FakeStripeGateway:
     def archive_price(self, price_id) -> None:
         self._record("archive_price", price_id=price_id)
         self.archived.add(price_id)
+
+    def create_usage_alert(self, *, title, meter_id, stripe_customer_id, threshold) -> str:
+        self._record("create_usage_alert", title=title, meter_id=meter_id, stripe_customer_id=stripe_customer_id,
+                     threshold=threshold)
+        alert_id = self._next("alrt")
+        self.alerts[alert_id] = {"threshold": threshold, "customer": stripe_customer_id, "active": True}
+        return alert_id
+
+    def archive_alert(self, alert_id) -> None:
+        self._record("archive_alert", alert_id=alert_id)
+        self.alerts.get(alert_id, {})["active"] = False
 
     def create_test_clock(self, *, name, frozen_time) -> str:
         self._record("create_test_clock", name=name, frozen_time=frozen_time)

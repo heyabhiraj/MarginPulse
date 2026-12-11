@@ -2,13 +2,15 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.clock import get_now
 from app.config import settings
 from app.customers import AddCustomerIn, CustomerError, add_customer, plan_collection
 from app.database import get_db
-from app.deps import Principal, require_session
+from app import alerts
+from app.deps import Principal, require_feature, require_finance_admin, require_session
 from app.gateways import get_gateway
 from app.audit import record_audit
 from app.models import EndCustomer, PricingPlan
@@ -54,3 +56,17 @@ def portal(customer_id: str, principal: Principal = Depends(require_session), db
                  action="customer.portal_link_created", subject_type="customer", subject_id=ec.id, details={})
     db.commit()
     return {"url": url}
+
+
+class AlertIn(BaseModel):
+    threshold_units: int | None = Field(gt=0)
+
+
+@router.put("/api/v1/customers/{customer_id}/alert", dependencies=[Depends(require_feature("usage_alerts"))])
+def put_alert(customer_id: str, body: AlertIn, principal: Principal = Depends(require_finance_admin),
+              db: Session = Depends(get_db), gateway: StripeGateway = Depends(get_gateway)):
+    """Set (or, with null, clear) the usage alert of one customer: a Stripe billing alert on the tenant's meter."""
+    ec = alerts.set_alert(db, gateway, principal=principal, end_customer_id=customer_id,
+                          threshold_units=body.threshold_units)
+    return {"end_customer_id": ec.id, "threshold_units": ec.alert_threshold_units,
+            "stripe_alert_id": ec.stripe_alert_id}

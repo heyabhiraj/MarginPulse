@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import verification
+from app import alerts, verification
 from app.audit import record_audit
 from app.models import (BillingEvent, EndCustomer, InvoiceVerification, PricingPlan, StripeCustomer, Tenant,
                         TenantBilling)
@@ -210,6 +210,8 @@ def handle_event(db: Session, gateway: StripeGateway, event: dict, *, now: int, 
         return _onboard(db, gateway, obj, tenant_id)
     if etype in ("customer.subscription.updated", "customer.subscription.deleted"):
         return _subscription_changed(db, gateway, obj, tenant_id)
+    if etype == "billing.alert.triggered":
+        return alerts.on_alert_triggered(db, event, tenant_id=tenant_id)
     return "ignored"
 
 
