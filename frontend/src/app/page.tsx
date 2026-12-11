@@ -60,7 +60,6 @@ export default function Home() {
 
       <section className="home-hero" id="top">
         <div className="hero-copy">
-          <span className="home-eyebrow"><i /> MARGIN GUARD FOR VOICE AI</span>
           <h1>Your voice agents are priced per minute. <em>Your costs aren&apos;t.</em></h1>
           <p className="hero-description">
             MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.
