@@ -360,6 +360,21 @@ describe("Customer detail (batch 2): non-minute usage wording and plan link", ()
     expect(screen.queryByText(/call_id · started · duration/)).toBeNull();
   });
 
+  it("C1: tokens with only an llm cost show a one-row llm table, no voice components", async () => {
+    const llmOnly = { ...bluefin, cost_micros_per_min: 8_000, cost_mix_micros_per_min: { llm: 8_000 } };
+    mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(llmOnly, { unit: TOKENS }) } });
+    renderPage();
+    const table = await screen.findByRole("table", { name: "Cost per 1K tokens by component for Bluefin Health" });
+    const cells = within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => Array.from(row.querySelectorAll("th,td")).map((c) => c.textContent?.trim()));
+    expect(cells).toEqual([
+      ["llm", "$0.008", "100%"],
+      ["Total", "$0.008", "100%"],
+    ]);
+  });
+
   it("tokens: empty cost mix says usage event", async () => {
     mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(harbor, { unit: TOKENS, recent_calls: [] }) } });
     renderPage();

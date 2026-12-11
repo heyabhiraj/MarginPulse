@@ -44,6 +44,21 @@ describe("CostMixBar with any component names", () => {
     expect(legend()).toBe("STT · LLM · TTS · Telephony");
   });
 
+  it("C1: a token company sending only llm sees just llm, never the voice four", () => {
+    const tokens = unitFromSpec({ unit: "tokens", per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" });
+    expect(mixParts({ llm: 5000 }, tokens)).toEqual([{ key: "llm", label: "llm", slot: 1 }]);
+    render(<CostMixBar mix={{ llm: 5000 }} view={tokens} name="Acme Legal" />);
+    expect(legend()).toBe("llm");
+    expect(screen.getByRole("img", { name: "Acme Legal cost $0.005/1K tokens: llm $0.005/1K tokens (100%)" })).toBeTruthy();
+  });
+
+  it("C1: voice labels stay for minutes (Aurva) and whenever all four voice components are present", () => {
+    const tokens = unitFromSpec({ unit: "tokens", per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" });
+    expect(mixParts({ llm: 5000 }).map((p) => p.label)).toEqual(["STT", "LLM", "TTS", "Telephony"]);
+    expect(mixParts({ stt: 1, llm: 2, tts: 3, telephony: 4 }, tokens).map((p) => p.label)).toEqual(["STT", "LLM", "TTS", "Telephony"]);
+    expect(mixParts([{ llm: 1 }, { embedding: 2 }], tokens).map((p) => p.label)).toEqual(["llm", "embedding"]);
+  });
+
   it("colours the first four by index and groups the rest as Other", () => {
     const parts = mixParts({ a: 1, b: 1, c: 1, d: 1, e: 2, f: 3 });
     expect(parts.map((p) => [p.label, p.slot])).toEqual([["a", 1], ["b", 2], ["c", 3], ["d", 4], ["Other", 5]]);

@@ -19,14 +19,23 @@ export const OTHER_KEY = "\u0000other";
 const KNOWN = COST_COMPONENTS.map((c) => c.key as string);
 
 /**
- * The components to draw for one mix or several (a table's rows share one legend). Aurva's four voice components
- * keep their labels and colours; any other names (a self-serve company's own) show as typed, coloured
- * `--series-1..4` by position, and anything past the fourth is grouped as "Other".
+ * Aurva's voice legend applies when every name is a voice component and either the unit is minutes or all four are
+ * there. A token company that sends only `llm` must see `llm`, not "STT · LLM · TTS · Telephony" with $0 rows.
  */
-export function mixParts(...mixes: CostMix[]): MixPart[] {
+function voiceMix(keys: Set<string>, view: UnitView): boolean {
+  if (![...keys].every((k) => KNOWN.includes(k))) return false;
+  return view.unit === "minutes" || KNOWN.every((k) => keys.has(k));
+}
+
+/**
+ * The components to draw for one mix or several (a table's rows share one legend). Aurva's four voice components
+ * keep their labels and colours (see `voiceMix`); any other names (a self-serve company's own) show as typed,
+ * coloured `--series-1..4` by position, and anything past the fourth is grouped as "Other".
+ */
+export function mixParts(mixes: CostMix | CostMix[], view: UnitView = MINUTES_VIEW): MixPart[] {
   const keys = new Set<string>();
-  for (const mix of mixes) for (const key of Object.keys(mix)) keys.add(key);
-  if ([...keys].every((k) => KNOWN.includes(k))) return COST_COMPONENTS.map((c) => ({ key: c.key, label: c.label, slot: c.slot }));
+  for (const mix of Array.isArray(mixes) ? mixes : [mixes]) for (const key of Object.keys(mix)) keys.add(key);
+  if (voiceMix(keys, view)) return COST_COMPONENTS.map((c) => ({ key: c.key, label: c.label, slot: c.slot }));
   const ordered = [...KNOWN.filter((k) => keys.has(k)), ...[...keys].filter((k) => !KNOWN.includes(k)).sort()];
   const parts: MixPart[] = ordered.slice(0, 4).map((key, i) => ({ key, label: key, slot: (i + 1) as 1 | 2 | 3 | 4 }));
   if (ordered.length > 4) parts.push({ key: OTHER_KEY, label: "Other", slot: 5 });
@@ -47,7 +56,7 @@ const price = (micros: number, view: UnitView) => `${usdPerUnit(micros, view.uni
 /** `Bluefin Health cost $0.125/min: STT $0.010/min (8%), LLM …` — the bar's text equivalent. */
 export function costMixLabel(mix: CostMix, name?: string, view: UnitView = MINUTES_VIEW): string {
   const sum = sumOf(mix);
-  const parts = mixParts(mix);
+  const parts = mixParts(mix, view);
   const text = parts
     .map((p) => {
       const v = partValue(mix, p, parts);
@@ -58,8 +67,8 @@ export function costMixLabel(mix: CostMix, name?: string, view: UnitView = MINUT
 }
 
 /** Legend `STT · LLM · TTS · Telephony` (or `llm · embedding`), always shown with the chart (once per chart group). */
-export function CostMixLegend({ mixes }: { mixes?: CostMix[] }) {
-  const parts = mixParts(...(mixes ?? []));
+export function CostMixLegend({ mixes, view = MINUTES_VIEW }: { mixes?: CostMix[]; view?: UnitView }) {
+  const parts = mixParts(mixes ?? [], view);
   return (
     <ul className="legend" aria-label="Cost components">
       {parts.map((c, i) => (
@@ -97,7 +106,7 @@ type CostMixBarProps = {
 export function CostMixBar({ mix, name, view = MINUTES_VIEW, scaleMicros, legend = true, size = "md" }: CostMixBarProps) {
   const sum = sumOf(mix);
   const scale = scaleMicros && scaleMicros > 0 ? scaleMicros : sum;
-  const parts = mixParts(mix);
+  const parts = mixParts(mix, view);
   const segments = parts.map((p) => ({ ...p, value: partValue(mix, p, parts) })).filter((p) => p.value > 0);
   return (
     <div className="costmix">
@@ -117,7 +126,7 @@ export function CostMixBar({ mix, name, view = MINUTES_VIEW, scaleMicros, legend
           />
         ))}
       </div>
-      {legend ? <CostMixLegend mixes={[mix]} /> : null}
+      {legend ? <CostMixLegend mixes={[mix]} view={view} /> : null}
     </div>
   );
 }

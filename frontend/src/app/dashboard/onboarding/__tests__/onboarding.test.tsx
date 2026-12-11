@@ -274,67 +274,125 @@ describe("onboardingState", () => {
 // --- usageSnippets ----------------------------------------------------------------------------------------
 
 describe("usageSnippets", () => {
-  const AT = "2026-12-19T10:00:00.000Z";
+  /** Growth: one tier at $0.002 per 1K tokens, no platform fee. */
+  const FIRST_PLAN = { tiers: [{ up_to: null, unit_amount_micros: 2_000 }] };
+  const tokens = unitView("tokens");
+  const RUN_ID_SH = `"event_id":"evt_'"$(date +%s)"'_'"$RANDOM"'"`;
+  const RUN_AT_SH = `"occurred_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"`;
 
-  it("generates cURL, Python and Node for the tenant's unit with one cost component", () => {
-    const snippets = usageSnippets({ view: unitView("tokens"), customerRef: "acme_c1", occurredAt: AT });
+  /** What the shell sends: the -d argument with its run-time substitutions filled in, parsed as JSON. */
+  function curlBody(curl: string): unknown {
+    const arg = curl.slice(curl.indexOf("-d '") + 3).trim();
+    const filled = arg
+      .replace(`'"$(date +%s)"'_'"$RANDOM"'`, "1766138400_4242")
+      .replace(`'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'`, "2026-12-19T10:00:00Z")
+      .replace(/'\\''/g, "'");
+    expect(filled.startsWith("'") && filled.endsWith("'")).toBe(true);
+    return JSON.parse(filled.slice(1, -1));
+  }
+
+  it("generates cURL, Python and Node for the tenant's unit, shaped like POST /api/v1/usage", () => {
+    const snippets = usageSnippets({ view: tokens, customerRef: "acme_c1", plan: FIRST_PLAN });
     expect(snippets.map((s) => s.label)).toEqual(["cURL", "Python", "Node"]);
     const [curl, python, node] = snippets.map((s) => s.code);
     expect(curl).toContain("curl -X POST http://localhost:8000/api/v1/usage");
-    expect(curl).toContain('"customer":"acme_c1"');
-    expect(curl).toContain('"quantity":40000');
-    expect(curl).toContain('"costs":{"llm":"0.0300"}');
-    expect(curl).toContain(`"occurred_at":"${AT}"`);
+    expect(curlBody(curl)).toEqual({
+      events: [
+        {
+          event_id: "evt_1766138400_4242",
+          customer: "acme_c1",
+          occurred_at: "2026-12-19T10:00:00Z",
+          quantity: 40000,
+          costs: { llm: "0.0476", embedding: "0.0084" },
+        },
+      ],
+    });
     expect(python).toContain("mp.record_usage(");
     expect(python).toContain('"customer": "acme_c1"');
     expect(python).toContain('"quantity": 40000,  # tokens');
-    expect(python).toContain('"costs": {"llm": "0.0300"}');
     expect(node).toContain("await mp.recordUsage(");
     expect(node).toContain('customer: "acme_c1"');
     expect(node).toContain("quantity: 40000, // tokens");
-    expect(node).toContain('costs: { llm: "0.0300" }');
   });
 
-  it("sends seconds for minutes and a count for requests and custom units", () => {
-    const python = (view: ReturnType<typeof unitView>) =>
-      usageSnippets({ view, customerRef: "c1", occurredAt: AT })[1].code;
-    expect(python(unitView("minutes"))).toContain('"quantity": 61,  # seconds');
-    expect(python(unitView("requests"))).toContain('"quantity": 1,  # requests');
-    expect(python(unitView("custom", "page"))).toContain('"quantity": 1,  # pages');
+  it("S-12: costs are about 70% of what the quantity costs at the first tier price, split llm 85% / embedding 15%", () => {
+    // 40,000 tokens at $0.002/1K = $0.08 → cost $0.056 = llm $0.0476 + embedding $0.0084.
+    const [curl, python, node] = usageSnippets({ view: tokens, customerRef: "c1", plan: FIRST_PLAN }).map((s) => s.code);
+    expect(curl).toContain('"costs":{"llm":"0.0476","embedding":"0.0084"}');
+    expect(python).toContain('"costs": {"llm": "0.0476", "embedding": "0.0084"},');
+    expect(node).toContain('costs: { llm: "0.0476", embedding: "0.0084" },');
+    // Another first price: $0.003/1K → $0.12 → $0.084 = $0.0714 + $0.0126.
+    const other = usageSnippets({ view: tokens, customerRef: "c1", plan: { tiers: [{ up_to: 1_000_000, unit_amount_micros: 3_000 }, { up_to: null, unit_amount_micros: 1_000 }] } });
+    expect(other[0].code).toContain('"costs":{"llm":"0.0714","embedding":"0.0126"}');
+  });
+
+  it("S-12: a free first tier prices the costs at the first paid tier; no plan yet still sends two components", () => {
+    const free = usageSnippets({ view: tokens, customerRef: "c1", plan: { tiers: [{ up_to: 10_000, unit_amount_micros: 0 }, { up_to: null, unit_amount_micros: 2_000 }] } });
+    expect(free[0].code).toContain('"costs":{"llm":"0.0476","embedding":"0.0084"}');
+    const none = curlBody(usageSnippets({ view: tokens, customerRef: "c1" })[0].code) as { events: { costs: Record<string, string> }[] };
+    expect(Object.keys(none.events[0].costs)).toEqual(["llm", "embedding"]);
+    for (const usd of Object.values(none.events[0].costs)) expect(usd).toMatch(/^\d+(\.\d{1,6})?$/);
+  });
+
+  it("sends seconds for minutes and a typical count for requests and custom units, each with costs from the plan", () => {
+    const python = (view: ReturnType<typeof unitView>, plan?: { tiers: { up_to: number | null; unit_amount_micros: number }[] }) =>
+      usageSnippets({ view, customerRef: "c1", plan })[1].code;
+    // 61 s bill 2 minutes; at $0.10/min that's $0.20 → cost $0.14 = $0.119 + $0.021.
+    const minutes = python(unitView("minutes"), { tiers: [{ up_to: null, unit_amount_micros: 100_000 }] });
+    expect(minutes).toContain('"quantity": 61,  # seconds');
+    expect(minutes).toContain('"costs": {"llm": "0.119", "embedding": "0.021"}');
+    // 10,000 requests at $0.001 = $10 → $7 = $5.95 + $1.05.
+    const requests = python(unitView("requests"), { tiers: [{ up_to: null, unit_amount_micros: 1_000 }] });
+    expect(requests).toContain('"quantity": 10000,  # requests');
+    expect(requests).toContain('"costs": {"llm": "5.95", "embedding": "1.05"}');
+    expect(python(unitView("custom", "page"))).toContain('"quantity": 100,  # pages');
   });
 
   it("puts a fresh key in every snippet when one was just created, and the placeholder otherwise", () => {
-    const withKey = usageSnippets({ view: unitView("tokens"), customerRef: "c1", occurredAt: AT, apiKey: "mp_live_abc123" });
+    const withKey = usageSnippets({ view: tokens, customerRef: "c1", apiKey: "mp_live_abc123" });
     for (const s of withKey) expect(s.code).toContain("mp_live_abc123");
-    const without = usageSnippets({ view: unitView("tokens"), customerRef: "c1", occurredAt: AT });
+    const without = usageSnippets({ view: tokens, customerRef: "c1" });
     expect(without[0].code).toContain('-H "X-API-Key: $MARGINPULSE_API_KEY"');
     expect(without[1].code).toContain('MarginPulse("mp_live_...", base_url="http://localhost:8000")');
   });
 
-  it("gives each generated snippet its own event_id, so running a later one is never a rejected reuse", () => {
-    const a = usageSnippets({ view: unitView("tokens"), customerRef: "c1", occurredAt: AT })[1].code;
-    const b = usageSnippets({ view: unitView("tokens"), customerRef: "c1", occurredAt: "2026-12-19T10:05:00.000Z" })[1].code;
-    const id = (code: string) => /"event_id": "([^"]+)"/.exec(code)?.[1];
-    expect(id(a)).toBeTruthy();
-    expect(id(a)).not.toBe(id(b));
+  it("I-2: computes event_id and occurred_at when the snippet runs, so a re-run is new usage in the current period", () => {
+    const [curl, python, node] = usageSnippets({ view: tokens, customerRef: "c1", plan: FIRST_PLAN }).map((s) => s.code);
+    expect(curl).toContain(RUN_ID_SH);
+    expect(curl).toContain(RUN_AT_SH);
+    expect(python).toContain("import random, time");
+    expect(python).toContain("from datetime import datetime, timezone");
+    expect(python).toContain('"event_id": f"evt_{int(time.time())}_{random.randint(1000, 9999)}",');
+    expect(python).toContain('"occurred_at": datetime.now(timezone.utc).isoformat(),');
+    expect(node).toContain("event_id: `evt_${Date.now()}_${Math.floor(Math.random() * 10000)}`,");
+    expect(node).toContain("occurred_at: new Date().toISOString(),");
+    // No literal id or timestamp is frozen into any snippet.
+    for (const code of [curl, python, node]) {
+      expect(code).not.toMatch(/"?event_id"?: ?"ev_/);
+      expect(code).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+    }
   });
 
   it("escapes the customer reference for the shell and for code", () => {
-    const [curl, python] = usageSnippets({ view: unitView("tokens"), customerRef: `o'brien "co"`, occurredAt: AT }).map((s) => s.code);
+    const [curl, python] = usageSnippets({ view: tokens, customerRef: `o'brien "co"` }).map((s) => s.code);
     expect(curl).toContain(`"customer":"o'\\''brien \\"co\\""`);
     expect(python).toContain(`"customer": "o'brien \\"co\\""`);
+    expect((curlBody(curl) as { events: { customer: string }[] }).events[0].customer).toBe(`o'brien "co"`);
   });
 
   it("stays consistent with the record_usage section of sdk/README.md", () => {
     const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8");
-    const [curl, python, node] = usageSnippets({ view: unitView("tokens"), customerRef: "acme_c1", occurredAt: AT }).map((s) => s.code);
+    const [curl, python, node] = usageSnippets({ view: tokens, customerRef: "acme_c1" }).map((s) => s.code);
     expect(readme).toContain(curl.split("\n").slice(0, 2).join("\n"));
     expect(readme).toContain("results = mp.record_usage([{");
     expect(python).toContain("results = mp.record_usage([{");
     expect(readme).toContain("const results = await mp.recordUsage([{");
     expect(node).toContain("const results = await mp.recordUsage([{");
-    // Same constructor lines as the README's Python and Node sections.
-    expect(readme).toContain(python.split("\n").slice(0, 3).join("\n"));
+    // Same constructor lines as the README's Python and Node sections (Python adds its run-time imports above).
+    const lines = python.split("\n");
+    const from = lines.indexOf("from marginpulse import MarginPulse");
+    expect(from).toBeGreaterThan(0);
+    expect(readme).toContain(lines.slice(from, from + 3).join("\n"));
     expect(readme).toContain(node.split("\n").slice(0, 3).join("\n"));
   });
 });
@@ -579,6 +637,9 @@ describe("Onboarding wizard", () => {
     expect(code()).toContain("mp.record_usage(");
     expect(code()).toContain('"customer": "acme_c1"');
     expect(code()).toContain('"quantity": 40000');
+    // S-12: Growth's $0.002/1K tokens → 40,000 tokens bill $0.08 → costs $0.056 (llm 85%, embedding 15%).
+    expect(code()).toContain('"costs": {"llm": "0.0476", "embedding": "0.0084"}');
+    expect(code()).toContain("datetime.now(timezone.utc).isoformat()");
     expect(screen.getByText("Waiting for your first usage event…")).toBeTruthy();
 
     fireEvent.click(await screen.findByRole("button", { name: "Create API key" }));

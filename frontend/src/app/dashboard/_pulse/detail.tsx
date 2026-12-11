@@ -77,9 +77,9 @@ function CostCard({ detail, view }: { detail: MarginDetail; view: UnitView }) {
   const total = mixTotal(mix);
   // Shares by largest remainder so they add up to the 100% in the Total row; the total cost per minute is the
   // API's own figure (each component is floor-divided on the server, so their sum can be a few micros lower).
-  const shares = mixShares(mix);
+  const shares = mixShares(mix, view);
   const totalMicros = detail.cost_micros_per_min ?? total;
-  const parts = mixParts(mix);
+  const parts = mixParts(mix, view);
   return (
     <section className="card" aria-labelledby="cost-title">
       <div className="card-head">

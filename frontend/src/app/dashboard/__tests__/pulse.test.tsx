@@ -224,6 +224,25 @@ describe("Margin Pulse (Task 16): unit-aware labels", () => {
     expect(screen.getByRole("img", { name: /^Acme Legal cost \$0\.008\/1K tokens: llm \$0\.005\/1K tokens \(63%\), embedding/ })).toBeTruthy();
   });
 
+  it("C1: a tokens company sending only llm gets an llm legend and table, never STT · LLM · TTS · Telephony", async () => {
+    const llmOnly: MarginSnapshot = { ...acme, cost_mix_micros_per_min: { llm: 8_000 } };
+    mockApi({ [LIST]: { body: marginList([llmOnly], { unit: TOKENS }) } });
+    renderPage();
+
+    const legend = await screen.findByRole("list", { name: "Cost components" });
+    expect(legend.textContent).toBe("llm");
+    await userEvent.click(screen.getByRole("button", { name: "Table view" }));
+    const table = screen.getByRole("table", { name: "Cost per 1K tokens by component, this period" });
+    expect(within(table).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Customer", "llm", "Total"]);
+    expect(document.body.textContent).not.toContain("Telephony");
+  });
+
+  it("C1: Aurva keeps the four voice components in the legend", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
+    renderPage();
+    expect((await screen.findByRole("list", { name: "Cost components" })).textContent).toBe("STT · LLM · TTS · Telephony");
+  });
+
   it("Aurva (no unit in the payload) keeps its minutes labels", async () => {
     mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
     renderPage();

@@ -328,7 +328,7 @@ export function CostMixPanel({ customers, view = MINUTES_VIEW }: { customers: Ma
     .sort((a, b) => mixTotal(b.cost_mix_micros_per_min) - mixTotal(a.cost_mix_micros_per_min));
   const scale = mixScale(Math.max(0, ...list.map((c) => mixTotal(c.cost_mix_micros_per_min))));
   const ticks = [0, 1, 2, 3, 4].map((i) => (i === 0 ? "$0" : usdPerUnit((scale * i) / 4, view.unit)));
-  const parts = mixParts(...list.map((c) => c.cost_mix_micros_per_min));
+  const parts = mixParts(list.map((c) => c.cost_mix_micros_per_min), view);
   const per = pricePer(view);
 
   let body: ReactNode;
@@ -385,7 +385,7 @@ export function CostMixPanel({ customers, view = MINUTES_VIEW }: { customers: Ma
           </div>
         </div>
         <div className="mix-foot">
-          <CostMixLegend mixes={list.map((c) => c.cost_mix_micros_per_min)} />
+          <CostMixLegend mixes={list.map((c) => c.cost_mix_micros_per_min)} view={view} />
           <span className="small muted">Hover or focus a bar for values</span>
         </div>
       </div>

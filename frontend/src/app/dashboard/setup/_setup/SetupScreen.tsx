@@ -19,7 +19,7 @@ import { unitOf, type UnitView } from "../../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../../../lib/useCurrentUser";
 import { MODE_COPY, allOk, checksFor, formatDuration, policyLine } from "./model";
-import { CUSTOMER_NOTE, SNIPPETS, usageSnippets } from "./snippets";
+import { CUSTOMER_NOTE, EVENT_NOTE, SNIPPETS, usageSnippets } from "./snippets";
 
 /** Live checks refresh often enough that "First call received" turns green while the engineer watches (UX F4). */
 const STATUS_POLL_MS = 3000;
@@ -137,7 +137,6 @@ export function SetupScreen() {
   const selfServe = user?.tenant?.source === "self_serve";
   const view = unitOf(user);
   const customers = usePoll(getMarginCustomers, 30_000, selfServe);
-  const [occurredAt] = useState(() => new Date().toISOString());
   const ids = useId();
   const modeGateId = `${ids}-mode-gate`;
   const importGateId = `${ids}-import-gate`;
@@ -314,7 +313,7 @@ export function SetupScreen() {
                   ? usageSnippets({
                       view,
                       customerRef: customers.data?.customers[0]?.external_ref ?? "your_customer_ref",
-                      occurredAt,
+                      plan: plans.data?.plans[0],
                     })
                   : SNIPPETS
               }
@@ -331,9 +330,7 @@ export function SetupScreen() {
               </span>
               <span>
                 {selfServe ? (
-                  <>
-                    Idempotent on <code>event_id</code> — resending is safe.
-                  </>
+                  withCode(EVENT_NOTE)
                 ) : (
                   <>
                     Idempotent on <code>call_id</code> — resending is safe.

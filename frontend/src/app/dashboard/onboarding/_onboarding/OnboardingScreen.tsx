@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import "./onboarding.css";
 import { PlanForm } from "../../plans/_plans/PlansScreen";
 import { MODE_COPY } from "../../setup/_setup/model";
-import { CUSTOMER_NOTE, usageSnippets } from "../../setup/_setup/snippets";
+import { CUSTOMER_NOTE, EVENT_NOTE, usageSnippets } from "../../setup/_setup/snippets";
 import { CheckoutLinkForm } from "../../../../components/CheckoutLinkForm";
 import { CodeTabs } from "../../../../components/CodeTabs";
 import { EmptyState } from "../../../../components/EmptyState";
@@ -630,19 +630,21 @@ function ApiKeyBox({ onCreated, created }: { onCreated(key: NewApiKey): void; cr
 
 function UsageStep({
   view,
+  plan,
   customerRef,
   created,
   onKey,
 }: {
   view: UnitView;
+  /** The first plan: its price sets the snippet's realistic costs (ruling S-12). */
+  plan: Plan | undefined;
   customerRef: string | null;
   created: NewApiKey | null;
   onKey(key: NewApiKey): void;
 }) {
-  // A fresh timestamp when the step opens (the API refuses events more than 5 minutes in the future).
-  const [occurredAt] = useState(() => new Date().toISOString());
   if (!customerRef) return <Gate icon="info">{CUSTOMER_FIRST}</Gate>;
-  const snippets = usageSnippets({ view, customerRef, occurredAt, apiKey: created?.api_key });
+  // `event_id` and `occurred_at` are computed when the snippet runs, never frozen here (I-2).
+  const snippets = usageSnippets({ view, customerRef, plan, apiKey: created?.api_key });
   const what = view.unit === "minutes" ? "seconds" : view.plural;
   return (
     <>
@@ -655,7 +657,7 @@ function UsageStep({
       <p className="ob-notes">
         <span>{withCode(CUSTOMER_NOTE)}</span>
         <span>{withCode(`\`quantity\` is in ${what}; \`costs\` are your own cost components in USD.`)}</span>
-        <span>{withCode("Idempotent on `event_id`: resending is safe.")}</span>
+        <span>{withCode(EVENT_NOTE)}</span>
       </p>
     </>
   );
@@ -1003,7 +1005,13 @@ export function OnboardingScreen() {
         );
       case 4:
         return (
-          <UsageStep view={view} customerRef={firstCustomer?.external_ref ?? null} created={createdKey} onKey={setCreatedKey} />
+          <UsageStep
+            view={view}
+            plan={list.plans[0]}
+            customerRef={firstCustomer?.external_ref ?? null}
+            created={createdKey}
+            onKey={setCreatedKey}
+          />
         );
       case 5:
         return (

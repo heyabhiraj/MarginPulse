@@ -5,6 +5,7 @@
 import { pct, pctCompact } from "../../../lib/format";
 import { mixParts, partValue } from "../../../components/CostMixBar";
 import type { CostMix, Deal, MarginList, MarginSnapshot, MarginStatus } from "../../../lib/types";
+import { MINUTES_VIEW, type UnitView } from "../../../lib/units";
 
 // --- labels -----------------------------------------------------------------------------------------------
 
@@ -143,8 +144,8 @@ export const mixTotal = (mix: CostMix) => Object.values(mix).reduce((sum, v) => 
  * Plain rounding can add up to 99 or 101 (12.5 / 12.5 / 37.5 / 37.5 → 102). Ties go to the earlier component.
  * Keys are the drawn parts (`mixParts`): Aurva's four, or a company's own names plus a grouped "other".
  */
-export function mixShares(mix: CostMix): Record<string, number> {
-  const parts = mixParts(mix);
+export function mixShares(mix: CostMix, view: UnitView = MINUTES_VIEW): Record<string, number> {
+  const parts = mixParts(mix, view);
   const total = mixTotal(mix);
   const exact = parts.map((p) => (total > 0 ? (partValue(mix, p, parts) * 100) / total : 0));
   const shares = exact.map(Math.floor);
