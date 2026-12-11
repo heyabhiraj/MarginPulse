@@ -738,7 +738,8 @@ export function OnboardingScreen() {
   // Only a self-serve company onboards here: nothing polls until `/auth/me` says so, and never for seeded ones.
   // `/setup/status` asks Stripe for the account on every call, so it polls fast only while the first usage event
   // is awaited, then every 30 s (a mode change refreshes it at once).
-  const active = onboards(user);
+  // Only finance admins can do any step, so a deal-desk user polls nothing.
+  const active = onboards(user) && finance;
   const [fastCustomers, setFastCustomers] = useState(true);
   const [fastStatus, setFastStatus] = useState(true);
   const connection = usePoll(getStripeConnection, SLOW_POLL_MS, active);
@@ -868,6 +869,19 @@ export function OnboardingScreen() {
           >
             Seeded workspaces use the platform Stripe key and plans from make stripe-bootstrap. Setup shows their live
             checks.
+          </EmptyState>
+        </section>
+      </>
+    );
+  }
+
+  if (user && !finance) {
+    return (
+      <>
+        {head}
+        <section className="card">
+          <EmptyState icon="shield" title="Onboarding is for finance admins">
+            Only finance admins can connect Stripe, create plans and change the mode. Ask yours to finish getting started.
           </EmptyState>
         </section>
       </>

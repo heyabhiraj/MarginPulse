@@ -418,12 +418,14 @@ describe("Onboarding wizard", () => {
     expect(document.body.innerHTML).not.toContain("rk_test_abcdefghijkl");
   });
 
-  it("says only finance admins can connect Stripe to a deal-desk user", async () => {
-    mockApi(routes({ me: SALES }));
+  it("a deal-desk user who opens the page directly gets a finance-admin note and no polls", async () => {
+    const api = mockApi(routes({ me: SALES }));
     renderOnboarding();
 
-    expect(await screen.findByText("Only finance admins can connect Stripe.")).toBeTruthy();
+    expect(await screen.findByText(/Only finance admins can connect Stripe/)).toBeTruthy();
+    await flush();
     expect(screen.queryByLabelText("Stripe test key")).toBeNull();
+    for (const key of [CONNECTION, PLANS, MARGIN, STATUS]) expect(callsTo(api, key)).toEqual([]);
   });
 
   it("builds the first plan in tokens with the live example and POSTs the unit", async () => {

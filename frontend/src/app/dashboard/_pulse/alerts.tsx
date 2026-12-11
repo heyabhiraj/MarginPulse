@@ -12,7 +12,7 @@ import type { UnitView } from "../../../lib/units";
 import { isFinanceAdmin, useCurrentUser } from "../../../lib/useCurrentUser";
 
 /** Usage alerts are an extra: the UI shows them only while the company's `features.usage_alerts` is not off. */
-export const alertsEnabled = (user: ReturnType<typeof useCurrentUser>) => user?.tenant?.features?.usage_alerts !== false;
+export const alertsEnabled = (user: ReturnType<typeof useCurrentUser>) => user != null && user.tenant?.features?.usage_alerts !== false;
 
 // --- banner dismissal (client-side, per alert) ----------------------------------------------------------------
 
@@ -111,6 +111,13 @@ function UsageAlertDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
 
+  // Cancel, Esc or a backdrop click all end up here: the next opening starts clean.
+  const close = () => {
+    setText("");
+    setError("");
+    onClose();
+  };
+
   async function run(kind: "save" | "remove") {
     if (busy) return;
     let threshold: number | null = null;
@@ -129,8 +136,7 @@ function UsageAlertDialog({
         title: threshold == null ? "Usage alert removed" : "Usage alert set",
         body: threshold == null ? `${name} no longer has an alert.` : `Stripe will alert when ${name} passes ${int(threshold)} ${view.plural}.`,
       });
-      setText("");
-      onClose();
+      close();
     } catch (e) {
       setError(toApiError(e).message || "Couldn't update the alert. Try again.");
     } finally {
@@ -141,7 +147,7 @@ function UsageAlertDialog({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="Set usage alert"
       footer={
         <>

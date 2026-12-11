@@ -239,15 +239,22 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
     });
   /** Quote fields from each create response, shown at once rather than after the next poll. */
   const [quotes, setQuotes] = useState<Readonly<Record<string, Deal>>>({});
-  const makeQuote = (deal: Deal) =>
-    withBusy(deal.id, async () => {
+  // Set synchronously: two clicks dispatched before React re-renders must not both POST.
+  const quoting = useRef<Set<string>>(new Set());
+  const makeQuote = (deal: Deal) => {
+    if (quoting.current.has(deal.id)) return;
+    quoting.current.add(deal.id);
+    return withBusy(deal.id, async () => {
       try {
         const made = await createQuote(deal.id);
         setQuotes((q) => ({ ...q, [deal.id]: made }));
       } catch (err) {
         show(failureOf(toApiError(err), "create the quote"));
+      } finally {
+        quoting.current.delete(deal.id);
       }
     });
+  };
   const askOverride = (deal: Deal) =>
     withBusy(deal.id, async () => {
       try {

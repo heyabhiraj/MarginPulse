@@ -271,7 +271,7 @@ function ChangePlanLink({ endCustomerId, below, checkPlans }: { endCustomerId: s
 
 function CheckedChangePlan({ endCustomerId, below }: { endCustomerId: string; below: boolean }) {
   const plans = usePoll(getPlans, 60_000);
-  if (plans.data && plans.data.plans.length < 2) return null;
+  if (plans.loading || (plans.data && plans.data.plans.length < 2)) return null;
   return <PlanLink endCustomerId={endCustomerId} below={below} />;
 }
 

@@ -1,3 +1,4 @@
+import { CANCEL_NOTE } from "../../../../components/CancelAtSource";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -947,8 +948,23 @@ describe("Cancel at source", () => {
     await flush();
     expect(callsTo(api, CANCEL)).toEqual([{ end_customer_id: "ec_bluefin", identifiers: ["mp-inject-1"] }]);
     expect(screen.getByText("Cancelled at Stripe")).toBeTruthy();
-    expect(document.body.textContent).toContain("about 90 seconds");
+    expect(screen.getByText(CANCEL_NOTE)).toBeTruthy();
     expect(callsTo(api, STRIPE_SYNC).length).toBe(2); // re-checked, not assumed
+  });
+
+  it("Demo console: a double click sends one cancel", async () => {
+    const api = await checkedConsole({
+      [ME]: meWith(true),
+      [STRIPE_SYNC]: { body: { customers: [injectedRow()] } },
+      [CANCEL]: { body: { cancelled: ["mp-inject-1"] } },
+    });
+    const btn = button(CANCEL_BTN);
+    await act(async () => {
+      btn.click();
+      btn.click();
+    });
+    await flush();
+    expect(callsTo(api, CANCEL)).toHaveLength(1);
   });
 
   it("Demo console: cancel_allowed=false disables the button and puts the reason in the tooltip", async () => {
@@ -992,7 +1008,7 @@ describe("Cancel at source", () => {
     await flush();
     expect(callsTo(api, CANCEL)).toEqual([{ end_customer_id: "ec_acme", identifiers: ["mp-inject-1"] }]);
     expect(screen.getByText("Cancelled at Stripe")).toBeTruthy();
-    expect(document.body.textContent).toContain("about 90 seconds");
+    expect(screen.getByText(CANCEL_NOTE)).toBeTruthy();
   });
 
   it("Setup: no card, and no reconcile request, when the flag is off or the tenant is seeded", async () => {

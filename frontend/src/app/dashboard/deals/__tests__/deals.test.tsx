@@ -624,6 +624,55 @@ describe("Deal Desk (S3)", () => {
       await flush();
       expect(toastText()).toContain("Only applied changes can be quoted.");
     });
+
+    it("two clicks before React re-renders create one quote", async () => {
+      const api = mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": {
+            body: { ...applied, stripe_quote_id: "qt_1", quote_pdf_url: "/api/v1/deals/deal_q/quote/pdf" },
+          },
+        }),
+      );
+      await renderPage();
+      const button = screen.getByRole("button", { name: /^Create quote/ });
+      await act(async () => {
+        button.click();
+        button.click();
+      });
+      await flush();
+      expect(callsTo(api, "POST /api/v1/deals/deal_q/quote")).toHaveLength(1);
+    });
+
+    it("says a plan without Stripe prices can't be quoted yet (409)", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(409, "The plan has no Stripe prices yet."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Couldn't create the quote");
+      expect(toastText()).toContain("The plan has no Stripe prices yet.");
+    });
+
+    it("a 502 from Stripe is shown with its message", async () => {
+      mockApi(
+        routes({
+          [ME]: { body: withQuotes(true) },
+          [DEALS]: { body: { items: [applied], pending: [] } },
+          "POST /api/v1/deals/deal_q/quote": fail(502, "Stripe couldn't create the quote."),
+        }),
+      );
+      await renderPage();
+      fireEvent.click(screen.getByRole("button", { name: /^Create quote/ }));
+      await flush();
+      expect(toastText()).toContain("Stripe couldn't create the quote.");
+    });
   });
 
   it("an interrupted (applying) override can only be retried by a finance admin", async () => {

@@ -11,6 +11,8 @@ vi.mock("next/navigation", () => ({
 
 import CustomerPage from "../customers/[id]/page";
 import { ToastProvider } from "../../../components/Toast";
+import { PortalButton } from "../_pulse/PortalButton";
+import { alertsEnabled } from "../_pulse/alerts";
 import { clock, day } from "../../../lib/format";
 import { blockedDeal, bluefin, harbor, lantern, marginDetail, marginList, mockApi, northwind, scheduledDeal } from "./fixtures";
 
@@ -290,6 +292,28 @@ describe("Customer detail: Portal link (Task 18)", () => {
     expect(await screen.findByRole("link", { name: "Open portal ↗" })).toBeTruthy();
   });
 
+  it("keeps the visible text at the start of the accessible name in both states (WCAG 2.5.3)", async () => {
+    let release: (v: unknown) => void = () => {};
+    const gate = new Promise((r) => (release = r));
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      await gate;
+      return { ok: true, status: 200, headers: new Headers(), json: async () => ({ url: PORTAL }) };
+    }));
+    render(
+      <ToastProvider>
+        <PortalButton endCustomerId="ec_bluefin" forName="Bluefin Health" />
+      </ToastProvider>,
+    );
+    const idle = screen.getByRole("button", { name: "Portal link ↗ for Bluefin Health" });
+    expect(idle.textContent).toBe("Portal link ↗");
+    fireEvent.click(idle);
+    const busy = await screen.findByRole("button", { name: /^Opening…/ });
+    expect(busy.textContent?.trim()).toBe("Opening…");
+    expect(busy.getAttribute("aria-label")).toBe("Opening… for Bluefin Health");
+    release(null);
+    expect(await screen.findByRole("link", { name: "Open portal ↗ for Bluefin Health" })).toBeTruthy();
+  });
+
   it("says so when the portal can't be opened", async () => {
     portalFetch({ status: 409, body: { detail: "Connect Stripe first" } });
     const open = vi.fn();
@@ -365,6 +389,26 @@ describe("Customer detail (batch 2): non-minute usage wording and plan link", ()
     });
     renderPage();
     expect(await screen.findByRole("link", { name: "Change plan" })).toBeTruthy();
+  });
+
+  it("a non-minute tenant gets no Change plan link while /plans is still loading", async () => {
+    let release: (v: unknown) => void = () => {};
+    const gate = new Promise((r) => (release = r));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input).replace(/\?.*$/, "");
+      if (path === "/api/v1/plans") {
+        await gate;
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ unit: TOKENS, plans: [plan("only")] }) };
+      }
+      const ok = path === `${LIST}/ec_bluefin`;
+      return { ok, status: ok ? 200 : 404, headers: new Headers(), json: async () => (ok ? marginDetail(bluefin, { unit: TOKENS }) : { detail: "Not Found" }) };
+    }));
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    await screen.findByRole("link", { name: "Request discount" });
+    expect(screen.queryByRole("link", { name: "Change plan" })).toBeNull();
+    release(null);
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Change plan" })).toBeNull());
   });
 
   it("Aurva with plans unreachable still shows Change plan", async () => {
@@ -452,15 +496,46 @@ describe("Customer detail (Task 22): Set usage alert", () => {
     expect(await within(dialog).findByText(/Create a plan first/)).toBeTruthy();
   });
 
-  it("flag off or deal desk: no Set usage alert action", async () => {
-    alertFetch({ usageAlerts: false });
+  it("flag off or deal desk: no Set usage alert action (once /auth/me has resolved)", async () => {
+    const meCalls = (m: ReturnType<typeof alertFetch>) => m.mock.calls.filter(([u]) => String(u) === "/api/v1/auth/me").length;
+    const settled = async (m: ReturnType<typeof alertFetch>) => {
+      await waitFor(() => expect(meCalls(m)).toBeGreaterThan(0));
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    const off = alertFetch({ usageAlerts: false });
     renderPage();
     await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Set usage alert" })).toBeNull());
-    cleanup();
-    alertFetch({ role: "deal_desk" });
-    renderPage();
-    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    await settled(off);
     expect(screen.queryByRole("button", { name: "Set usage alert" })).toBeNull();
+    cleanup();
+    const desk = alertFetch({ role: "deal_desk" });
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    await settled(desk);
+    expect(screen.queryByRole("button", { name: "Set usage alert" })).toBeNull();
+  });
+
+  it("the dialog forgets what was typed and any error after Cancel", async () => {
+    alertFetch();
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Set usage alert" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText(/Alert me when/), "abc");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save alert" }));
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/whole number/i);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Set usage alert" }));
+    dialog = await screen.findByRole("dialog");
+    expect((within(dialog).getByLabelText(/Alert me when/) as HTMLInputElement).value).toBe("");
+    expect(within(dialog).getByRole("alert").textContent).toBe("");
+  });
+});
+
+describe("alertsEnabled", () => {
+  it("is false until the user is known, and follows the flag after", () => {
+    expect(alertsEnabled(null)).toBe(false);
+    expect(alertsEnabled(ALERT_ME(true) as never)).toBe(true);
+    expect(alertsEnabled(ALERT_ME(false) as never)).toBe(false);
   });
 });

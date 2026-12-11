@@ -57,7 +57,7 @@ export function PortalButton({ endCustomerId, forName, small = false }: { endCus
     <button
       type="button"
       className={cls}
-      aria-label={forName ? `Portal link ↗${suffix}` : undefined}
+      aria-label={forName ? `${busy ? "Opening…" : "Portal link ↗"}${suffix}` : undefined}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
       onClick={request}
