@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +13,7 @@ from app.deps import Principal, current_principal, require_finance_admin, requir
 from app.gateways import get_gateway
 from app.models import EndCustomer, InvoiceVerification
 from app.stripe_gateway import StripeGateway
+from app.units import tenant_unit
 
 router = APIRouter()
 
@@ -34,6 +36,8 @@ def invoice_item(row: InvoiceVerification, customer: str | None) -> dict:
         "ledger_cost_micros": row.ledger_cost_micros, "realized_margin_bps": row.realized_margin_bps,
         "card_last4": row.card_last4, "diff_json": row.diff_json,
         "first_seen_at": _iso(row.first_seen_at), "updated_at": _iso(row.updated_at),
+        "collection_method": row.collection_method, "hosted_invoice_url": row.hosted_invoice_url,
+        "due_date": row.due_date,
     }
 
 
@@ -70,7 +74,8 @@ def list_invoices(principal: Principal = Depends(current_principal), db: Session
         .order_by(InvoiceVerification.first_seen_at.desc(), InvoiceVerification.stripe_invoice_id.desc())).all()
     held = db.scalar(select(func.count()).select_from(InvoiceVerification).where(
         InvoiceVerification.tenant_id == principal.tenant_id, InvoiceVerification.status == "held"))
-    return {"items": [invoice_item(row, name) for row, name in rows], "held_count": held or 0}
+    return {"items": [invoice_item(row, name) for row, name in rows], "held_count": held or 0,
+            "unit": asdict(tenant_unit(db, principal.tenant_id))}
 
 
 @router.post("/api/v1/invoices/{invoice_id}/recheck")

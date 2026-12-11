@@ -1,9 +1,15 @@
+import json
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import pytest
 
 from app.deps import Principal
-from app.models import AuditEvent, InvoiceVerification, MarginPolicy
+from app.models import AuditEvent, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan, Tenant
+from app.money import Tier, tiers_to_json
+from app.stripe_gateway import InvoiceInfo, InvoiceLine
+from app.webhooks import handle_event, process_event
+from app.worker import redrive_due
 from app.verification import (
     apply_correction,
     mark_paid,
@@ -14,6 +20,7 @@ from app.verification import (
     verify_invoice,
 )
 from tests.factories import add_calls, ts
+from tests.fakes import kwargs_of
 
 P0, P1 = ts("2026-12-10"), ts("2027-01-10")
 
@@ -437,3 +444,381 @@ def test_unbilled_minutes_are_added(db, tenant, fake_stripe, finance_principal):
     apply_correction(db, fake_stripe, principal=finance_principal, invoice_id="in_b", now=P1 + 900)
     item = [k for n, k in fake_stripe.calls if n == "add_invoice_item"][0]
     assert item["amount_cents"] == 200 and item["description"] == "Correction: 20 unbilled minutes added (MarginPulse)"
+
+
+# --- Task 13: per-tenant verification (tokens, per 1,000), previous prices, net-30 send-invoice (G) ------------
+
+ACME = "acme-legal-x7k2"
+NOW = P1 + 600
+ACME_FINANCE = Principal(ACME, "user", "finance@acme.example", "finance_admin")
+
+
+def _enforce(db, tenant_id=ACME):
+    db.get(MarginPolicy, tenant_id).enforcement_mode = "enforce"
+    db.commit()
+
+
+def _tokens(db, ec, tokens):
+    """One sent meter batch of `tokens` inside the period (the ledger the invoice is checked against)."""
+    add_calls(db, ec, minutes=tokens, cost_micros_per_min=1, calls=1, batch_status="sent", meter_timestamp=P0 + 3600)
+
+
+def _growth_draft(fake_stripe, invoice_id, tiers, *, price_id="price_growth_usage",
+                  collection_method="charge_automatically", days_until_due=None):
+    """Live shape: one usage line per tier with usage (previous period) plus the $10 fee line (next period)."""
+    lines = [InvoiceLine(id=f"il_{invoice_id}_fee", price_id="price_growth_fee", quantity=1, amount_cents=1000,
+                         period_start=P1, period_end=P1 + 31 * 86400, metadata={})]
+    lines += [InvoiceLine(id=f"il_{invoice_id}_t{i}", price_id=price_id, quantity=q, amount_cents=a,
+                          period_start=P0, period_end=P1, metadata={}) for i, (q, a) in enumerate(tiers)]
+    inv = InvoiceInfo(id=invoice_id, customer="cus_acme1", status="draft", billing_reason="subscription_cycle",
+                      total_cents=sum(ln.amount_cents for ln in lines), lines=tuple(lines), card_last4=None,
+                      collection_method=collection_method)
+    fake_stripe.invoices[invoice_id] = inv
+    if days_until_due is not None:
+        fake_stripe.days_until_due[invoice_id] = days_until_due
+    return inv
+
+
+def _net30(db, growth):
+    growth.plan.collection_method, growth.plan.days_until_due = "send_invoice", 30
+    db.commit()
+
+
+def _sent_row(db, growth, fake_stripe, invoice_id="in_n"):
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, invoice_id, [(1_000_000, 200), (30_000, 5)], collection_method="send_invoice",
+                  days_until_due=30)
+    return on_invoice_created(db, fake_stripe, invoice_id=invoice_id, now=NOW)
+
+
+def test_token_invoice_verified_with_half_up_tiers(db, growth, fake_stripe):
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    fake_stripe.add_draft_invoice("in_t", "cus_acme1", 1_030_000, 205, P0, P1, price_id="price_growth_usage")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_t", now=NOW)
+    # 1,000,000 tokens × $0.002/1K = 200¢; 30,000 × $0.0015/1K = 4.5¢ → 5¢ (half up per line, spike T0 Q1)
+    assert (v.status, v.expected_amount_cents, v.stripe_amount_cents, v.diff_json) == ("paid", 205, 205, None)
+    assert v.collection_method == "charge_automatically"
+    names = [n for n, _ in fake_stripe.calls]
+    assert "finalize_and_pay" in names and "finalize_and_send" not in names
+
+
+def test_token_invoice_one_cent_drift_held(db, growth, fake_stripe):
+    # 204¢ is what banker's rounding (4.5 → 4) gives: a 1¢ drift from Stripe's amount must hold the invoice.
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    fake_stripe.add_draft_invoice("in_t", "cus_acme1", 1_030_000, 204, P0, P1, price_id="price_growth_usage")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_t", now=NOW)
+    assert v.status == "held" and v.diff_json["delta_cents"] == -1
+    assert v.diff_json == {"stripe_quantity": 1_030_000, "ledger_quantity": 1_030_000, "delta_minutes": 0,
+                           "delta_cents": -1}
+    assert not [n for n, _ in fake_stripe.calls if n in ("finalize_and_pay", "finalize_and_send")]
+    assert "in_t" in fake_stripe.held
+
+
+def test_tier_lines_are_summed_and_zero_lines_tolerated(db, growth, fake_stripe):
+    # Spike T0 Q1: 1,000,001 tokens → a 1,000,000-token line at 200¢ and a 1-token line at 0¢ (present, amount 0).
+    _enforce(db)
+    _tokens(db, growth.customer, 1_000_001)
+    _growth_draft(fake_stripe, "in_z", [(1_000_000, 200), (1, 0)])
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_z", now=NOW)
+    assert (v.status, v.stripe_quantity, v.ledger_quantity, v.stripe_amount_cents, v.expected_amount_cents) == (
+        "paid", 1_000_001, 1_000_001, 200, 200)
+    assert (v.period_start, v.period_end) == (P0, P1)
+
+
+def test_spike_token_table_verifies(db, growth, fake_stripe):
+    # Every row of the spike's live table (Stripe's own amounts) verifies against the ledger.
+    _enforce(db)
+    for i, (tokens, lines) in enumerate([(1_234_567, [(1_000_000, 200), (234_567, 35)]), (2_500, [(2_500, 1)]),
+                                         (3_300, [(3_300, 1)])]):
+        db.query(MeterBatch).delete()
+        db.commit()
+        _tokens(db, growth.customer, tokens)
+        _growth_draft(fake_stripe, f"in_s{i}", lines)
+        v = on_invoice_created(db, fake_stripe, invoice_id=f"in_s{i}", now=NOW)
+        assert (v.status, v.expected_amount_cents) == ("paid", sum(a for _, a in lines)), tokens
+
+
+def test_each_tier_line_rounds_half_up_not_the_invoice_total(db, growth, fake_stripe):
+    # Two half-cent tier lines: Stripe rounds each up (1¢ + 1¢ = 2¢); rounding the exact total (1.0¢) would say 1¢.
+    db.get(PricingPlan, (ACME, "growth")).tiers_json = tiers_to_json([Tier(2_500, 2_000), Tier(None, 2_000)])
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 5_000)
+    _growth_draft(fake_stripe, "in_2", [(2_500, 1), (2_500, 1)])
+    assert (on_invoice_created(db, fake_stripe, invoice_id="in_2", now=NOW).expected_amount_cents) == 2
+    assert db.get(InvoiceVerification, "in_2").status == "paid"
+    _growth_draft(fake_stripe, "in_1", [(5_000, 1)])  # the total rounded once: 1¢ short of Stripe's own rule
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_1", now=NOW)
+    assert v.status == "held" and v.diff_json["delta_cents"] == -1
+
+
+def test_send_invoice_plan_finalizes_and_sends_never_pays(db, growth, fake_stripe):
+    v = _sent_row(db, growth, fake_stripe)
+    names = [n for n, _ in fake_stripe.calls]
+    assert "finalize_and_send" in names and "finalize_and_pay" not in names
+    assert names.index("hold_invoice") < names.index("finalize_and_send")
+    assert (v.status, v.collection_method) == ("sent", "send_invoice")
+    assert v.hosted_invoice_url == "https://invoice.stripe.com/i/test_in_n"
+    assert v.due_date == fake_stripe.now + 30 * 86400
+    assert actions(db, "in_n") == ["invoice.verified", "invoice.sent"]
+    sent_audit = db.query(AuditEvent).filter_by(subject_id="in_n", action="invoice.sent").one()
+    details = json.loads(sent_audit.details_json)
+    assert details["hosted_invoice_url"] == "https://invoice.stripe.com/i/test_in_n"
+    assert details["due_date"] == v.due_date and details["status"] == "sent"
+
+
+def test_sent_invoice_paid_by_event(db, growth, fake_stripe):
+    _sent_row(db, growth, fake_stripe)
+    mark_paid(db, invoice_id="in_n", card_last4=None)
+    v = db.get(InvoiceVerification, "in_n")
+    assert v.status == "paid" and v.hosted_invoice_url == "https://invoice.stripe.com/i/test_in_n"
+    assert actions(db, "in_n") == ["invoice.verified", "invoice.sent", "invoice.paid"]
+    assert "finalize_and_pay" not in [n for n, _ in fake_stripe.calls]
+
+
+def test_send_invoice_flow_through_the_tenants_pulled_events(db, growth, fake_stripe):
+    # Self-serve invoices arrive by the tenant's event pull: invoice.created → verified → sent; invoice.paid → paid.
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_p", [(1_000_000, 200), (30_000, 5)], collection_method="send_invoice",
+                  days_until_due=30)
+    created = {"id": "evt_1", "type": "invoice.created", "data": {"object": {"id": "in_p", "customer": "cus_acme1"}}}
+    assert process_event(db, fake_stripe, created, now=NOW, tenant_id=ACME) == "verification"
+    assert db.get(InvoiceVerification, "in_p").status == "sent"
+    finalized = {"id": "evt_2", "type": "invoice.finalized",
+                 "data": {"object": {"id": "in_p", "customer": "cus_acme1", "status": "open"}}}
+    before = list(fake_stripe.calls)
+    assert process_event(db, fake_stripe, finalized, now=NOW, tenant_id=ACME) == "finalized"
+    assert fake_stripe.calls == before and db.get(InvoiceVerification, "in_p").status == "sent"
+    fake_stripe.invoices["in_p"] = replace(fake_stripe.invoices["in_p"], status="paid")
+    paid = {"id": "evt_3", "type": "invoice.paid", "data": {"object": {"id": "in_p", "customer": "cus_acme1"}}}
+    assert process_event(db, fake_stripe, paid, now=NOW, tenant_id=ACME) == "paid"
+    assert db.get(InvoiceVerification, "in_p").status == "paid"
+    assert actions(db, "in_p") == ["invoice.verified", "invoice.sent", "invoice.paid"]
+
+
+def test_invoice_finalized_is_a_no_op_tag(db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    fake_stripe.add_draft_invoice("in_l", "cus_lantern", 60_050, 610_450, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 600)
+    before, trail = list(fake_stripe.calls), actions(db, "in_l")
+    event = {"type": "invoice.finalized", "data": {"object": {"id": "in_l", "customer": "cus_lantern"}}}
+    assert handle_event(db, fake_stripe, event, now=P1 + 700) == "finalized"
+    assert fake_stripe.calls == before and actions(db, "in_l") == trail
+    assert db.get(InvoiceVerification, "in_l").status == "paid"
+
+
+def test_open_invoice_on_sent_row_changes_nothing(db, growth, fake_stripe):
+    v = _sent_row(db, growth, fake_stripe)
+    snapshot = (v.status, v.diff_json, v.hosted_invoice_url, v.due_date, v.updated_at)
+    assert fake_stripe.invoices["in_n"].status == "open"
+    calls = len(fake_stripe.calls)
+    v = verify_invoice(db, fake_stripe, invoice_id="in_n", now=NOW + 3600)
+    assert (v.status, v.diff_json, v.hosted_invoice_url, v.due_date, v.updated_at) == snapshot
+    assert [n for n, _ in fake_stripe.calls[calls:]] == ["get_invoice"]  # a read, never a second send
+    assert actions(db, "in_n") == ["invoice.verified", "invoice.sent"]
+
+
+def test_sent_row_rechecked_after_payment_is_paid(db, growth, fake_stripe):
+    # A missed invoice.paid event: the Recheck action reads Stripe's truth and moves sent → paid.
+    _sent_row(db, growth, fake_stripe)
+    fake_stripe.invoices["in_n"] = replace(fake_stripe.invoices["in_n"], status="paid")
+    assert verify_invoice(db, fake_stripe, invoice_id="in_n", now=NOW + 3600).status == "paid"
+
+
+def test_send_failure_stays_verified_then_redrive_sends(db, growth, fake_stripe):
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_n", [(1_000_000, 200), (30_000, 5)], collection_method="send_invoice",
+                  days_until_due=30)
+    fake_stripe.fail_next["finalize_and_send"] = RuntimeError("Stripe is down")
+    with pytest.raises(RuntimeError):
+        on_invoice_created(db, fake_stripe, invoice_id="in_n", now=NOW)
+    db.expire_all()
+    v = db.get(InvoiceVerification, "in_n")
+    assert v.status == "verified" and v.diff_json["last_error"] == "Stripe is down"
+    assert redrive_due(db, now=NOW + 10, tenant_id=ACME) == ["in_n"]
+    v = verify_invoice(db, fake_stripe, invoice_id="in_n", now=NOW + 60)
+    assert v.status == "sent" and "last_error" not in (v.diff_json or {})
+    assert [n for n, _ in fake_stripe.calls].count("finalize_and_send") == 2
+    assert "finalize_and_pay" not in [n for n, _ in fake_stripe.calls]
+
+
+def test_send_failure_after_a_concurrent_send_keeps_the_row_sent(db, growth, fake_stripe):
+    # Another attempt (worker redrive vs Recheck) sent the invoice and committed `sent` while this one failed.
+    from sqlalchemy import update
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_n", [(1_000_000, 200), (30_000, 5)], collection_method="send_invoice")
+
+    def raced(invoice_id):
+        fake_stripe.calls.append(("finalize_and_send", {"invoice_id": invoice_id}))
+        db.execute(update(InvoiceVerification).where(InvoiceVerification.stripe_invoice_id == invoice_id)
+                   .values(status="sent"))
+        db.commit()
+        raise RuntimeError("idempotency key in use")
+
+    fake_stripe.finalize_and_send = raced
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_n", now=NOW)
+    assert v.status == "sent" and "last_error" not in (v.diff_json or {})
+    assert "invoice.finalize_failed" not in actions(db, "in_n")
+
+
+def test_released_send_invoice_is_sent_not_paid(db, growth, fake_stripe):
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_n", [(1_000_000, 200), (40_000, 6)], collection_method="send_invoice",
+                  days_until_due=30)
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_n", now=NOW).status == "held"
+    v = release_invoice(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_n", reason="Customer approved overage")
+    assert v.status == "sent" and v.hosted_invoice_url == "https://invoice.stripe.com/i/test_in_n"
+    assert v.diff_json["release_reason"] == "Customer approved overage"
+    assert "finalize_and_pay" not in [n for n, _ in fake_stripe.calls]
+    assert actions(db, "in_n") == ["invoice.held", "invoice.released", "invoice.sent"]
+
+
+def test_previous_price_invoice_still_verified(db, growth, fake_stripe):
+    # The plan was edited (v2: other tiers, new prices); this customer's subscription still bills the archived v1 price.
+    plan = db.get(PricingPlan, (ACME, "growth"))
+    plan.previous_prices = [{"version": 1, "metered_price_id": "price_growth_usage_v1",
+                             "platform_price_id": "price_growth_fee_v1", "tiers": plan.tiers_json,
+                             "platform_fee_cents": 1000}]
+    plan.tiers_json = tiers_to_json([Tier(2_000_000, 1_800), Tier(None, 1_200)])
+    plan.stripe_metered_price_id, plan.version = "price_growth_usage_v2", 2
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_v1", [(1_000_000, 200), (30_000, 5)], price_id="price_growth_usage_v1")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_v1", now=NOW)
+    assert (v.status, v.expected_amount_cents) == ("paid", 205)  # v1 tiers; v2 would price 1,030,000 at 185¢
+
+
+def test_current_price_uses_current_tiers_after_an_edit(db, growth, fake_stripe):
+    plan = db.get(PricingPlan, (ACME, "growth"))
+    plan.previous_prices = [{"version": 1, "metered_price_id": "price_growth_usage_v1", "tiers": plan.tiers_json}]
+    plan.tiers_json = tiers_to_json([Tier(2_000_000, 1_800), Tier(None, 1_200)])
+    plan.stripe_metered_price_id = "price_growth_usage_v2"
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_v2", [(1_030_000, 185)], price_id="price_growth_usage_v2")
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_v2", now=NOW).status == "paid"
+
+
+def test_previous_price_without_tiers_holds(db, growth, fake_stripe):
+    # An earlier version recorded without tiers can't price the ledger: fail closed.
+    db.get(PricingPlan, (ACME, "growth")).previous_prices = [{"version": 1, "metered_price_id": "price_old"}]
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_o", [(1_000_000, 200), (30_000, 5)], price_id="price_old")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_o", now=NOW)
+    assert v.status == "held" and v.diff_json == {"reason": "plan tiers cannot price the ledger quantity"}
+
+
+@pytest.mark.parametrize("stripe_tokens, stripe_cents, needed, description", [
+    (1_040_000, 206, -1, "Correction: 10000 unverified tokens removed (MarginPulse)"),
+    (1_020_000, 203, 2, "Correction: 10000 unbilled tokens added (MarginPulse)"),
+])
+def test_token_corrections_name_the_unit(db, growth, fake_stripe, stripe_tokens, stripe_cents, needed, description):
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)  # the ledger prices 1,030,000 tokens at 205¢
+    fake_stripe.add_draft_invoice("in_t", "cus_acme1", stripe_tokens, stripe_cents, P0, P1,
+                                  price_id="price_growth_usage")
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_t", now=NOW).status == "held"
+    v = apply_correction(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_t", now=NOW + 300)
+    item = kwargs_of(fake_stripe, "add_invoice_item")
+    assert (item["amount_cents"], item["description"]) == (needed, description)
+    assert v.status == "paid"
+
+
+def test_custom_unit_correction_uses_its_plural(db, growth, fake_stripe):
+    tenant_row = db.get(Tenant, ACME)
+    tenant_row.usage_unit, tenant_row.unit_label = "custom", "page"
+    db.get(PricingPlan, (ACME, "growth")).tiers_json = tiers_to_json([Tier(None, 10_000)])  # 1¢ per page
+    db.commit()
+    _enforce(db)
+    _tokens(db, growth.customer, 100)
+    fake_stripe.add_draft_invoice("in_c", "cus_acme1", 120, 120, P0, P1, price_id="price_growth_usage")
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_c", now=NOW).status == "held"
+    apply_correction(db, fake_stripe, principal=ACME_FINANCE, invoice_id="in_c", now=NOW + 300)
+    assert kwargs_of(fake_stripe, "add_invoice_item")["description"] == \
+        "Correction: 20 unverified pages removed (MarginPulse)"
+
+
+def test_redrive_skips_sent_rows(db, selfserve):
+    long_ago = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for invoice_id, status in (("in_sent", "sent"), ("in_verified", "verified")):
+        db.add(InvoiceVerification(
+            stripe_invoice_id=invoice_id, tenant_id=ACME, end_customer_id=selfserve.customer.id, period_start=P0,
+            period_end=P1, status=status, collection_method="send_invoice", diff_json={"last_error": "timeout"},
+            hosted_invoice_url="https://invoice.stripe.com/i/test_x" if status == "sent" else None,
+            first_seen_at=long_ago, updated_at=long_ago))
+    db.commit()
+    assert redrive_due(db, now=NOW, tenant_id=ACME) == ["in_verified"]
+    assert redrive_due(db, now=NOW) == ["in_verified"]
+
+
+def test_invoice_list_carries_unit_and_collection_fields(api, db, growth, fake_stripe):
+    _sent_row(db, growth, fake_stripe)
+    assert api.login("finance@acme.example").status_code == 200
+    body = api.get("/api/v1/invoices").json()
+    assert body["unit"] == {"unit": "tokens", "per": 1000, "singular": "token", "plural": "tokens",
+                            "price_suffix": "/1K tokens"}
+    item = body["items"][0]
+    assert (item["status"], item["collection_method"], item["hosted_invoice_url"], item["due_date"]) == (
+        "sent", "send_invoice", "https://invoice.stripe.com/i/test_in_n", fake_stripe.now + 30 * 86400)
+
+
+def test_aurva_invoice_list_unit_is_minutes_and_card(api, db, tenant, fake_stripe):
+    sent(db, tenant, "lantern", 60_050)
+    fake_stripe.add_draft_invoice("in_l", "cus_lantern", 60_050, 610_450, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_l", now=P1 + 600)
+    api.login("finance@aurva.example")
+    body = api.get("/api/v1/invoices").json()
+    assert body["unit"]["unit"] == "minutes" and body["unit"]["per"] == 1 and body["held_count"] == 0
+    item = body["items"][0]
+    assert (item["status"], item["collection_method"], item["hosted_invoice_url"], item["due_date"]) == (
+        "paid", "charge_automatically", None, None)
+
+
+def test_migration_0010_backfills_existing_rows_as_card_invoices(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect, text
+
+    url = f"sqlite:///{tmp_path/'inv.db'}"
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("sqlalchemy.url", url)
+    monkeypatch.setattr("app.config.settings.database_url", url)
+    engine = create_engine(url)
+    command.upgrade(cfg, "0009_usage_ledger")
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO end_customers (id, tenant_id, external_ref, name, country, plan_key, "
+                          "stripe_customer_id, stripe_subscription_id, period_start, period_end, created_at) VALUES "
+                          "('ec1', 'aurva', 'cc_bluefin', 'Bluefin Health', 'US', 'standard', 'cus_bluefin', "
+                          "'sub_bluefin', 1, 2, '2026-12-10')"))
+        conn.execute(text("INSERT INTO invoice_verifications (stripe_invoice_id, tenant_id, end_customer_id, "
+                          "period_start, period_end, status, first_seen_at, updated_at) VALUES "
+                          "('in_b', 'aurva', 'ec1', 1, 2, 'paid', '2026-12-10', '2026-12-10')"))
+    command.upgrade(cfg, "0010_invoice_collection")
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT status, collection_method, hosted_invoice_url, due_date "
+                                "FROM invoice_verifications")).one()
+    assert tuple(row) == ("paid", "charge_automatically", None, None)
+    new = {"collection_method", "hosted_invoice_url", "due_date"}
+    assert new <= {c["name"] for c in inspect(engine).get_columns("invoice_verifications")}
+    command.downgrade(cfg, "0009_usage_ledger")
+    assert not new & {c["name"] for c in inspect(engine).get_columns("invoice_verifications")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT status FROM invoice_verifications")).scalar_one() == "paid"
+    command.upgrade(cfg, "head")
+    engine.dispose()

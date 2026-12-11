@@ -283,6 +283,10 @@ class InvoiceVerification(Base):
     realized_margin_bps: Mapped[int | None] = mapped_column(Integer)
     card_last4: Mapped[str | None] = mapped_column(String(4))
     diff_json: Mapped[dict | None] = mapped_column(JSON)
+    collection_method: Mapped[str] = mapped_column(String(30), default="charge_automatically",
+                                                   server_default="charge_automatically")
+    hosted_invoice_url: Mapped[str | None] = mapped_column(Text)  # set once a send-invoice invoice is sent
+    due_date: Mapped[int | None] = mapped_column(Integer)  # unix seconds; send-invoice invoices only
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 

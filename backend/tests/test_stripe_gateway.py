@@ -178,6 +178,53 @@ def test_finalize_and_pay_does_not_pay_twice(client, gw):
     client.v1.invoices.pay.assert_not_called()
 
 
+def _sent_invoice(status="open", **over):
+    return {**_invoice(status=status), "collection_method": "send_invoice", "due_date": 1802106421,
+            "hosted_invoice_url": "https://invoice.stripe.com/i/acct_1/test_abc", **over}
+
+
+def test_get_invoice_reads_collection_fields(client, gw):
+    client.v1.invoices.retrieve.return_value = _sent_invoice()
+    inv = gw.get_invoice("in_1")
+    assert (inv.collection_method, inv.hosted_invoice_url, inv.due_date) == (
+        "send_invoice", "https://invoice.stripe.com/i/acct_1/test_abc", 1802106421)
+
+
+def test_get_invoice_collection_defaults_for_card_invoices(client, gw):
+    client.v1.invoices.retrieve.return_value = {**_invoice(), "collection_method": "charge_automatically",
+                                                "hosted_invoice_url": None, "due_date": None}
+    inv = gw.get_invoice("in_1")
+    assert (inv.collection_method, inv.hosted_invoice_url, inv.due_date) == ("charge_automatically", None, None)
+
+
+def test_finalize_and_send_finalizes_a_draft_then_sends_and_never_pays(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(status="draft", hosted_invoice_url=None), _sent_invoice()]
+    client.v1.invoices.finalize_invoice.return_value = {"id": "in_1", "status": "open"}
+    inv = gw.finalize_and_send("in_1")
+    client.v1.invoices.finalize_invoice.assert_called_once_with("in_1", {"auto_advance": False})
+    client.v1.invoices.send_invoice.assert_called_once_with("in_1", {}, {"idempotency_key": "mp-send-in_1"})
+    client.v1.invoices.pay.assert_not_called()
+    assert (inv.status, inv.hosted_invoice_url) == ("open", "https://invoice.stripe.com/i/acct_1/test_abc")
+
+
+def test_finalize_and_send_retry_on_an_open_invoice_only_sends(client, gw):
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(), _sent_invoice()]
+    gw.finalize_and_send("in_1")
+    client.v1.invoices.finalize_invoice.assert_not_called()
+    client.v1.invoices.send_invoice.assert_called_once_with("in_1", {}, {"idempotency_key": "mp-send-in_1"})
+    client.v1.invoices.pay.assert_not_called()
+
+
+def test_finalize_and_send_never_sends_a_paid_invoice(client, gw):
+    # A $0 invoice (or one covered by credit) is `paid` as soon as it is finalized: nothing to send.
+    client.v1.invoices.retrieve.side_effect = [_sent_invoice(status="draft"), _sent_invoice(status="paid")]
+    client.v1.invoices.finalize_invoice.return_value = {"id": "in_1", "status": "paid"}
+    client.v1.invoice_payments.list.return_value = {"data": []}
+    assert gw.finalize_and_send("in_1").status == "paid"
+    client.v1.invoices.send_invoice.assert_not_called()
+    client.v1.invoices.pay.assert_not_called()
+
+
 def test_hold_and_invoice_item(client, gw):
     client.v1.invoice_items.create.return_value = {"id": "ii_9"}
     gw.hold_invoice("in_1")

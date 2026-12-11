@@ -20,6 +20,7 @@ class FakeStripeGateway:
         self.price_specs: dict[str, dict] = {}  # price id -> the spec it was created with
         self.archived: set[str] = set()  # archived price ids
         self.held: set[str] = set()
+        self.days_until_due: dict[str, int] = {}  # send-invoice invoice id -> days until due (default 30)
         self.idempotent_items: dict[str, str] = {}  # idempotency key -> invoice item id (Stripe replays it)
         self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
         self.account_error: Exception | None = None
@@ -39,12 +40,16 @@ class FakeStripeGateway:
 
     # helpers
     def add_draft_invoice(self, id, customer, quantity, amount_cents, period_start, period_end,
-                          billing_reason="subscription_cycle", price_id="price_std") -> InvoiceInfo:
+                          billing_reason="subscription_cycle", price_id="price_std",
+                          collection_method="charge_automatically", days_until_due=None) -> InvoiceInfo:
         line = InvoiceLine(id=f"il_{id}", price_id=price_id, quantity=quantity, amount_cents=amount_cents,
                            period_start=period_start, period_end=period_end, metadata={})
         inv = InvoiceInfo(id=id, customer=customer, status="draft", billing_reason=billing_reason,
-                          total_cents=amount_cents, lines=(line,), card_last4=None)
+                          total_cents=amount_cents, lines=(line,), card_last4=None,
+                          collection_method=collection_method)
         self.invoices[id] = inv
+        if days_until_due is not None:
+            self.days_until_due[id] = days_until_due
         return inv
 
     def add_subscription(self, id, customer, price_ids, period_start, period_end,
@@ -189,6 +194,17 @@ class FakeStripeGateway:
         self._record("finalize_and_pay", invoice_id=invoice_id)
         inv = replace(self.invoices[invoice_id], status="paid", card_last4="4242")
         self.invoices[invoice_id] = inv
+        return inv
+
+    def finalize_and_send(self, invoice_id) -> InvoiceInfo:
+        """Finalize + send (never pay): Stripe leaves the invoice `open` with its hosted page and due date."""
+        self._record("finalize_and_send", invoice_id=invoice_id)
+        inv = self.invoices[invoice_id]
+        if inv.status == "draft":
+            days = self.days_until_due.get(invoice_id, 30)
+            inv = replace(inv, status="open", hosted_invoice_url=f"https://invoice.stripe.com/i/test_{invoice_id}",
+                          due_date=self.now + days * 86400)
+            self.invoices[invoice_id] = inv
         return inv
 
     def create_checkout_session(self, *, price_ids, metered_price_ids, success_url, cancel_url, metadata) -> str:

@@ -1,11 +1,16 @@
 """R4 — Never charge an unverified amount.
 
 Every draft renewal (`subscription_cycle`) invoice of a managed customer is held at Stripe (`auto_advance=false`)
-and charged only once its metered usage line matches the call ledger to the minute and the cent. Anything
+and charged only once its metered usage line matches the usage ledger to the unit and the cent. Anything
 uncertain leaves the invoice held. Every public function commits its own work: they are called from the Stripe
-webhook dispatcher, the invoice API routes and the background worker.
+event intake (the platform webhook, or a self-serve tenant's event pull, each with the tenant's own gateway), the
+invoice API routes and the background worker.
 
-Statuses: verifying · waiting · verified · held · released · paid · payment_failed · not_checked ·
+Per tenant (self-serve spec §7): each metered price is priced with its own plan version's tiers and the tenant's
+`per` (1, or 1,000 for tokens), rounded half up per tier line as Stripe does (spike T0 Q1). Card plans are
+finalized and paid; send-invoice (net-N) plans are finalized and sent, never paid: `verified → sent → paid`.
+
+Statuses: verifying · waiting · verified · held · released · sent · paid · payment_failed · not_checked ·
 shadow_match · shadow_mismatch.
 """
 
@@ -23,8 +28,9 @@ from app.audit import record_audit
 from app.config import settings
 from app.deps import Principal
 from app.models import Call, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan
-from app.money import graduated_charge_cents, margin_bps, tiers_from_json
+from app.money import Tier, graduated_charge_cents, margin_bps, tiers_from_json
 from app.stripe_gateway import InvoiceInfo, InvoiceLine, StripeGateway
+from app.units import tenant_unit
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +43,16 @@ UNVERIFIED = frozenset({"verifying", "waiting", "held"})  # MarginPulse has not 
 CHARGED_OUTSIDE_REASON = "charged outside MarginPulse before verification"
 SHADOW_MAY_EVALUATE = frozenset({"verifying", "waiting"}) | SHADOW_STATUSES
 TRANSIENT_KEYS = ("last_error", "stripe_status")
+SEND_INVOICE = "send_invoice"
+UNPRICEABLE = "plan tiers cannot price the ledger quantity"
+
+
+@dataclass(frozen=True)
+class PricedPlan:
+    """How one metered Stripe price is priced: its plan, that price's own tiers and the tenant's `per`."""
+    plan_key: str
+    tiers: tuple[Tier, ...]  # micros per display unit; empty when unreadable, so the price never verifies
+    per: int  # meter units per display unit (1, or 1,000 for tokens)
 
 
 @dataclass(frozen=True)
@@ -79,9 +95,37 @@ def _is_shadow(db: Session, tenant_id: str) -> bool:
     return policy is not None and policy.enforcement_mode == "shadow"
 
 
-def _metered_plans(db: Session, tenant_id: str) -> dict[str, PricingPlan]:
+def _tiers(data) -> tuple[Tier, ...]:
+    try:
+        return tiers_from_json(data)
+    except (ValueError, KeyError, TypeError):
+        return ()
+
+
+def _metered_plans(db: Session, tenant_id: str) -> dict[str, PricedPlan]:
+    """Every metered price the tenant's invoices may bill, by Stripe price id.
+
+    Each plan's current price, plus the price of every earlier version (`previous_prices`): an edit archives the old
+    prices, but existing subscriptions keep billing them until a reprice moves them, so those invoices are priced
+    with the tiers of the version they bill. A current price wins over an earlier entry with the same id. A tenant
+    whose unit can't be read gets no tiers at all, so nothing of it verifies (fail closed).
+    """
+    try:
+        per, readable = tenant_unit(db, tenant_id).per, True
+    except ValueError:
+        per, readable = 1, False
     plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tenant_id)).all()
-    return {p.stripe_metered_price_id: p for p in plans if p.stripe_metered_price_id}
+    priced: dict[str, PricedPlan] = {}
+    for plan in plans:
+        for entry in plan.previous_prices or []:
+            if isinstance(entry, dict) and entry.get("metered_price_id"):
+                tiers = _tiers(entry.get("tiers")) if readable else ()
+                priced[entry["metered_price_id"]] = PricedPlan(plan.plan_key, tiers, per)
+    for plan in plans:
+        if plan.stripe_metered_price_id:
+            tiers = _tiers(plan.tiers_json) if readable else ()
+            priced[plan.stripe_metered_price_id] = PricedPlan(plan.plan_key, tiers, per)
+    return priced
 
 
 def _audit(db: Session, row: InvoiceVerification, action: str, *, actor: tuple[str, str] = SYSTEM,
@@ -107,7 +151,7 @@ def _set_status(db: Session, row: InvoiceVerification, status: str, *, diff: dic
 
 # --- comparison (spec §5 R4 steps 2–4) --------------------------------------------------------------------
 
-def _usage_line(inv: InvoiceInfo, plans: dict[str, PricingPlan]) -> InvoiceLine | str:
+def _usage_line(inv: InvoiceInfo, plans: dict[str, PricedPlan]) -> InvoiceLine | str:
     """The invoice's metered usage as one line, or the reason it cannot be read.
 
     Stripe splits a graduated-tier usage charge into one line per tier (same price, same period): those are summed.
@@ -146,11 +190,13 @@ def _compare(db: Session, row: InvoiceVerification, inv: InvoiceInfo) -> _Compar
         return _Comparison("waiting", {"pending_batches": pending}, **stripe)
 
     ledger_qty = sum(int(b.value) for b in batches)
+    priced = plans[line.price_id]
     try:
-        expected = graduated_charge_cents(ledger_qty, tiers_from_json(plans[line.price_id].tiers_json))
+        if not priced.tiers:
+            raise ValueError("no readable tiers")
+        expected = graduated_charge_cents(ledger_qty, priced.tiers, priced.per)
     except (ValueError, KeyError, TypeError):
-        return _Comparison("blocked", {"reason": "plan tiers cannot price the ledger quantity"}, **stripe,
-                           ledger_quantity=ledger_qty)
+        return _Comparison("blocked", {"reason": UNPRICEABLE}, **stripe, ledger_quantity=ledger_qty)
     cost = 0
     if batches:
         cost = db.scalar(select(func.coalesce(func.sum(Call.cost_total_micros), 0)).where(
@@ -215,18 +261,28 @@ def _apply_paid(db: Session, row: InvoiceVerification, card_last4: str | None, *
     _set_status(db, row, "paid", diff=_clean(row.diff_json), at=at, details={"card_last4": row.card_last4})
 
 
-def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at: datetime) -> InvoiceVerification:
-    """Finalize + pay a row already committed as `verified`/`released` (write-ahead, ruling R-17).
+def _mark_sent(db: Session, row: InvoiceVerification, result: InvoiceInfo, *, at: datetime) -> None:
+    """Net-N plan (G): Stripe emailed the hosted invoice page. Payment arrives later as invoice.paid (`sent → paid`)."""
+    row.hosted_invoice_url = result.hosted_invoice_url
+    row.due_date = result.due_date
+    _set_status(db, row, "sent", diff=_clean(row.diff_json), at=at,
+                details={"hosted_invoice_url": result.hosted_invoice_url, "due_date": result.due_date})
 
-    A raising call leaves the row `verified`/`released` with `last_error` and re-raises: the invoice is still held
-    at Stripe, so nothing is charged, and a later `verify_invoice` retries.
+
+def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at: datetime) -> InvoiceVerification:
+    """Finalize + collect a row already committed as `verified`/`released` (write-ahead, ruling R-17).
+
+    Card plans: finalize + pay. Send-invoice plans (self-serve G): finalize + send, never pay; the row becomes
+    `sent`. A raising call leaves the row `verified`/`released` with `last_error` and re-raises: nothing is charged
+    or sent (or a send is replayed under its idempotency key), and a later `verify_invoice` retries.
     """
     invoice_id = row.stripe_invoice_id
+    send = row.collection_method == SEND_INVOICE
     try:
-        result = gateway.finalize_and_pay(invoice_id)
+        result = gateway.finalize_and_send(invoice_id) if send else gateway.finalize_and_pay(invoice_id)
     except Exception as exc:
         db.rollback()  # row reloads from its committed write-ahead state
-        if row.status == "paid":  # a concurrent attempt already charged it
+        if row.status in ("paid", "sent"):  # a concurrent attempt already charged / sent it
             return row
         error = str(exc)[:500]
         row.diff_json = {**(row.diff_json or {}), "last_error": error}
@@ -236,6 +292,8 @@ def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at
         raise
     if result.status == "paid":
         _apply_paid(db, row, result.card_last4, at=at)
+    elif send and result.status == "open":
+        _mark_sent(db, row, result, at=at)
     else:  # e.g. payment still processing: the invoice.paid / invoice.payment_failed webhooks settle it
         row.diff_json = {**(_clean(row.diff_json) or {}), "stripe_status": result.status}
         row.updated_at = at
@@ -275,6 +333,8 @@ def _evaluate_non_draft(db: Session, gateway: StripeGateway, row: InvoiceVerific
         _apply_paid(db, row, inv.card_last4, at=at)
     elif inv.status == "open" and row.status in CHARGE_DECIDED:
         return _charge(db, gateway, row, at=at)
+    elif inv.status == "open" and row.status == "sent":
+        pass  # sent and awaiting payment on Stripe's hosted page: invoice.paid settles it
     elif row.status in ("verifying", "waiting"):  # left draft some other way (void, uncollectible)
         _set_status(db, row, "held", diff={"reason": "invoice left draft before it was verified",
                                            "stripe_status": inv.status}, at=at)
@@ -306,6 +366,7 @@ def _evaluate_shadow(db: Session, row: InvoiceVerification, inv: InvoiceInfo, *,
 
 def _evaluate(db: Session, gateway: StripeGateway, row: InvoiceVerification, inv: InvoiceInfo, *, now: int,
               shadow: bool, rehold: bool) -> InvoiceVerification:
+    row.collection_method = inv.collection_method  # Stripe's truth decides pay vs send when the row is charged
     if shadow:
         return _evaluate_shadow(db, row, inv, now=now)
     if inv.status != "draft":
@@ -359,7 +420,7 @@ def on_invoice_created(db: Session, gateway: StripeGateway, *, invoice_id: str, 
     row = InvoiceVerification(
         stripe_invoice_id=invoice_id, tenant_id=ec.tenant_id, end_customer_id=ec.id,
         period_start=period[0], period_end=period[1], status="verifying", invoice_total_cents=inv.total_cents,
-        first_seen_at=at, updated_at=at)
+        collection_method=inv.collection_method, first_seen_at=at, updated_at=at)
 
     if inv.billing_reason != "subscription_cycle":
         row.status = "not_checked"
@@ -425,12 +486,13 @@ def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principa
             raise ValueError(f"This invoice cannot be corrected: {reason}")
         needed = cmp.expected_amount_cents - (cmp.stripe_amount_cents + cmp.correction_cents)
         if needed != 0:
-            extra_minutes = cmp.stripe_quantity - cmp.ledger_quantity
-            if needed < 0 and extra_minutes > 0:
-                description = f"Correction: {extra_minutes} unverified minutes removed (MarginPulse)"
-            elif needed > 0 and extra_minutes < 0:
-                description = f"Correction: {-extra_minutes} unbilled minutes added (MarginPulse)"
-            else:  # same minutes, or minutes that point the other way from the amount
+            extra = cmp.stripe_quantity - cmp.ledger_quantity
+            plural = tenant_unit(db, row.tenant_id).plural  # "minutes" for minute plans: their copy is unchanged
+            if needed < 0 and extra > 0:
+                description = f"Correction: {extra} unverified {plural} removed (MarginPulse)"
+            elif needed > 0 and extra < 0:
+                description = f"Correction: {-extra} unbilled {plural} added (MarginPulse)"
+            else:  # same quantity, or a quantity that points the other way from the amount
                 description = "Correction: amount adjusted to match the call ledger (MarginPulse)"
             # Same invoice, same corrections already on it, same amount needed → Stripe replays the first item, so
             # two requests that read the invoice before either item landed add it once.
@@ -452,7 +514,8 @@ def apply_correction(db: Session, gateway: StripeGateway, *, principal: Principa
 
 def release_invoice(db: Session, gateway: StripeGateway, *, principal: Principal, invoice_id: str,
                     reason: str) -> InvoiceVerification:
-    """Finance admin: charge a held invoice as Stripe has it. `released` is committed before finalize_and_pay."""
+    """Finance admin: charge (or, for a send-invoice plan, send) a held invoice as Stripe has it. `released` is
+    committed before finalize_and_pay / finalize_and_send."""
     row = _guarded_row(db, principal, invoice_id)
     reason = (reason or "").strip()
     if len(reason) < 10:

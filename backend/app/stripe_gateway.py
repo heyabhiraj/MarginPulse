@@ -75,6 +75,9 @@ class InvoiceInfo:
     total_cents: int
     lines: tuple[InvoiceLine, ...]
     card_last4: str | None
+    collection_method: str = "charge_automatically"  # | "send_invoice" (net-N plans, self-serve G)
+    hosted_invoice_url: str | None = None  # set by Stripe only once the invoice is finalized (spike T0 Q7)
+    due_date: int | None = None  # send-invoice invoices only
 
 
 class StripeGateway(Protocol):
@@ -100,6 +103,7 @@ class StripeGateway(Protocol):
     def hold_invoice(self, invoice_id: str) -> None: ...
     def add_invoice_item(self, *, customer: str, invoice_id: str, amount_cents: int, description: str, metadata: dict, idempotency_key: str) -> str: ...
     def finalize_and_pay(self, invoice_id: str) -> InvoiceInfo: ...
+    def finalize_and_send(self, invoice_id: str) -> InvoiceInfo: ...
     def create_checkout_session(self, *, price_ids: list[str], metered_price_ids: list[str], success_url: str, cancel_url: str, metadata: dict) -> str: ...
     def list_events_since(self, *, created_gte: int, types: Sequence[str]) -> list[dict]: ...  # oldest first
 
@@ -390,7 +394,10 @@ class LiveStripeGateway:
             id=inv["id"], customer=_id(inv["customer"]), status=inv["status"],
             billing_reason=inv.get("billing_reason") or "", total_cents=int(inv["total"]),
             lines=tuple(_line(line) for line in lines),
-            card_last4=self._card_last4(invoice_id) if inv["status"] == "paid" else None)
+            card_last4=self._card_last4(invoice_id) if inv["status"] == "paid" else None,
+            collection_method=inv.get("collection_method") or "charge_automatically",
+            hosted_invoice_url=inv.get("hosted_invoice_url") or None,
+            due_date=int(inv["due_date"]) if inv.get("due_date") else None)
 
     def _card_last4(self, invoice_id: str) -> str | None:
         """invoice payments → payment_intent.latest_charge → charge card last4 (no `invoice.charge` on Basil+)."""
@@ -428,6 +435,18 @@ class LiveStripeGateway:
             status = self._v1.invoices.finalize_invoice(invoice_id, {"auto_advance": False})["status"]
         if status != "paid":
             self._v1.invoices.pay(invoice_id)
+        return self.get_invoice(invoice_id)
+
+    def finalize_and_send(self, invoice_id: str) -> InvoiceInfo:
+        """Net-N plans (self-serve G): finalize a draft (auto_advance stays off), then have Stripe email the hosted
+        invoice page; never `pay`. Only an `open` invoice is sent (a $0 invoice is `paid` once finalized). The send
+        carries a per-invoice idempotency key, so a retry within 24 h replays the first send instead of emailing again.
+        """
+        status = self._v1.invoices.retrieve(invoice_id)["status"]
+        if status == "draft":
+            status = self._v1.invoices.finalize_invoice(invoice_id, {"auto_advance": False})["status"]
+        if status == "open":
+            self._v1.invoices.send_invoice(invoice_id, {}, {"idempotency_key": f"mp-send-{invoice_id}"})
         return self.get_invoice(invoice_id)
 
     # onboarding
