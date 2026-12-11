@@ -382,9 +382,39 @@ def test_ensure_price_fingerprints_a_new_price(client, gw):
     client.v1.prices.create.return_value = {"id": "price_new"}
     gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC)
     params = client.v1.prices.create.call_args.args[0]
-    assert params["metadata"] == {"mp_fingerprint": "0123456789abcdef"} and "transfer_lookup_key" not in params
+    # Ruling S-6: always take the lookup key over; an archived holder is invisible to the active-only list.
+    assert params["metadata"] == {"mp_fingerprint": "0123456789abcdef"} and params["transfer_lookup_key"] is True
     assert "fingerprint" not in params
     client.v1.prices.update.assert_not_called()
+
+
+def test_ensure_price_takes_the_lookup_key_from_an_archived_holder(client, gw):
+    # A price archived in the dashboard (or left by a DB reset on the same account) still holds the lookup key; it is
+    # not in the active list, so only transfer_lookup_key lets the new price be created.
+    def create(params):
+        if not params.get("transfer_lookup_key"):
+            raise stripe.InvalidRequestError("A price (`price_archived`) already uses that lookup key.", "lookup_key")
+        return {"id": "price_new"}
+
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.side_effect = create
+    assert gw.ensure_price(lookup_key="mp_acme_growth_fee_v1", product_name="Growth", spec=FP_SPEC) == "price_new"
+    client.v1.prices.update.assert_not_called()  # nothing to archive: the holder already is
+
+
+def test_ensure_price_without_fingerprint_never_transfers_the_lookup_key(client, gw):
+    client.v1.prices.list.return_value = {"data": []}
+    client.v1.prices.create.return_value = {"id": "price_fee"}
+    spec = {"type": "licensed", "unit_amount": 50000, "interval": "month"}
+    gw.ensure_price(lookup_key="mp_platform_fee_v1", product_name="Platform fee", spec=spec)
+    assert "transfer_lookup_key" not in client.v1.prices.create.call_args.args[0]  # Aurva's bootstrap unchanged
+
+
+def test_cancel_meter_event_maps_a_refused_cancel(client, gw):
+    client.v1.billing.meter_event_adjustments.create.side_effect = stripe.InvalidRequestError(
+        "Meter event adjustments can only be made within 24 hours", None)
+    with pytest.raises(stripe_gateway.MeterEventNotCancellable):
+        gw.cancel_meter_event(event_name="voice_minutes", identifier="mp-inject-1")
 
 
 def test_ensure_price_tolerates_a_failed_stale_archive(client, gw):

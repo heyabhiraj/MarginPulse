@@ -163,7 +163,7 @@ def zip_longest_chunks(streams: list[list[list[dict]]]) -> list[list[list[dict]]
 
 def _cancel_offer(db: Session, gateway: StripeGateway, ec: EndCustomer) -> dict:
     o = offer(db, gateway, ec)
-    return {"cancellable": o["cancellable"], "cancel_allowed": o["cancel_allowed"]}
+    return {"cancellable": o["cancellable"], "cancel_allowed": o["cancel_allowed"], "reason": o["reason"]}
 
 
 def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int) -> list[dict]:
@@ -198,8 +198,9 @@ def stripe_sync(db: Session, gateway: StripeGateway, *, tenant_id: str, now: int
         win_start = ec.period_start - ec.period_start % 60
         win_end = now + 300 + (-(now + 300) % 60)
         injected = sum(m for ts, m in injected_events.get(ec.id, []) if win_start <= ts < win_end)
-        out.append({"external_ref": ec.external_ref, "name": ec.name, "ledger_minutes": ledger,
-                    "stripe_minutes": stripe, "pending_minutes": pending, "injected_minutes": injected,
+        out.append({"end_customer_id": ec.id, "external_ref": ec.external_ref, "name": ec.name,
+                    "ledger_minutes": ledger, "stripe_minutes": stripe, "pending_minutes": pending,
+                    "injected_minutes": injected,
                     "ok": stripe == ledger + injected and pending == 0, **_cancel_offer(db, gateway, ec)})
     return out
 

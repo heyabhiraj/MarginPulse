@@ -622,6 +622,22 @@ def recheck_waiting(db: Session, gateway: StripeGateway, *, now: int, tenant_id:
     return done
 
 
+def on_invoice_finalized(db: Session, gateway: StripeGateway, *, invoice_id: str, now: int) -> None:
+    """`invoice.finalized`. MarginPulse finalizes the invoices it decided to charge itself, so this is mostly Stripe's
+    echo. The exception is an enforce-mode net-N invoice MarginPulse never verified: nothing is charged until the
+    customer pays (maybe 30 days later), so it is flagged now. One read on the tenant's gateway, never a Stripe write.
+    """
+    row = db.get(InvoiceVerification, invoice_id)
+    if row is None or row.status not in UNVERIFIED or row.collection_method != SEND_INVOICE:
+        return
+    if _is_shadow(db, row.tenant_id):  # shadow mode lets Stripe finalize on its own: that is not "outside"
+        return
+    inv = gateway.get_invoice(invoice_id)
+    if inv.status in ("open", "paid"):
+        _hold_charged_outside(db, row, inv.status, inv.card_last4, at=_dt(now))
+        db.commit()
+
+
 def mark_paid(db: Session, *, invoice_id: str, card_last4: str | None) -> None:
     """`invoice.paid` webhook. Unknown invoices are ignored; shadow / not-checked verdicts are kept."""
     row = db.get(InvoiceVerification, invoice_id)

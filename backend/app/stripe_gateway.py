@@ -30,6 +30,10 @@ class DuplicateMeterEvent(Exception):
     """Stripe already holds a meter event with this identifier (ruling R-26: the earlier send succeeded)."""
 
 
+class MeterEventNotCancellable(Exception):
+    """Stripe refused a meter event cancel (InvalidRequestError): older than 24 hours, already cancelled or unknown."""
+
+
 # Event types a self-serve tenant's worker pulls (self-serve spec §3). Stripe accepts at most 20 per call (spike T0 Q6).
 PULLED_EVENT_TYPES = (
     "invoice.created", "invoice.paid", "invoice.payment_succeeded", "invoice.payment_failed", "invoice.finalized",
@@ -41,7 +45,8 @@ PULLED_EVENT_TYPES = (
 
 def is_stripe_error(exc: BaseException) -> bool:
     """True for errors Stripe (or this gateway, on Stripe's behalf) raised; their text may echo request data."""
-    return isinstance(exc, (stripe.StripeError, InvalidStripeKey, AccountUnavailable, DuplicateMeterEvent))
+    return isinstance(exc, (stripe.StripeError, InvalidStripeKey, AccountUnavailable, DuplicateMeterEvent,
+                            MeterEventNotCancellable))
 
 
 def is_transient_stripe_error(exc: BaseException) -> bool:
@@ -230,8 +235,11 @@ class LiveStripeGateway:
             raise
 
     def cancel_meter_event(self, *, event_name: str, identifier: str) -> None:
-        self._v1.billing.meter_event_adjustments.create({
-            "event_name": event_name, "type": "cancel", "cancel": {"identifier": identifier}})
+        try:
+            self._v1.billing.meter_event_adjustments.create({
+                "event_name": event_name, "type": "cancel", "cancel": {"identifier": identifier}})
+        except stripe.InvalidRequestError:
+            raise MeterEventNotCancellable(identifier) from None
 
     def meter_event_total(self, *, meter_id: str, stripe_customer_id: str, start: int, end: int) -> int:
         """Stripe requires a minute-aligned window: start is floored and end ceiled to the minute."""
@@ -274,7 +282,8 @@ class LiveStripeGateway:
 
         Without `spec["fingerprint"]` (Aurva's bootstrap) any active price holding the lookup key is reused. With one,
         it is reused only when its `metadata.mp_fingerprint` matches; otherwise a new price takes the lookup key over
-        (`transfer_lookup_key`) and the stale one, left by an attempt that was never committed, is archived."""
+        (`transfer_lookup_key`, sent with every fingerprinted create) and the stale active one, left by an attempt that
+        was never committed, is archived."""
         fingerprint = spec.get("fingerprint")
         existing = self._v1.prices.list({"lookup_keys": [lookup_key], "active": True, "limit": 1})["data"]
         stale = None
@@ -297,8 +306,9 @@ class LiveStripeGateway:
         else:
             params["unit_amount"] = spec["unit_amount"]
         if fingerprint is not None:
+            # Ruling S-6: always take the key over. A holder archived in the dashboard (or left by a DB reset against
+            # the same account) is invisible to the active-only list above; with no holder this is a no-op.
             params["metadata"] = {"mp_fingerprint": fingerprint}
-        if stale is not None:
             params["transfer_lookup_key"] = True
         price_id = self._v1.prices.create(params)["id"]
         if stale is not None:

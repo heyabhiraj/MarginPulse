@@ -613,6 +613,56 @@ def test_invoice_finalized_is_a_no_op_tag(db, tenant, fake_stripe):
     assert db.get(InvoiceVerification, "in_l").status == "paid"
 
 
+def _held_net30(db, growth, fake_stripe, invoice_id="in_h"):
+    """An enforce-mode net-30 draft MarginPulse holds (Stripe bills 10,000 more tokens than the ledger)."""
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, invoice_id, [(1_000_000, 200), (40_000, 6)], collection_method="send_invoice",
+                  days_until_due=30)
+    v = on_invoice_created(db, fake_stripe, invoice_id=invoice_id, now=NOW)
+    assert (v.status, v.collection_method) == ("held", "send_invoice")
+    return v
+
+
+def _finalized(invoice_id):
+    return {"id": f"evt_fin_{invoice_id}", "type": "invoice.finalized",
+            "data": {"object": {"id": invoice_id, "customer": "cus_acme1", "status": "open"}}}
+
+
+def test_net30_finalized_outside_marginpulse_is_flagged_at_once(db, growth, fake_stripe):
+    # Someone finalized the held net-30 draft in the Stripe dashboard: nothing is charged until the customer pays
+    # (maybe 30 days), so invoice.finalized is the only early signal. One read, no Stripe write.
+    _held_net30(db, growth, fake_stripe)
+    fake_stripe.invoices["in_h"] = replace(fake_stripe.invoices["in_h"], status="open")
+    before = len(fake_stripe.calls)
+    assert process_event(db, fake_stripe, _finalized("in_h"), now=NOW + 60, tenant_id=ACME) == "finalized"
+    assert fake_stripe.calls[before:] == [("get_invoice", {"invoice_id": "in_h"})]
+    v = db.get(InvoiceVerification, "in_h")
+    assert v.status == "held" and v.diff_json["reason"] == "charged outside MarginPulse before verification"
+    assert v.diff_json["stripe_status"] == "open"
+    assert actions(db, "in_h").count("invoice.charged_unverified") == 1
+
+
+def test_finalized_echo_of_a_card_or_shadow_row_reads_nothing(db, growth, fake_stripe):
+    _enforce(db)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_c", [(1_000_000, 200), (40_000, 6)])  # card plan, held
+    assert on_invoice_created(db, fake_stripe, invoice_id="in_c", now=NOW).status == "held"
+    db.get(MarginPolicy, ACME).enforcement_mode = "shadow"
+    _net30(db, growth)
+    _growth_draft(fake_stripe, "in_s", [(1_000_000, 200), (40_000, 6)], collection_method="send_invoice")
+    db.add(InvoiceVerification(stripe_invoice_id="in_s", tenant_id=ACME, end_customer_id=growth.customer.id,
+                               period_start=P0, period_end=P1, status="waiting", collection_method="send_invoice",
+                               first_seen_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)))
+    db.commit()
+    before = len(fake_stripe.calls)
+    for invoice_id in ("in_c", "in_s"):
+        assert process_event(db, fake_stripe, _finalized(invoice_id), now=NOW + 60, tenant_id=ACME) == "finalized"
+    assert fake_stripe.calls[before:] == []
+    assert db.get(InvoiceVerification, "in_c").status == "held" and db.get(InvoiceVerification, "in_s").status == "waiting"
+
+
 def test_open_invoice_on_sent_row_changes_nothing(db, growth, fake_stripe):
     v = _sent_row(db, growth, fake_stripe)
     snapshot = (v.status, v.diff_json, v.hosted_invoice_url, v.due_date, v.updated_at)

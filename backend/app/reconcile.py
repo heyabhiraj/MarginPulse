@@ -17,13 +17,14 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.deps import Principal
 from app.models import AuditEvent, Call, EndCustomer, MarginPolicy, MeterBatch, Tenant
-from app.stripe_gateway import StripeGateway
+from app.stripe_gateway import MeterEventNotCancellable, StripeGateway
 from app.units import meter_event_name
 
 WINDOW_HOURS = 24
 NOT_RECORDED = "Only identifiers MarginPulse recorded can be cancelled."
 PERIOD_CLOSED = "The period has closed. Use an invoice correction instead."
 TOO_OLD = "Stripe only cancels usage within 24 hours. Use an invoice correction instead."
+STRIPE_REFUSED = "Stripe no longer accepts a cancel for this event (older than 24 hours or already cancelled)."
 
 
 @dataclass
@@ -130,9 +131,13 @@ def cancel_at_source(db: Session, gateway: StripeGateway, *, principal: Principa
         raise HTTPException(status_code=409, detail=TOO_OLD)
     event_name = meter_event_name(db.get(Tenant, ec.tenant_id))
     for ident in chosen:
-        gateway.cancel_meter_event(event_name=event_name, identifier=ident)
+        try:
+            gateway.cancel_meter_event(event_name=event_name, identifier=ident)
+        except MeterEventNotCancellable:
+            raise HTTPException(status_code=409, detail=STRIPE_REFUSED) from None
+        # Audit + commit per identifier: a later failure never leaves a Stripe cancel without its audit row.
         record_audit(db, tenant_id=ec.tenant_id, actor=principal.actor, actor_kind=principal.kind,
                      action="usage.cancelled_at_source", subject_type="end_customer", subject_id=ec.id,
                      details={"identifier": ident, "units": known[ident].units})
-    db.commit()
+        db.commit()
     return chosen

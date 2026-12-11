@@ -203,9 +203,13 @@ def handle_event(db: Session, gateway: StripeGateway, event: dict, *, now: int, 
         verification.mark_payment_failed(db, invoice_id=obj["id"])
         return "verification"
     if etype == "invoice.finalized":
-        # No-op: MarginPulse finalizes the invoices it verified itself (then pays or sends them). Stripe's echo is only
-        # tagged and recorded; a finalize outside MarginPulse is caught when invoice.paid arrives or on recheck.
-        return "ignored" if _verification(db, obj["id"], tenant_id) is None else "finalized"
+        # MarginPulse finalizes the invoices it verified itself (then pays or sends them), so this is mostly Stripe's
+        # echo, only tagged and recorded. A card invoice finalized outside MarginPulse is caught when invoice.paid
+        # arrives or on recheck; an unverified net-N one is flagged here (one read, no Stripe write).
+        if _verification(db, obj["id"], tenant_id) is None:
+            return "ignored"
+        verification.on_invoice_finalized(db, gateway, invoice_id=obj["id"], now=now)
+        return "finalized"
     if etype == "checkout.session.completed":
         return _onboard(db, gateway, obj, tenant_id)
     if etype in ("customer.subscription.updated", "customer.subscription.deleted"):

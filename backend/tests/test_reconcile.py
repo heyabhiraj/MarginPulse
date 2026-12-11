@@ -6,6 +6,7 @@ from app import demo, reconcile
 from app.audit import record_audit
 from app.config import settings
 from app.models import AuditEvent
+from app.stripe_gateway import MeterEventNotCancellable
 from tests.factories import ts
 
 NOTE = "Stripe takes about 90 seconds to reflect a cancellation."
@@ -113,3 +114,61 @@ def test_cancel_is_tenant_scoped(api, tenant, selfserve, fake_stripe, db):
 def test_non_finance_forbidden(api, tenant):
     api.login("sales@aurva.example")
     assert api.get("/api/v1/usage/reconcile").status_code == 403
+
+
+def _cancel(api, tenant, identifiers):
+    return api.post("/api/v1/usage/cancel-at-source",
+                    json={"end_customer_id": tenant.customers["bluefin"].id, "identifiers": identifiers})
+
+
+class _FailSecondCancel:
+    """Lets the first cancel through, then fails the next one with `exc`."""
+
+    def __init__(self, fake, exc):
+        self.fake, self.exc, self.n = fake, exc, 0
+        self.real = fake.cancel_meter_event
+
+    def __call__(self, **kwargs):
+        self.n += 1
+        if self.n == 2:
+            self.fake.calls.append(("cancel_meter_event", kwargs))
+            raise self.exc
+        return self.real(**kwargs)
+
+
+def test_mid_loop_failure_keeps_the_cancels_already_made_audited(api, tenant, fake_stripe, db, monkeypatch):
+    first, second = _inject(db, fake_stripe, tenant), _inject(db, fake_stripe, tenant, minutes=7)
+    monkeypatch.setattr(fake_stripe, "cancel_meter_event", _FailSecondCancel(fake_stripe, RuntimeError("network down")))
+    api.login("finance@aurva.example")
+    with pytest.raises(RuntimeError):
+        _cancel(api, tenant, [first, second])
+    db.expire_all()
+    audited = [e.details_json for e in db.query(AuditEvent).filter_by(action="usage.cancelled_at_source")]
+    assert len(audited) == 1 and first in str(audited[0])  # Stripe cancelled `first`: the audit says so
+    assert fake_stripe.adjustments == [{"event_name": "voice_minutes", "identifier": first}]
+    row = _row(api)
+    assert row["cancellable"] == [{"identifier": second, "units": 7}]  # only the one Stripe still holds
+
+
+STALE = "Stripe no longer accepts a cancel for this event (older than 24 hours or already cancelled)."
+
+
+def test_stale_identifier_at_stripe_answers_409(api, tenant, fake_stripe, db):
+    ident = _inject(db, fake_stripe, tenant)
+    fake_stripe.fail_next["cancel_meter_event"] = MeterEventNotCancellable()
+    api.login("finance@aurva.example")
+    r = _cancel(api, tenant, [ident])
+    assert r.status_code == 409 and r.json()["error"]["message"] == STALE
+    assert not db.query(AuditEvent).filter_by(action="usage.cancelled_at_source").all()
+
+
+def test_stale_second_identifier_keeps_the_first_cancel(api, tenant, fake_stripe, db, monkeypatch):
+    first, second = _inject(db, fake_stripe, tenant), _inject(db, fake_stripe, tenant, minutes=7)
+    monkeypatch.setattr(fake_stripe, "cancel_meter_event",
+                        _FailSecondCancel(fake_stripe, MeterEventNotCancellable()))
+    api.login("finance@aurva.example")
+    r = _cancel(api, tenant, [first, second])
+    assert r.status_code == 409 and r.json()["error"]["message"] == STALE
+    db.expire_all()
+    audited = [str(e.details_json) for e in db.query(AuditEvent).filter_by(action="usage.cancelled_at_source")]
+    assert len(audited) == 1 and first in audited[0]

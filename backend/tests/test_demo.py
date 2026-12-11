@@ -88,7 +88,8 @@ def test_stripe_sync_ok_pending_and_mismatch(db, tenant, fake_stripe):
     rows = {r["external_ref"]: r for r in demo.stripe_sync(db, fake_stripe, tenant_id="aurva", now=1_800_000_000)}
     assert rows["cc_bluefin"] == {"external_ref": "cc_bluefin", "name": "Bluefin Health", "ledger_minutes": 30,
                                   "stripe_minutes": 30, "pending_minutes": 0, "injected_minutes": 0,
-                                  "ok": True, "cancellable": [], "cancel_allowed": False}
+                                  "ok": True, "cancellable": [], "cancel_allowed": False,
+                                  "end_customer_id": bf.id, "reason": None}
     # pending minutes make it not ok
     _call(db, bf, 5)
     db.commit()
@@ -315,3 +316,14 @@ def test_demo_stripe_sync_rows_offer_cancel(api, tenant, fake_stripe, db):
     assert rows["cc_bluefin"]["cancellable"] == [{"identifier": ident, "units": 20}]
     assert rows["cc_bluefin"]["cancel_allowed"] is True
     assert rows["cc_lantern"]["cancellable"] == [] and rows["cc_lantern"]["cancel_allowed"] is False
+    assert rows["cc_bluefin"]["end_customer_id"] == tenant.customers["bluefin"].id
+    assert rows["cc_bluefin"]["reason"] is None
+
+
+def test_demo_stripe_sync_rows_say_why_cancel_is_unavailable(db, tenant, fake_stripe):
+    demo.inject_duplicate(db, fake_stripe, tenant_id="aurva", end_customer_id=tenant.customers["bluefin"].id,
+                          minutes=20, now=fake_stripe.now)
+    fake_stripe.now = 1_900_000_000  # past the period end
+    row = _bluefin_row(db, fake_stripe)
+    assert row["cancel_allowed"] is False
+    assert row["reason"] == "The period has closed. Use an invoice correction instead."
