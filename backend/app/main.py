@@ -100,9 +100,19 @@ def initialize_database() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Meter delivery, invoice rechecks and the legacy outbox run in the separate worker process (app/worker.py).
+    # Meter delivery, invoice rechecks and the legacy outbox run in the separate worker process (app/worker.py),
+    # unless EMBEDDED_WORKER=true (single free-tier host): then the same loop runs in a thread of this process.
     initialize_database()
+    stop = threading.Event()
+    thread = None
+    if settings.embedded_worker:
+        from app.worker import run_loop
+        thread = threading.Thread(target=run_loop, args=(stop,), name="embedded-worker", daemon=True)
+        thread.start()
     yield
+    stop.set()
+    if thread:
+        thread.join(timeout=5)
 
 
 app = FastAPI(title="MarginPulse API", version="1.0.0", lifespan=lifespan)

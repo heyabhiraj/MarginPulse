@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     stripe_api_version: str | None = None
     voice_meter_event_name: str = "voice_minutes"
     demo_console: bool = False
+    embedded_worker: bool = False  # run the worker loop inside the API process (one-host deployments)
     feature_quotes: bool = True  # env FEATURE_QUOTES; off → quote routes answer 404, no quote fields or links
     feature_usage_alerts: bool = True  # env FEATURE_USAGE_ALERTS; off → alert routes answer 404, no banners
     feature_cancel_at_source: bool = True  # env FEATURE_CANCEL_AT_SOURCE; off → its routes answer 404
@@ -67,6 +68,15 @@ class Settings(BaseSettings):
     def validate_currency_precision(cls, value: float) -> float:
         if not math.isclose(value * 100, round(value * 100), rel_tol=0, abs_tol=1e-8):
             raise ValueError("Billable rates must use whole cents")
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg_driver(cls, value: str) -> str:
+        """Hosted Postgres (Neon, Render) hands out postgres:// or postgresql:// URLs; SQLAlchemy needs the driver."""
+        for prefix in ("postgres://", "postgresql://"):
+            if value.startswith(prefix):
+                return "postgresql+psycopg://" + value[len(prefix):]
         return value
 
     @model_validator(mode="after")

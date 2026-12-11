@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import signal
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -198,14 +199,12 @@ def tick(db_factory: Callable[[], Session], gateway: StripeGateway | None, *, no
     return result
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # PID 1 in a container ignores SIGTERM otherwise
-    log.info("Worker started: tick every %ss, verification recheck every %ss, event pull every %ss",
-             settings.worker_interval_seconds, settings.verification_recheck_seconds, settings.event_pull_seconds)
+def run_loop(stop: threading.Event | None = None) -> None:
+    """The worker loop; `stop` lets the API run it in a thread (EMBEDDED_WORKER) and end it on shutdown."""
+    stop = stop or threading.Event()
     last_recheck: int | None = None
     last_pull: int | None = None
-    while True:
+    while not stop.is_set():
         now = int(time.time())
         recheck = last_recheck is None or now - last_recheck >= settings.verification_recheck_seconds
         if recheck:
@@ -213,8 +212,19 @@ def main() -> None:
         pull = last_pull is None or now - last_pull >= settings.event_pull_seconds
         if pull:
             last_pull = now
-        tick_all(SessionLocal, now=now, recheck=recheck, pull=pull)
-        time.sleep(settings.worker_interval_seconds)
+        try:
+            tick_all(SessionLocal, now=now, recheck=recheck, pull=pull)
+        except Exception:
+            log.exception("Worker tick failed")
+        stop.wait(settings.worker_interval_seconds)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # PID 1 in a container ignores SIGTERM otherwise
+    log.info("Worker started: tick every %ss, verification recheck every %ss, event pull every %ss",
+             settings.worker_interval_seconds, settings.verification_recheck_seconds, settings.event_pull_seconds)
+    run_loop()
 
 
 if __name__ == "__main__":

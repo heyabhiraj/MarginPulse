@@ -1,0 +1,18 @@
+name: keep-alive
+# Render free web services sleep after 15 minutes without traffic. Ping both every ~10 minutes.
+# Set repository variables API_URL and WEB_URL (Settings > Secrets and variables > Actions > Variables).
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping API and web
+        env:
+          API_URL: ${{ vars.API_URL }}
+          WEB_URL: ${{ vars.WEB_URL }}
+        run: |
+          [ -n "$API_URL" ] && curl -fsS --retry 3 --max-time 60 "$API_URL/health" || echo "API_URL not set or unreachable"
+          [ -n "$WEB_URL" ] && curl -fsS --retry 3 --max-time 60 "$WEB_URL" -o /dev/null || echo "WEB_URL not set or unreachable"

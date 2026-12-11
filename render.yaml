@@ -1,29 +1,28 @@
-databases:
-  - name: marginpulse-db
-    plan: basic-256mb
-    databaseName: marginpulse
-    user: marginpulse
-
+# Free hackathon setup: Render free web services + Neon free Postgres (DATABASE_URL below).
+# The worker runs inside the API process (EMBEDDED_WORKER), so no paid background worker is needed.
+# Keep-alive pings come from .github/workflows/keep-alive.yml (free services sleep after 15 min idle).
 services:
   - type: web
     name: marginpulse-api
     runtime: docker
+    plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /health
-    envVars: &backend-env
+    envVars:
+      # development keeps the demo console (simulate month, advance clock) available; it is a sandbox demo.
       - key: APP_ENV
-        value: production
+        value: development
+      - key: DEMO_CONSOLE
+        value: "true"
+      - key: EMBEDDED_WORKER
+        value: "true"
       - key: AUTO_MIGRATE
         value: "true"
-      - key: DEMO_CONSOLE
-        value: "false"
       - key: COOKIE_SECURE
         value: "true"
       - key: DATABASE_URL
-        fromDatabase:
-          name: marginpulse-db
-          property: connectionString
+        sync: false # Neon connection string (postgresql://...?sslmode=require)
       - key: SESSION_SECRET
         generateValue: true
       - key: DEMO_API_KEY
@@ -39,27 +38,19 @@ services:
       - key: DEMO_SALES_PASSWORD
         sync: false
       - key: DASHBOARD_ORIGIN
-        sync: false # set to the marginpulse-web URL, e.g. https://marginpulse-web.onrender.com
+        sync: false # the marginpulse-web URL, e.g. https://marginpulse-web.onrender.com
       - key: STRIPE_SECRET_KEY
-        sync: false
+        sync: false # sandbox key (sk_test_...)
       - key: STRIPE_WEBHOOK_SECRET
-        sync: false # signing secret of the dashboard webhook endpoint
-
-  - type: worker
-    name: marginpulse-worker
-    runtime: docker
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: .
-    dockerCommand: python -m app.worker
-    numInstances: 1
-    envVars: *backend-env
+        sync: false # signing secret (whsec_...) of the Stripe dashboard webhook endpoint
 
   - type: web
     name: marginpulse-web
     runtime: node
+    plan: free
     rootDir: frontend
     buildCommand: npm ci && npm run build
     startCommand: npm run start
     envVars:
       - key: API_PROXY_URL
-        sync: false # set to the marginpulse-api URL (needed at build time)
+        sync: false # the marginpulse-api URL (read at build time)
