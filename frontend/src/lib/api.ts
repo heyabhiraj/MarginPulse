@@ -4,6 +4,9 @@
  * envelope `{"error": {"code", "message", "request_id"}}` turned into an `ApiError`.
  */
 import type {
+  AddCustomerBody,
+  AddedCustomer,
+  ApiKeyList,
   AuditKind,
   AuditList,
   AuditVerify,
@@ -21,6 +24,7 @@ import type {
   MarginDetail,
   MarginList,
   Me,
+  NewApiKey,
   NewTeamMember,
   Plan,
   PlanBody,
@@ -115,6 +119,12 @@ export const logout = () => post<{ logged_out: boolean }>("/auth/logout");
 /** A new company and its first finance admin; signs them in (session cookie) like `login`. 409 if the email exists. */
 export const register = (body: RegisterBody) => post<LoginResponse>("/auth/register", body);
 
+// --- API keys (the company's keys for `/calls` and `/usage`) -----------------------------------------------
+
+export const listApiKeys = () => api<ApiKeyList>("/auth/api-keys");
+/** The full key is in this response only. */
+export const createApiKey = (name: string) => post<NewApiKey>("/auth/api-keys", { name });
+
 // --- team (finance admins add members; everyone can list) ---------------------------------------------------
 
 export const listTeam = () => api<TeamList>("/team");
@@ -174,8 +184,14 @@ export const verifyAudit = () => api<AuditVerify>("/audit/verify");
 
 export const getSetupStatus = () => api<SetupStatus>("/setup/status");
 export const setMode = (mode: EnforcementMode) => put<{ mode: EnforcementMode }>("/setup/mode", { mode });
+/** Card plans. `plan_key` is left out for Aurva's default (standard). */
 export const createCheckoutLink = (body: CheckoutLinkBody) => post<{ url: string }>("/setup/checkout-link", body);
 export const syncStripe = () => post<{ imported: number }>("/setup/sync-stripe");
+
+// --- customers ----------------------------------------------------------------------------------------------
+
+/** Net-30 plans: creates the Stripe customer and its send_invoice subscription. 409 for a card plan or a used reference. */
+export const addCustomer = (body: AddCustomerBody) => post<AddedCustomer>("/customers", body);
 
 // --- demo console (404 unless APP_ENV=development and DEMO_CONSOLE=true; finance admins only) ----------------
 

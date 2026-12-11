@@ -19,6 +19,7 @@ import { DemoConsole } from "./DemoConsole";
 import { Icon, type IconName } from "./Icon";
 import { Brand } from "./Logomark";
 import { ToastProvider, useToast } from "./Toast";
+import { onboards, loadOnboardingState } from "../app/dashboard/onboarding/_onboarding/steps";
 import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
 import { ago, periodLabel } from "../lib/format";
 import { usePresentingShortcut } from "../lib/present";
@@ -49,11 +50,19 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     ],
   },
 ];
-const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+/** Shown at the top of Workspace while a self-serve company hasn't finished onboarding steps 1–4. */
+export const ONBOARDING_ITEM: NavItem = { id: "onboarding", label: "Get started", href: "/dashboard/onboarding", icon: "zap" };
+// The onboarding page keeps its breadcrumb and title after the item leaves the nav (it stays reachable from Setup).
+const NAV_ITEMS = [ONBOARDING_ITEM, ...NAV_GROUPS.flatMap((g) => g.items)];
+
+function navGroups(getStarted: boolean): { label: string; items: NavItem[] }[] {
+  if (!getStarted) return NAV_GROUPS;
+  return NAV_GROUPS.map((g) => (g.label === "Workspace" ? { ...g, items: [ONBOARDING_ITEM, ...g.items] } : g));
+}
 
 function activeItem(pathname: string): NavItem {
   const exact = NAV_ITEMS.find((item) => item.href !== "/dashboard" && (pathname === item.href || pathname.startsWith(`${item.href}/`)));
-  return exact ?? NAV_ITEMS[0]; // /dashboard and /dashboard/customers/* belong to Margin Pulse
+  return exact ?? NAV_GROUPS[0].items[0]; // /dashboard and /dashboard/customers/* belong to Margin Pulse
 }
 
 export const ROLE_LABELS: Record<Role, string> = { finance_admin: "Finance admin", deal_desk: "Deal desk" };
@@ -210,6 +219,22 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   }, [financeAdmin]);
   const showDemo = financeAdmin && demoAvailable;
 
+  // "Get started" while a self-serve company is still onboarding. Checked on each navigation until steps 1–4 are
+  // done, then never again this session (a finished company doesn't un-finish by browsing).
+  const selfServe = onboards(user);
+  const [onboarded, setOnboarded] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!selfServe || onboarded) return;
+    let cancelled = false;
+    loadOnboardingState(user)
+      .then((state) => !cancelled && setOnboarded(state.complete))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selfServe, onboarded, user, pathname]);
+  const getStarted = selfServe && onboarded === false;
+
   // Presenting mode (UX spec §11): `?present=1` or the P key.
   usePresentingShortcut();
 
@@ -338,7 +363,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
               </span>
             </div>
             <nav className="nav" aria-label="Main">
-              {NAV_GROUPS.map((group) => (
+              {navGroups(getStarted).map((group) => (
                 <div key={group.label}>
                   <div className="nav-label">{group.label}</div>
                   <ul>

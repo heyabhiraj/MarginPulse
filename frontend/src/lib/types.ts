@@ -322,7 +322,29 @@ export type SetupStatus = {
   time_to_first_call_seconds: number | null;
   policy: { floor_bps: number; notice_days: number; default_cost_micros_per_min: number; min_basis_minutes: number };
 };
-export type CheckoutLinkBody = { name: string; country: string; external_ref: string };
+/** `plan_key` picks the card plan the Checkout subscribes to (backend default: "standard", Aurva's plan). */
+export type CheckoutLinkBody = { name: string; country: string; external_ref: string; plan_key?: string };
+
+// --- customers (backend/app/routers/customers.py) -----------------------------------------------------------
+
+/** `POST /customers`: a net-30 (send_invoice) customer on one of the company's invoice plans. */
+export type AddCustomerBody = { name: string; email: string; country: string; external_ref: string; plan_key: string };
+export type AddedCustomer = {
+  id: string;
+  external_ref: string;
+  name: string;
+  plan_key: string;
+  stripe_customer_id: string;
+  stripe_subscription_id: string;
+  collection: Collection;
+};
+
+// --- API keys (legacy routes in backend/app/main.py) --------------------------------------------------------
+
+export type ApiKeyItem = { id: number; name: string; created_at: IsoDateTime; revoked_at: IsoDateTime | null; is_active: boolean };
+export type ApiKeyList = { items: ApiKeyItem[] };
+/** `POST /auth/api-keys`: the full key is in this response only. */
+export type NewApiKey = { id: number; name: string; api_key: string; created_at: IsoDateTime };
 
 // --- demo console (backend/app/routers/demo.py; 404 unless dev + DEMO_CONSOLE, finance admin only) ----------
 

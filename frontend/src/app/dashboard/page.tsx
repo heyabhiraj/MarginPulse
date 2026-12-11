@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { EmptyState } from "../../components/EmptyState";
@@ -8,6 +9,8 @@ import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
 import type { MarginList, MarginStatus } from "../../lib/types";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
+import { useCurrentUser } from "../../lib/useCurrentUser";
+import { loadOnboardingState, onboards } from "./onboarding/_onboarding/steps";
 import { floorCrossings, hasCalls, statusMap } from "./_pulse/model";
 import {
   CostMixPanel,
@@ -38,8 +41,31 @@ function useFloorAnnouncement(data?: MarginList): string {
   return message;
 }
 
+/**
+ * A self-serve company that hasn't finished onboarding steps 1–4 has no margin to show yet: send it to the wizard.
+ * Checked once per visit; seeded workspaces never go there.
+ */
+function useOnboardingRedirect(): void {
+  const user = useCurrentUser();
+  const router = useRouter();
+  useEffect(() => {
+    if (!user || !onboards(user)) return;
+    let live = true;
+    loadOnboardingState(user)
+      .then((state) => {
+        if (live && !state.complete) router.replace("/dashboard/onboarding");
+      })
+      .catch(() => undefined); // can't tell: stay on Margin Pulse
+    return () => {
+      live = false;
+    };
+    // Once per signed-in user: `useRouter()` may hand back a new object each render (it does in tests).
+  }, [user]);
+}
+
 /** S1 — Margin Pulse, the home screen. */
 export default function MarginPulsePage() {
+  useOnboardingRedirect();
   const { data, error, loading, updatedAt } = usePoll(getMarginCustomers, POLL_MS);
   const announcement = useFloorAnnouncement(data);
   const withCalls = data ? hasCalls(data) : false;

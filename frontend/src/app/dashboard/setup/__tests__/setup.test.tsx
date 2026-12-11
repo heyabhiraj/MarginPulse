@@ -250,6 +250,35 @@ describe("Setup (S6)", () => {
     expect(readme).toContain(CUSTOMER_NOTE);
   });
 
+  it("links a self-serve company to onboarding, and not a seeded workspace", async () => {
+    const tenant = {
+      id: "acme-legal-x7k2",
+      name: "Acme Legal",
+      source: "self_serve" as const,
+      usage_unit: null,
+      unit_label: null,
+      per: 1,
+      price_suffix: "/min",
+      singular: "minute",
+      plural: "minutes",
+      stripe_connected: false,
+      stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    mockApi(setupRoutes({ [ME]: { body: { ...FINANCE, customer_id: tenant.id, tenant } } }));
+    const { unmount } = renderSetup();
+    const link = await screen.findByRole("link", { name: /Open onboarding/ });
+    expect(link.getAttribute("href")).toBe("/dashboard/onboarding");
+    unmount();
+
+    const api = mockApi(setupRoutes({ [ME]: { body: { ...FINANCE, tenant: { ...tenant, id: "aurva", source: "seeded" } } } }));
+    renderSetup();
+    await screen.findByText("Waiting for your first call…");
+    await waitFor(() => expect(callsTo(api, ME)).toHaveLength(1));
+    await flush();
+    expect(screen.queryByRole("link", { name: /Open onboarding/ })).toBeNull();
+  });
+
   it("explains under the snippets that customer is the external_ref, as sdk/README.md does", async () => {
     mockApi(setupRoutes());
     renderSetup();

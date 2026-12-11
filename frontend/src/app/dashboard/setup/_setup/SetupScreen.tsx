@@ -199,6 +199,12 @@ export function SetupScreen() {
         <p>Connect Stripe, send call records, then choose how strict MarginPulse should be.</p>
       </div>
       <div className="setup-chips">
+        {user?.tenant?.source === "self_serve" ? (
+          <Link className="btn btn-secondary btn-sm" href="/dashboard/onboarding">
+            <Icon name="zap" />
+            Open onboarding
+          </Link>
+        ) : null}
         {status.error && data ? (
           <span className="chip">
             <Icon name="pause" />
