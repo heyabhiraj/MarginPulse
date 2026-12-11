@@ -24,18 +24,17 @@ TRIGGERED = "usage.alert_triggered"
 
 def set_alert(db: Session, gateway: StripeGateway, *, principal: Principal, end_customer_id: str,
               threshold_units: int | None) -> EndCustomer:
-    """Replace the customer's alert (the previous one is archived first); None clears it."""
+    """Replace the customer's alert (created first, then the previous one is archived); None clears it."""
     ec = db.get(EndCustomer, end_customer_id)
     if ec is None or ec.tenant_id != principal.tenant_id:
         raise HTTPException(status_code=404, detail="Customer not found")
     policy = db.get(MarginPolicy, ec.tenant_id)
     if threshold_units is not None and (policy is None or not policy.stripe_meter_id):
         raise HTTPException(status_code=409, detail="Create a plan first: alerts need your Stripe meter.")
+    old_id = ec.stripe_alert_id
+    new_id = None
     try:
-        if ec.stripe_alert_id:
-            gateway.archive_alert(ec.stripe_alert_id)
-        new_id = None
-        if threshold_units is not None:
+        if threshold_units is not None:  # create first: a failure leaves the old alert active and the DB unchanged
             new_id = gateway.create_usage_alert(
                 title=f"{ec.name} usage threshold", meter_id=policy.stripe_meter_id,
                 stripe_customer_id=ec.stripe_customer_id, threshold=threshold_units)
@@ -43,6 +42,17 @@ def set_alert(db: Session, gateway: StripeGateway, *, principal: Principal, end_
         db.rollback()
         log.warning("Setting a usage alert failed", exc_info=True)
         raise HTTPException(status_code=502, detail="Stripe could not update the alert")
+    if old_id:
+        try:
+            gateway.archive_alert(old_id)
+        except Exception as exc:  # noqa: BLE001
+            missing = getattr(exc, "code", None) == "resource_missing"
+            if threshold_units is None and not missing:  # clearing must really stop the old alert
+                db.rollback()
+                log.warning("Archiving a usage alert failed: %s", type(exc).__name__)
+                raise HTTPException(status_code=502, detail="Stripe could not update the alert")
+            if not missing:  # replacing: the new alert is live; the old one is left behind
+                log.warning("Archiving the replaced usage alert failed: %s", type(exc).__name__)
     ec.stripe_alert_id, ec.alert_threshold_units = new_id, threshold_units
     if threshold_units is None:
         record_audit(db, tenant_id=ec.tenant_id, actor=principal.actor, actor_kind=principal.kind,
@@ -67,6 +77,8 @@ def on_alert_triggered(db: Session, event: dict, *, tenant_id: str | None = None
     if ec is None or (tenant_id is not None and ec.tenant_id != tenant_id):
         return "ignored"
     alert_id = _ref((obj.get("alert") or {}))
+    if not alert_id or alert_id != ec.stripe_alert_id:  # an archived, replaced or cleared alert
+        return "ignored"
     record_audit(db, tenant_id=ec.tenant_id, actor="stripe", actor_kind="system", action=TRIGGERED,
                  subject_type="end_customer", subject_id=ec.id,
                  details={"threshold_units": ec.alert_threshold_units, "value": obj.get("value"),
