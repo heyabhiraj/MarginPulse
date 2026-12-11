@@ -31,6 +31,7 @@ class CheckoutBody(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     country: str = Field(pattern=r"^[A-Za-z]{2}$")
     external_ref: str = Field(min_length=1, max_length=100)
+    plan_key: str = Field(default="standard", min_length=1, max_length=30)
 
 
 def _aware(value: datetime) -> datetime:
@@ -157,18 +158,27 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
     tid = principal.tenant_id
     if db.scalar(select(EndCustomer.id).where(EndCustomer.tenant_id == tid, EndCustomer.external_ref == body.external_ref)):
         raise HTTPException(status_code=409, detail="A customer with this external reference already exists")
-    standard = db.get(PricingPlan, (tid, "standard"))
-    if standard is None or not standard.stripe_metered_price_id or not standard.stripe_platform_price_id:
-        raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap")
+    standard = db.get(PricingPlan, (tid, body.plan_key))
+    if standard is not None and standard.collection_method == "send_invoice":
+        raise HTTPException(status_code=409, detail="This plan bills by invoice. Use Add customer.")
+    if standard is None or not standard.stripe_metered_price_id or (
+            body.plan_key == "standard" and not standard.stripe_platform_price_id):
+        raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap"
+                            if body.plan_key == "standard" else "This plan is not synced to Stripe yet")
+    fee_ids = [standard.stripe_platform_price_id] if standard.stripe_platform_price_id else []
     country = body.country.upper()
     origin = settings.dashboard_origin.rstrip("/")
+    metadata = {"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country}
+    tenant = db.get(Tenant, tid)
+    if tenant is None or tenant.source != "seeded":  # seeded Aurva's metadata stays exactly as before
+        metadata["plan_key"] = body.plan_key
     try:
         url = gateway.create_checkout_session(
-            price_ids=[standard.stripe_platform_price_id, standard.stripe_metered_price_id],
+            price_ids=[*fee_ids, standard.stripe_metered_price_id],
             metered_price_ids=[standard.stripe_metered_price_id],
             success_url=f"{origin}/dashboard?checkout=success",
             cancel_url=f"{origin}/dashboard/setup?checkout=cancelled",
-            metadata={"tenant_id": tid, "external_ref": body.external_ref, "name": body.name, "country": country},
+            metadata=metadata,
         )
     except Exception:  # noqa: BLE001 - never leak Stripe error text
         log.warning("Checkout session creation failed", exc_info=True)
@@ -184,8 +194,11 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
 def sync_stripe(principal: Principal = Depends(require_finance_admin), db: Session = Depends(get_db),
                 gateway: StripeGateway = Depends(get_gateway)):
     tid = principal.tenant_id
-    plan_by_price = {p.stripe_metered_price_id: p.plan_key for p in db.scalars(
-        select(PricingPlan).where(PricingPlan.tenant_id == tid)).all() if p.stripe_metered_price_id}
+    plan_by_price: dict[str, str] = {}
+    for p in db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tid)).all():
+        for price_id in [p.stripe_metered_price_id, *(e.get("metered_price_id") for e in p.previous_prices or [])]:
+            if price_id:
+                plan_by_price.setdefault(price_id, p.plan_key)
     if not plan_by_price:
         raise HTTPException(status_code=409, detail="Plans are not synced — run make stripe-bootstrap")
     try:

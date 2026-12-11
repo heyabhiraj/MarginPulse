@@ -129,9 +129,9 @@ class FakeStripeGateway:
                      test_clock=test_clock, payment_method=payment_method, address=address)
         return self._next("cus")
 
-    def create_subscription(self, *, customer, price_ids, metered_price_ids, metadata) -> SubscriptionInfo:
+    def create_subscription(self, *, customer, price_ids, metered_price_ids, metadata, collection=None) -> SubscriptionInfo:
         self._record("create_subscription", customer=customer, price_ids=price_ids,
-                     metered_price_ids=metered_price_ids, metadata=metadata)
+                     metered_price_ids=metered_price_ids, metadata=metadata, collection=collection)
         sid = self._next("sub")
         return self.add_subscription(sid, customer, [*price_ids, *metered_price_ids], self.now, self.now + 30 * 86400)
 

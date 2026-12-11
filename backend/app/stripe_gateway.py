@@ -89,7 +89,7 @@ class StripeGateway(Protocol):
     def archive_price(self, price_id: str) -> None: ...
     def create_test_clock(self, *, name: str, frozen_time: int) -> str: ...
     def create_customer(self, *, name: str, email: str | None, metadata: dict, test_clock: str | None, payment_method: str | None, address: dict | None = None) -> str: ...
-    def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], metadata: dict) -> SubscriptionInfo: ...
+    def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str], metadata: dict, collection: dict | None = None) -> SubscriptionInfo: ...
     def get_subscription(self, subscription_id: str) -> SubscriptionInfo: ...
     def list_managed_subscriptions(self, *, price_ids: list[str]) -> list[SubscriptionInfo]: ...
     def advance_clock(self, *, clock_id: str, to: int) -> None: ...
@@ -313,8 +313,15 @@ class LiveStripeGateway:
         return customer_id
 
     def create_subscription(self, *, customer: str, price_ids: list[str], metered_price_ids: list[str],
-                            metadata: dict) -> SubscriptionInfo:
-        """Charge merchant-initiated with the customer's card, else the first invoice stays unconfirmed (spike)."""
+                            metadata: dict, collection: dict | None = None) -> SubscriptionInfo:
+        """Charge merchant-initiated with the customer's card, else the first invoice stays unconfirmed (spike).
+
+        `collection` {"method": "send_invoice", "days_until_due": n}: bill by invoice, no card involved.
+        """
+        if collection and collection.get("method") == "send_invoice":
+            return _subscription(self._v1.subscriptions.create({
+                "customer": customer, "items": _items(price_ids, metered_price_ids), "metadata": metadata,
+                "collection_method": "send_invoice", "days_until_due": int(collection["days_until_due"])}))
         card = (self._v1.customers.retrieve(customer).get("invoice_settings") or {}).get("default_payment_method")
         params: dict = {"customer": customer, "items": _items(price_ids, metered_price_ids), "metadata": metadata,
                         "off_session": True}

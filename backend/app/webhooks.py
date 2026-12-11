@@ -107,6 +107,12 @@ def apply_legacy_billing(db: Session, event: dict, tenant: str | None) -> None:
         db.add(state)
 
 
+def _plan_metered_ids(plan: PricingPlan) -> set[str]:
+    """The plan's current metered price and those of its earlier versions (archived prices still carry subscriptions)."""
+    ids = {plan.stripe_metered_price_id, *(e.get("metered_price_id") for e in plan.previous_prices or [])}
+    return {i for i in ids if i}
+
+
 def _onboard(db: Session, gateway: StripeGateway, session: dict, scope: str | None = None) -> str:
     """`scope`: only onboard for this tenant (a pulled event); a Checkout of another tenant is ignored."""
     meta = session.get("metadata") or {}
@@ -120,8 +126,10 @@ def _onboard(db: Session, gateway: StripeGateway, session: dict, scope: str | No
     if db.scalar(select(EndCustomer).where(EndCustomer.stripe_customer_id == session["customer"])):
         return "ignored"
     sub = gateway.get_subscription(session["subscription"])
-    plan = db.scalar(select(PricingPlan).where(
-        PricingPlan.tenant_id == tenant_id, PricingPlan.stripe_metered_price_id.in_(sub.price_ids)))
+    plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == tenant_id)).all()
+    wanted = meta.get("plan_key")
+    candidates = [p for p in plans if p.plan_key == wanted] if wanted else []
+    plan = next((p for p in [*candidates, *plans] if set(sub.price_ids) & _plan_metered_ids(p)), None)
     if plan is None:
         log.warning("checkout.session.completed for %s/%s matches no pricing plan; ignored", tenant_id, ref)
         return "ignored"

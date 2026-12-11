@@ -43,6 +43,7 @@ STRIPE_ROUTES = [
     ("POST", "/api/v1/demo/advance-clock"),
     ("POST", "/api/v1/plans"),
     ("PUT", "/api/v1/plans/{plan_key}"),
+    ("POST", "/api/v1/customers"),
 ]
 
 PLAN_BODY = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
@@ -59,6 +60,8 @@ def _body(path: str, selfserve) -> dict | None:
         "/api/v1/demo/inject-duplicate": {"end_customer_id": selfserve.customer.id, "minutes": 20},
         "/api/v1/plans": PLAN_BODY,
         "/api/v1/plans/{plan_key}": PLAN_BODY,
+        "/api/v1/customers": {"name": "Acme Client Two", "email": "ap@client2.example", "country": "US",
+                              "external_ref": "acme_c2", "plan_key": "growth"},
     }.get(path)
 
 
