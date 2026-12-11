@@ -211,10 +211,17 @@ class PricingPlan(Base):
     tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     plan_key: Mapped[str] = mapped_column(String(30), primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
-    tiers_json: Mapped[list] = mapped_column(JSON)
+    tiers_json: Mapped[list] = mapped_column(JSON)  # [{"up_to", "unit_amount_micros"}], micros per display unit
     platform_fee_cents: Mapped[int] = mapped_column(BigInteger)
     stripe_metered_price_id: Mapped[str | None] = mapped_column(String(100))
     stripe_platform_price_id: Mapped[str | None] = mapped_column(String(100))
+    collection_method: Mapped[str] = mapped_column(String(30), default="charge_automatically",
+                                                   server_default="charge_automatically")
+    days_until_due: Mapped[int | None] = mapped_column(Integer)
+    stripe_product_id: Mapped[str | None] = mapped_column(String(100))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # [{"version", "metered_price_id", "platform_price_id", "tiers", "platform_fee_cents"}] of earlier versions
+    previous_prices: Mapped[list | None] = mapped_column(JSON)
 
 
 class MarginPolicy(Base):

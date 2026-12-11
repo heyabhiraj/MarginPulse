@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import EndCustomer, MarginPolicy, PricingPlan
-from app.money import Tier, tiers_to_json
+from app.money import Tier, stripe_unit_amount_decimal, tiers_to_json
 from app.stripe_gateway import StripeGateway
 from app.tenants import ensure_tenant
 
@@ -23,11 +23,12 @@ class PlanSpec:
     tiers: tuple[Tier, ...]
 
 
+# Tier prices in micros per minute: Standard 12/10/9 c/min, Premium 18/16/14 c/min.
 PLAN_SPECS: dict[str, PlanSpec] = {
     "standard": PlanSpec("standard", "Standard", "mp_minutes_standard_v1",
-                         (Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9))),
+                         (Tier(10_000, 120_000), Tier(50_000, 100_000), Tier(None, 90_000))),
     "premium": PlanSpec("premium", "Premium", "mp_minutes_premium_v1",
-                        (Tier(10_000, 18), Tier(50_000, 16), Tier(None, 14))),
+                        (Tier(10_000, 180_000), Tier(50_000, 160_000), Tier(None, 140_000))),
 }
 
 # (external_ref, name, country, email, billing address) -- addresses outside India (ruling R-27).
@@ -61,9 +62,11 @@ def ensure_catalog(db: Session, gateway: StripeGateway, *, tenant_id: str,
 
     for spec in PLAN_SPECS.values():
         tiers = tiers_to_json(spec.tiers)
+        stripe_tiers = [{"up_to": t.up_to, "unit_amount_decimal": stripe_unit_amount_decimal(t.unit_amount_micros, 1)}
+                        for t in spec.tiers]  # "12", "10", "9": the same strings as before micros
         metered_price = gateway.ensure_price(
             lookup_key=spec.lookup_key, product_name=f"Voice minutes ({spec.name})",
-            spec={"type": "metered", "meter_event_name": event_name, "tiers": tiers, "interval": "month"})
+            spec={"type": "metered", "meter_event_name": event_name, "tiers": stripe_tiers, "interval": "month"})
         plan = db.get(PricingPlan, (tenant_id, spec.plan_key))
         if plan is None:
             plan = PricingPlan(tenant_id=tenant_id, plan_key=spec.plan_key)

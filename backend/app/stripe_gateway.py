@@ -217,7 +217,8 @@ class LiveStripeGateway:
     # catalog
     def ensure_price(self, *, lookup_key: str, product_name: str, spec: dict) -> str:
         """`spec`: {"type": "licensed", "unit_amount", "interval"} or
-        {"type": "metered", "meter_event_name", "tiers": [{"up_to", "unit_amount_cents"}], "interval"}."""
+        {"type": "metered", "meter_event_name", "tiers": [{"up_to", "unit_amount_decimal"}], "interval"}
+        (`unit_amount_decimal`: cents per meter unit as text, from `money.stripe_unit_amount_decimal`)."""
         existing = self._v1.prices.list({"lookup_keys": [lookup_key], "active": True, "limit": 1})["data"]
         if existing:
             return existing[0]["id"]
@@ -228,7 +229,7 @@ class LiveStripeGateway:
             params["recurring"].update(usage_type="metered", meter=meter_id)
             params.update(billing_scheme="tiered", tiers_mode="graduated", tiers=[
                 {"up_to": "inf" if t["up_to"] is None else t["up_to"],
-                 "unit_amount_decimal": str(t["unit_amount_cents"])}  # cents, as in the spike
+                 "unit_amount_decimal": t["unit_amount_decimal"]}
                 for t in spec["tiers"]])
         else:
             params["unit_amount"] = spec["unit_amount"]

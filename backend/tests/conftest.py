@@ -80,11 +80,11 @@ def tenant(db):
     plans = {
         "standard": PricingPlan(
             tenant_id=tid, plan_key="standard", name="Standard", platform_fee_cents=50_000,
-            tiers_json=tiers_to_json([Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9)]),
+            tiers_json=tiers_to_json([Tier(10_000, 120_000), Tier(50_000, 100_000), Tier(None, 90_000)]),
             stripe_platform_price_id="price_platform", stripe_metered_price_id="price_std"),
         "premium": PricingPlan(
             tenant_id=tid, plan_key="premium", name="Premium", platform_fee_cents=50_000,
-            tiers_json=tiers_to_json([Tier(10_000, 18), Tier(50_000, 16), Tier(None, 14)]),
+            tiers_json=tiers_to_json([Tier(10_000, 180_000), Tier(50_000, 160_000), Tier(None, 140_000)]),
             stripe_platform_price_id="price_platform", stripe_metered_price_id="price_prem"),
     }
     db.add_all(plans.values())

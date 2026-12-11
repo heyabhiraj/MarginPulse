@@ -6,10 +6,10 @@ import pytest
 from scripts import rehearse
 
 P0, P1 = 1_796_913_540, 1_799_591_940  # minute-aligned period, as on the live invoices
-STANDARD = [{"up_to": 10_000, "unit_amount_cents": 12}, {"up_to": 50_000, "unit_amount_cents": 10},
-            {"up_to": None, "unit_amount_cents": 9}]
-PREMIUM = [{"up_to": 10_000, "unit_amount_cents": 18}, {"up_to": 50_000, "unit_amount_cents": 16},
-           {"up_to": None, "unit_amount_cents": 14}]
+STANDARD = [{"up_to": 10_000, "unit_amount_micros": 120_000}, {"up_to": 50_000, "unit_amount_micros": 100_000},
+            {"up_to": None, "unit_amount_micros": 90_000}]
+PREMIUM = [{"up_to": 10_000, "unit_amount_micros": 180_000}, {"up_to": 50_000, "unit_amount_micros": 160_000},
+           {"up_to": None, "unit_amount_micros": 140_000}]
 LEDGER = {"cc_bluefin": 40_120, "cc_lantern": 60_050, "cc_northwind": 18_010}
 USAGE_CENTS = {"cc_bluefin": 421_400, "cc_lantern": 610_450, "cc_northwind": 200_100}  # Stripe's usage lines
 

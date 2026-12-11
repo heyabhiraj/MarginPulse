@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import Tenant
+from app.units import unit_spec
 
 
 def ensure_tenant(db: Session, tenant_id: str, *, name: str | None = None, source: str = "seeded",
@@ -39,12 +40,17 @@ def new_tenant_id(company_name: str) -> str:
 
 def tenant_summary(db: Session, tenant_id: str) -> dict:
     tenant = db.get(Tenant, tenant_id)
+    unit = unit_spec(tenant.usage_unit, tenant.unit_label) if tenant else unit_spec(None)  # no unit yet → minutes
     return {
         "id": tenant_id,
         "name": tenant.name if tenant else tenant_id,
         "source": tenant.source if tenant else "seeded",
         "usage_unit": tenant.usage_unit if tenant else "minutes",
         "unit_label": tenant.unit_label if tenant else None,
+        "per": unit.per,
+        "price_suffix": unit.price_suffix,
+        "singular": unit.singular,
+        "plural": unit.plural,
         "stripe_connected": bool(tenant and tenant.stripe_key_enc),
         "stripe_account_id": tenant.stripe_account_id if tenant else None,
         "features": {name: bool(getattr(settings, f"feature_{name}", False)) for name in FEATURES},

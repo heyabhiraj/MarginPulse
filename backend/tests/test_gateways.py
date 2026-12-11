@@ -74,7 +74,7 @@ def real_api(api):
 
 def _acme_plan(db, tenant_id: str) -> None:
     db.add(PricingPlan(tenant_id=tenant_id, plan_key="growth", name="Growth", platform_fee_cents=0,
-                       tiers_json=tiers_to_json([Tier(None, 2)]), stripe_metered_price_id="price_acme_growth",
+                       tiers_json=tiers_to_json([Tier(None, 20_000)]), stripe_metered_price_id="price_acme_growth",
                        stripe_platform_price_id="price_acme_platform"))
     db.commit()
 

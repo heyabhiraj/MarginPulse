@@ -274,7 +274,7 @@ def test_ensure_price_creates_a_graduated_metered_price_on_the_meter(client, gw)
     client.v1.billing.meters.list.return_value = {"data": [{"id": "mtr_1", "event_name": "voice_minutes"}]}
     client.v1.prices.create.return_value = {"id": "price_new"}
     spec = {"type": "metered", "meter_event_name": "voice_minutes", "interval": "month",
-            "tiers": [{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": None, "unit_amount_cents": 9}]}
+            "tiers": [{"up_to": 10000, "unit_amount_decimal": "12"}, {"up_to": None, "unit_amount_decimal": "9"}]}
     assert gw.ensure_price(lookup_key="mp_minutes_standard_v1", product_name="Voice minutes", spec=spec) == "price_new"
     client.v1.prices.create.assert_called_once_with({
         "currency": "usd", "lookup_key": "mp_minutes_standard_v1", "product_data": {"name": "Voice minutes"},

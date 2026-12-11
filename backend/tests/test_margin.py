@@ -251,16 +251,17 @@ def test_plans_endpoint_lists_tenant_plans(api, tenant):
     assert [p["plan_key"] for p in plans] == ["standard", "premium"]
     std, prem = plans
     assert std["name"] == "Standard" and std["platform_fee_cents"] == 50_000
-    assert std["tiers"] == [{"up_to": 10_000, "unit_amount_cents": 12},
-                            {"up_to": 50_000, "unit_amount_cents": 10},
-                            {"up_to": None, "unit_amount_cents": 9}]
-    assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]
+    assert std["tiers"] == [{"up_to": 10_000, "unit_amount_micros": 120_000, "unit_amount_cents": 12},
+                            {"up_to": 50_000, "unit_amount_micros": 100_000, "unit_amount_cents": 10},
+                            {"up_to": None, "unit_amount_micros": 90_000, "unit_amount_cents": 9}]
+    assert [t["unit_amount_micros"] for t in prem["tiers"]] == [180_000, 160_000, 140_000]
+    assert [t["unit_amount_cents"] for t in prem["tiers"]] == [18, 16, 14]   # legacy field kept for whole-cent tiers
     assert "price_" not in resp.text and "stripe" not in resp.text
 
 
 def test_plans_endpoint_is_tenant_scoped(api, tenant, db):
     db.add(PricingPlan(tenant_id="other", plan_key="enterprise", name="Other", platform_fee_cents=1,
-                       tiers_json=[{"up_to": None, "unit_amount_cents": 1}]))
+                       tiers_json=[{"up_to": None, "unit_amount_micros": 10_000}]))
     db.commit()
     api.login("finance@aurva.example")
     keys = [p["plan_key"] for p in api.get("/api/v1/plans").json()["plans"]]

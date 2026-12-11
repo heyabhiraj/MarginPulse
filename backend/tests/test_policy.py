@@ -3,8 +3,8 @@ from app.money import Tier
 from app.policy import PlanTerms, add_months, evaluate, next_effective_period_start, notice_due
 from tests.factories import ts
 
-STD = PlanTerms("standard", 50_000, (Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9)))
-PREM = PlanTerms("premium", 50_000, (Tier(10_000, 18), Tier(50_000, 16), Tier(None, 14)))
+STD = PlanTerms("standard", 50_000, (Tier(10_000, 120_000), Tier(50_000, 100_000), Tier(None, 90_000)))
+PREM = PlanTerms("premium", 50_000, (Tier(10_000, 180_000), Tier(50_000, 160_000), Tier(None, 140_000)))
 
 def test_lantern_30_percent_allowed():
     d = evaluate(customer_name="Lantern Retail", basis=CostBasis(45_000, 60_050, "trailing_30d"), plan=STD, percent_off=30, floor_bps=2500, change="discount")
@@ -21,7 +21,7 @@ def test_bluefin_premium_allowed():
     assert d.allowed and d.price_micros_per_min == 177_447 and d.margin_bps_after == 2956
 
 def test_boundary_equal_is_allowed_one_below_is_blocked():
-    plan = PlanTerms("flat", 0, (Tier(None, 8),))                      # 80,000 micros/min
+    plan = PlanTerms("flat", 0, (Tier(None, 80_000),))                 # 80,000 micros/min
     assert evaluate(customer_name="X", basis=CostBasis(60_000, 1000, "trailing_30d"), plan=plan, percent_off=0, floor_bps=2500, change="plan").allowed
     assert not evaluate(customer_name="X", basis=CostBasis(60_001, 1000, "trailing_30d"), plan=plan, percent_off=0, floor_bps=2500, change="plan").allowed
 

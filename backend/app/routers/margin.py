@@ -102,12 +102,22 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
 _PLAN_ORDER = {"standard": 0, "premium": 1}
 
 
+def _plan_tiers(tiers_json: list) -> list[dict]:
+    """Micros tiers. A whole-cent tier also keeps the legacy `unit_amount_cents` field (an API field is never
+    renamed for seeded tenants; the dashboard reads cents until it moves to micros)."""
+    items = money.tiers_to_json(money.tiers_from_json(tiers_json))
+    for item in items:
+        if item["unit_amount_micros"] % money.MICROS_PER_CENT == 0:
+            item["unit_amount_cents"] = item["unit_amount_micros"] // money.MICROS_PER_CENT
+    return items
+
+
 @router.get("/api/v1/plans")
 def list_plans(principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     plans = db.scalars(select(PricingPlan).where(PricingPlan.tenant_id == principal.tenant_id)).all()
     plans.sort(key=lambda p: (_PLAN_ORDER.get(p.plan_key, 2), p.plan_key))
     return {"plans": [
         {"plan_key": p.plan_key, "name": p.name, "platform_fee_cents": p.platform_fee_cents,
-         "tiers": money.tiers_to_json(money.tiers_from_json(p.tiers_json))}
+         "tiers": _plan_tiers(p.tiers_json)}
         for p in plans
     ]}

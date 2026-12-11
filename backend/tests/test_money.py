@@ -1,19 +1,79 @@
-from app.money import (Tier, apply_percent_off_cents, billable_minutes, graduated_charge_cents,
-                       margin_bps, min_price_micros, parse_usd_to_micros, tiers_from_json)
+from app.money import (Tier, apply_percent_off_cents, billable_minutes, graduated_charge_cents, graduated_lines_cents,
+                       line_cents, margin_bps, min_price_micros, parse_usd_to_micros, stripe_unit_amount_decimal,
+                       tiers_from_json, tiers_to_json)
 import pytest
 
-STANDARD = (Tier(10_000, 12), Tier(50_000, 10), Tier(None, 9))
-PREMIUM = (Tier(10_000, 18), Tier(50_000, 16), Tier(None, 14))
+# Tier prices are integer micros per display unit (Aurva's 12/10/9 c/min = 120,000/100,000/90,000 micros/min).
+STANDARD = (Tier(10_000, 120_000), Tier(50_000, 100_000), Tier(None, 90_000))
+PREMIUM = (Tier(10_000, 180_000), Tier(50_000, 160_000), Tier(None, 140_000))
+TOKENS = (Tier(1_000_000, 2_000), Tier(None, 1_500))     # $0.002 then $0.0015 per 1K tokens
 
-@pytest.mark.parametrize("qty,expected", [(0, 0), (10_000, 120_000), (18_010, 200_100), (40_120, 421_200), (60_050, 610_450)])
-def test_graduated_standard(qty, expected):
-    assert graduated_charge_cents(qty, STANDARD) == expected
 
-def test_graduated_premium():
+@pytest.mark.parametrize("qty,cents", [(0, 0), (10_000, 120_000), (18_010, 200_100), (40_120, 421_200), (60_050, 610_450)])
+def test_whole_cent_plans_byte_identical(qty, cents):
+    assert graduated_charge_cents(qty, STANDARD) == cents
     assert graduated_charge_cents(40_120, PREMIUM) == 661_920
 
+
+@pytest.mark.parametrize("qty,cents", [(1_234_567, 235), (1_000_001, 200), (1_030_000, 205), (2_500, 1), (3_300, 1)])
+def test_token_tiers_round_half_up_per_line(qty, cents):        # spike T0 Q1 table
+    assert graduated_charge_cents(qty, TOKENS, per=1000) == cents
+
+
+def test_graduated_lines_cents():
+    assert graduated_lines_cents(1_000_001, TOKENS, per=1000) == [(1_000_000, 200), (1, 0)]
+    assert graduated_lines_cents(1_234_567, TOKENS, per=1000) == [(1_000_000, 200), (234_567, 35)]
+    assert graduated_lines_cents(1_000_000, TOKENS, per=1000) == [(1_000_000, 200)]   # an empty tier has no line
+    assert graduated_lines_cents(0, TOKENS, per=1000) == []
+    assert graduated_lines_cents(40_120, STANDARD) == [(10_000, 120_000), (30_120, 301_200)]
+
+
+@pytest.mark.parametrize("units,micros,per,cents", [
+    (234_567, 1_500, 1000, 35),   # 35.18505 -> 35
+    (30_000, 1_500, 1000, 5),     # 4.5 -> 5 (half up, not banker's)
+    (2_500, 2_000, 1000, 1),      # 0.5 -> 1
+    (1, 1_500, 1000, 0),          # 0.00015 -> 0
+    (1, 25_000, 1, 3),            # 2.5 -> 3 (banker's would give 2)
+    (1, 15_000, 1, 2),            # 1.5 -> 2
+    (30_120, 100_000, 1, 301_200),
+    (0, 90_000, 1, 0),
+])
+def test_line_cents_rounds_half_up(units, micros, per, cents):
+    assert line_cents(units, micros, per) == cents
+
+
+def test_graduated_charge_keeps_todays_errors():
+    with pytest.raises(ValueError):
+        graduated_charge_cents(-1, STANDARD)
+    with pytest.raises(ValueError):
+        graduated_charge_cents(11, (Tier(10, 10_000),))
+    with pytest.raises(ValueError):
+        graduated_lines_cents(11, (Tier(10, 10_000),))
+    with pytest.raises(ValueError):
+        graduated_charge_cents(1, STANDARD, per=0)
+
+
+@pytest.mark.parametrize("micros,per,text", [(2_000, 1000, "0.0002"), (1_500, 1000, "0.00015"), (120_000, 1, "12"), (125_000, 1, "12.5"), (1, 1000, "0.0000001")])
+def test_stripe_unit_amount_decimal(micros, per, text):
+    assert stripe_unit_amount_decimal(micros, per) == text
+
+
+@pytest.mark.parametrize("micros,per,text", [(100_000, 1, "10"), (90_000, 1, "9"), (180_000, 1, "18"), (0, 1, "0"),
+                                             (1, 1, "0.0001"), (2_000_000, 1000, "0.2")])
+def test_stripe_unit_amount_decimal_has_no_exponent(micros, per, text):
+    assert stripe_unit_amount_decimal(micros, per) == text
+
+
+@pytest.mark.parametrize("micros,per", [(-1, 1), (1, 0), (1, 3)])   # 1/30,000 c has more than 12 decimals
+def test_stripe_unit_amount_decimal_rejects(micros, per):
+    with pytest.raises(ValueError):
+        stripe_unit_amount_decimal(micros, per)
+
+
 def test_tiers_roundtrip_json():
-    assert tiers_from_json([{"up_to": 10000, "unit_amount_cents": 12}, {"up_to": None, "unit_amount_cents": 9}]) == (Tier(10000, 12), Tier(None, 9))
+    data = [{"up_to": 10000, "unit_amount_micros": 120000}, {"up_to": None, "unit_amount_micros": 90000}]
+    assert tiers_from_json(data) == (Tier(10000, 120000), Tier(None, 90000))
+    assert tiers_to_json(tiers_from_json(data)) == data
 
 @pytest.mark.parametrize("raw,micros", [("0.0690", 69_000), (0.5, 500_000), ("1", 1_000_000), (0, 0)])
 def test_parse_usd(raw, micros):
