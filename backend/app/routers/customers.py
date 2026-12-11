@@ -32,7 +32,8 @@ def add(body: AddCustomerIn, principal: Principal = Depends(require_session), db
     except Exception:  # noqa: BLE001 - never leak Stripe error text
         db.rollback()
         log.warning("Adding a customer failed", exc_info=True)
-        raise HTTPException(status_code=502, detail="Stripe could not create the customer")
+        raise HTTPException(status_code=502,
+                            detail="Stripe could not create the customer. Check the email and billing country.")
     plan = db.get(PricingPlan, (ec.tenant_id, ec.plan_key))
     return {"id": ec.id, "external_ref": ec.external_ref, "name": ec.name, "plan_key": ec.plan_key,
             "stripe_customer_id": ec.stripe_customer_id, "stripe_subscription_id": ec.stripe_subscription_id,

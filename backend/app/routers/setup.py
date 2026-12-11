@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.clock import get_now
 from app.config import settings
+from app.customers import FEE_PRICE_MISSING, fee_price_missing
 from app.database import get_db
 from app.deps import Principal, current_principal, require_finance_admin, require_session
 from app.gateways import get_gateway, get_optional_gateway
@@ -165,6 +166,8 @@ def checkout_link(body: CheckoutBody, principal: Principal = Depends(require_ses
             body.plan_key == "standard" and not standard.stripe_platform_price_id):
         raise HTTPException(status_code=409, detail="Standard plan is not synced — run make stripe-bootstrap"
                             if body.plan_key == "standard" else "This plan is not synced to Stripe yet")
+    if fee_price_missing(standard):
+        raise HTTPException(status_code=409, detail=FEE_PRICE_MISSING)
     fee_ids = [standard.stripe_platform_price_id] if standard.stripe_platform_price_id else []
     country = body.country.upper()
     origin = settings.dashboard_origin.rstrip("/")

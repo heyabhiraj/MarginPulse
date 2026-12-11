@@ -97,12 +97,42 @@ def test_checkout_link_uses_chosen_plan_and_tenant(api, acme, fake_stripe):
 
 
 def test_checkout_link_without_fee_price_omits_it(api, acme, fake_stripe, db):
-    db.get(PricingPlan, (TID, "growth")).stripe_platform_price_id = None
+    plan = db.get(PricingPlan, (TID, "growth"))
+    plan.platform_fee_cents, plan.stripe_platform_price_id = 0, None  # a usage-only plan has no fee price
     db.commit()
     r = api.post("/api/v1/setup/checkout-link", json={"name": "X", "country": "US", "external_ref": "x1",
                                                       "plan_key": "growth"})
     assert r.status_code == 200
     assert kwargs_of(fake_stripe, "create_checkout_session")["price_ids"] == ["price_growth_usage"]
+
+
+FEE_MISSING = "This plan's fee price is missing in Stripe. Save the plan again."
+
+
+def test_checkout_link_refuses_a_fee_plan_without_its_fee_price(api, acme, fake_stripe, db):
+    db.get(PricingPlan, (TID, "growth")).stripe_platform_price_id = None  # fee 1000¢ but no Stripe price for it
+    db.commit()
+    r = api.post("/api/v1/setup/checkout-link", json={"name": "X", "country": "US", "external_ref": "x1",
+                                                      "plan_key": "growth"})
+    assert r.status_code == 409 and _message(r) == FEE_MISSING
+    assert not any(m == "create_checkout_session" for m, _ in fake_stripe.calls)
+
+
+def test_add_customer_refuses_a_fee_plan_without_its_fee_price(api, acme, fake_stripe, db):
+    db.get(PricingPlan, (TID, "net30")).platform_fee_cents = 500
+    db.commit()
+    r = api.post("/api/v1/customers", json=BODY)
+    assert r.status_code == 409 and _message(r) == FEE_MISSING
+    assert not any(m == "create_customer" for m, _ in fake_stripe.calls)
+
+
+def test_add_customer_stripe_failure_names_email_and_country(api, acme, fake_stripe, db):
+    fake_stripe.fail_next["create_customer"] = RuntimeError("Invalid country: sk_test_secret leaked")
+    r = api.post("/api/v1/customers", json={**BODY, "country": "IN"})
+    assert r.status_code == 502
+    assert _message(r) == "Stripe could not create the customer. Check the email and billing country."
+    assert "sk_test" not in r.text
+    assert db.scalar(select(EndCustomer).where(EndCustomer.external_ref == "client_2")) is None
 
 
 def test_checkout_link_rejects_send_invoice_plan(api, acme):

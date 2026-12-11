@@ -20,6 +20,7 @@ LIVE_REJECTED = "MarginPulse only accepts test-mode keys."
 MALFORMED = "Paste a Stripe secret key (sk_test_…) or restricted key (rk_test_…)."
 REJECTED = "Stripe rejected this key."
 FALLBACK_NAME = "Stripe account"
+SEEDED_REFUSED = "The demo company uses the platform Stripe account."
 
 _KEY = re.compile(r"(sk|rk)_test_[A-Za-z0-9]{10,}")
 
@@ -33,6 +34,9 @@ def _tenant(db: Session, tenant_id: str) -> Tenant:
 
 def connect_stripe(db: Session, *, principal: Principal, api_key: str, account_label: str | None,
                    now: datetime) -> dict:
+    tenant = _tenant(db, principal.tenant_id)
+    if tenant.source == "seeded":  # ruling S-3: a stray click must never move the demo off the platform key
+        raise HTTPException(status_code=409, detail=SEEDED_REFUSED)
     key = (api_key or "").strip()
     if "_live_" in key:
         raise HTTPException(status_code=400, detail=LIVE_REJECTED)
@@ -57,7 +61,6 @@ def connect_stripe(db: Session, *, principal: Principal, api_key: str, account_l
     if livemode:
         raise HTTPException(status_code=400, detail=LIVE_REJECTED)
 
-    tenant = _tenant(db, principal.tenant_id)
     tenant.stripe_key_enc = encrypt_secret(key)
     tenant.stripe_account_id = account_id
     tenant.stripe_account_name = account_name

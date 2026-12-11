@@ -22,6 +22,18 @@ def test_register_creates_tenant_user_policy_and_session(api, db):
     assert (p.enforcement_mode, p.floor_bps, p.at_risk_band_bps, p.notice_days) == ("shadow", 2500, 500, 14)
 
 
+def test_register_rejects_whitespace_only_company_name(api, db):
+    r = api.post("/api/v1/auth/register", json={"company_name": "  \t ", "email": "a@acme.example", "password": "correct-horse"})
+    assert r.status_code == 422
+    assert db.query(DashboardUser).filter_by(email="a@acme.example").first() is None
+
+
+def test_register_strips_the_company_name(api, db):
+    r = api.post("/api/v1/auth/register", json={"company_name": "  Acme Legal  ", "email": "a@acme.example", "password": "correct-horse"})
+    assert r.status_code == 200
+    assert api.get("/api/v1/auth/me").json()["tenant"]["name"] == "Acme Legal"
+
+
 def test_register_rejects_short_password(api):
     r = api.post("/api/v1/auth/register", json={"company_name": "Acme", "email": "a@acme.example", "password": "short-pw1"})
     assert r.status_code == 422
@@ -47,6 +59,12 @@ def test_team_add_returns_temporary_password_once(api, tenant):
     members = api.get("/api/v1/team").json()["members"]
     assert len(members) == 3 and all(set(m) == {"email", "role", "created_at"} for m in members)
     assert api.login("ops@aurva.example", r.json()["temporary_password"]).status_code == 200
+
+
+def test_team_add_response_is_never_cached(api, tenant):
+    api.login("finance@aurva.example")
+    r = api.post("/api/v1/team", json={"email": "ops@aurva.example", "role": "finance_admin"})
+    assert r.status_code == 201 and r.headers["cache-control"] == "no-store"
 
 
 def test_team_add_requires_finance_admin(api, tenant):

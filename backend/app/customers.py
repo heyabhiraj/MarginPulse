@@ -36,6 +36,14 @@ class AddCustomerIn(BaseModel):
         return value
 
 
+FEE_PRICE_MISSING = "This plan's fee price is missing in Stripe. Save the plan again."
+
+
+def fee_price_missing(plan: PricingPlan) -> bool:
+    """A plan with a platform fee but no Stripe fee price would subscribe the customer without the fee."""
+    return (plan.platform_fee_cents or 0) > 0 and not plan.stripe_platform_price_id
+
+
 class CustomerError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -62,6 +70,8 @@ def add_customer(db: Session, gateway: StripeGateway, *, principal: Principal, b
         raise CustomerError(409, "This plan charges a card. Send a Checkout link instead.")
     if not plan.stripe_metered_price_id:
         raise CustomerError(409, "This plan is not synced to Stripe yet")
+    if fee_price_missing(plan):
+        raise CustomerError(409, FEE_PRICE_MISSING)
     if db.scalar(select(EndCustomer.id).where(EndCustomer.tenant_id == tid, EndCustomer.external_ref == body.external_ref)):
         raise CustomerError(409, "A customer with this external reference already exists")
 

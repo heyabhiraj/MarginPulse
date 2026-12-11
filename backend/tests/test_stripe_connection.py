@@ -81,6 +81,17 @@ def test_connect_requires_finance_admin(api, tenant):
     assert api.put("/api/v1/stripe/connection", json={"api_key": GOOD}).status_code == 403
 
 
+def test_seeded_tenant_cannot_connect_a_key(api, tenant, db, fake):
+    # Ruling S-3: a stray click on stage must not move Aurva off the platform Stripe key.
+    assert api.login("finance@aurva.example").status_code == 200
+    r = api.put("/api/v1/stripe/connection", json={"api_key": GOOD})
+    assert r.status_code == 409
+    assert r.json()["error"]["message"] == "The demo company uses the platform Stripe account."
+    assert db.get(Tenant, "aurva").stripe_key_enc is None
+    assert fake.calls == []  # the key never reaches Stripe
+    assert not db.scalars(select(AuditEvent).where(AuditEvent.action == "stripe.connected")).all()
+
+
 def test_disconnect_clears_key(api, selfserve, db):
     put_key(api, GOOD)
     app.dependency_overrides.pop(get_gateway)  # run the real per-tenant resolution
