@@ -822,3 +822,84 @@ def test_migration_0010_backfills_existing_rows_as_card_invoices(tmp_path, monke
         assert conn.execute(text("SELECT status FROM invoice_verifications")).scalar_one() == "paid"
     command.upgrade(cfg, "head")
     engine.dispose()
+
+
+# --- Task 17 (A): verified footer ----------------------------------------------------------------------------
+
+from app.models import ChainHead  # noqa: E402
+
+HEAD = "ab12cd34" + "0" * 56
+FOOTER = f"Verified against the usage ledger by MarginPulse · ledger #{HEAD[:8]} · 10 events"
+
+
+def _head(db, tenant_id="aurva"):
+    db.add(ChainHead(tenant_id=tenant_id, chain="calls", last_hash=HEAD, length=10))
+    db.commit()
+
+
+def test_verified_invoice_gets_footer_before_finalize(db, tenant, fake_stripe):
+    _head(db)
+    sent(db, tenant, "bluefin", 40_120)
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", 40_120, 421_200, P0, P1)
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    names = [m for m, _ in fake_stripe.calls]
+    assert names.index("set_invoice_footer") < names.index("finalize_and_pay")
+    kw = kwargs_of(fake_stripe, "set_invoice_footer")
+    assert kw["footer"] == FOOTER
+    assert kw["custom_fields"] == [{"name": "Usage verified", "value": "MarginPulse"}]
+    assert v.footer_text == FOOTER
+
+
+def test_released_invoice_footer_names_actor_and_reason(db, tenant, fake_stripe, finance_principal):
+    _head(db)
+    held_bluefin(db, tenant, fake_stripe)
+    release_invoice(db, fake_stripe, principal=finance_principal, invoice_id="in_b",
+                    reason="Customer confirmed the extra minutes")
+    kw = kwargs_of(fake_stripe, "set_invoice_footer")
+    assert kw["footer"] == "Released by finance@aurva.example: Customer confirmed the extra minutes"
+    assert kw["custom_fields"] == []
+
+
+def test_footer_failure_does_not_block_charge(db, tenant, fake_stripe):
+    sent(db, tenant, "bluefin", 40_120)
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", 40_120, 421_200, P0, P1)
+    fake_stripe.fail_next["set_invoice_footer"] = RuntimeError("footer boom")
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    assert v.status == "paid" and v.footer_text is None
+    assert "invoice.footer_failed" in actions(db, "in_b")
+
+
+def test_shadow_mode_never_sets_footer(db, tenant, fake_stripe):
+    db.get(MarginPolicy, "aurva").enforcement_mode = "shadow"; db.commit()
+    sent(db, tenant, "bluefin", 40_120)
+    fake_stripe.add_draft_invoice("in_b", "cus_bluefin", 40_120, 421_200, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_b", now=P1 + 600)
+    assert not any(n == "set_invoice_footer" for n, _ in fake_stripe.calls)
+
+
+def test_send_invoice_footer_before_send(db, growth, fake_stripe):
+    _enforce(db)
+    _net30(db, growth)
+    _tokens(db, growth.customer, 1_030_000)
+    _growth_draft(fake_stripe, "in_s", [(1_000_000, 200), (30_000, 5)], collection_method="send_invoice",
+                  days_until_due=30)
+    v = on_invoice_created(db, fake_stripe, invoice_id="in_s", now=NOW)
+    names = [m for m, _ in fake_stripe.calls]
+    assert v.status == "sent", v.diff_json
+    assert names.index("set_invoice_footer") < names.index("finalize_and_send")
+    assert kwargs_of(fake_stripe, "set_invoice_footer")["footer"].startswith("Verified against the usage ledger")
+
+
+def test_invoice_list_footer_fields(api, tenant, db, fake_stripe):
+    _head(db)
+    sent(db, tenant, "bluefin", 40_120)
+    fake_stripe.add_draft_invoice("in_ok", "cus_bluefin", 40_120, 421_200, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_ok", now=P1 + 600)
+    sent(db, tenant, "lantern", 40_120)
+    fake_stripe.add_draft_invoice("in_held", "cus_lantern", 40_140, 421_400, P0, P1)
+    on_invoice_created(db, fake_stripe, invoice_id="in_held", now=P1 + 600)
+    api.login("finance@aurva.example")
+    items = {i["stripe_invoice_id"]: i for i in api.get("/api/v1/invoices").json()["items"]}
+    assert items["in_ok"]["footer_text"] == FOOTER
+    assert items["in_held"]["footer_text"] is None
+    assert items["in_held"]["footer_preview"].startswith("Verified against the usage ledger")

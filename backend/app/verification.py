@@ -27,7 +27,8 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit
 from app.config import settings
 from app.deps import Principal
-from app.models import Call, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan
+from app.chain import GENESIS
+from app.models import AuditEvent, Call, ChainHead, EndCustomer, InvoiceVerification, MarginPolicy, MeterBatch, PricingPlan
 from app.money import Tier, graduated_charge_cents, margin_bps, tiers_from_json
 from app.stripe_gateway import InvoiceInfo, InvoiceLine, StripeGateway
 from app.units import tenant_unit
@@ -269,6 +270,55 @@ def _mark_sent(db: Session, row: InvoiceVerification, result: InvoiceInfo, *, at
                 details={"hosted_invoice_url": result.hosted_invoice_url, "due_date": result.due_date})
 
 
+def footer_text(db: Session, row: InvoiceVerification, *, released_by: str | None = None,
+                reason: str | None = None) -> str:
+    """The invoice footer (self-serve A): what MarginPulse verified against, or who released it and why."""
+    if released_by is not None:
+        return f"Released by {released_by}: {reason}"
+    head = db.get(ChainHead, (row.tenant_id, "calls"))
+    last = head.last_hash if head is not None else GENESIS
+    n = 0
+    if row.period_start is not None and row.period_end is not None:
+        batch_ids = select(MeterBatch.id).where(
+            MeterBatch.tenant_id == row.tenant_id, MeterBatch.end_customer_id == row.end_customer_id,
+            MeterBatch.status == "sent", MeterBatch.meter_timestamp >= row.period_start,
+            MeterBatch.meter_timestamp < row.period_end)
+        n = db.scalar(select(func.count()).select_from(Call).where(
+            Call.tenant_id == row.tenant_id, Call.meter_batch_id.in_(batch_ids))) or 0
+    return f"Verified against the usage ledger by MarginPulse · ledger #{last[:8]} · {n} events"
+
+
+def _release_actor(db: Session, row: InvoiceVerification) -> tuple[str, str] | None:
+    event = db.scalars(select(AuditEvent).where(
+        AuditEvent.tenant_id == row.tenant_id, AuditEvent.subject_id == row.stripe_invoice_id,
+        AuditEvent.action == "invoice.released").order_by(AuditEvent.id.desc())).first()
+    if event is None:
+        return None
+    return event.actor, (row.diff_json or {}).get("release_reason") or ""
+
+
+def _write_footer(db: Session, gateway: StripeGateway, row: InvoiceVerification) -> None:
+    """Footer + custom field on the draft before it is finalized. Never blocks the charge: a failure is audited."""
+    if row.footer_text:  # already written (a retry after a failed finalize): the invoice is still a draft
+        return
+    try:
+        if row.status == "released":
+            who = _release_actor(db, row)
+            text = footer_text(db, row, released_by=who[0] if who else "finance", reason=who[1] if who else "")
+            fields: list[dict] = []
+        else:
+            text = footer_text(db, row)
+            fields = [{"name": "Usage verified", "value": "MarginPulse"}]
+        gateway.set_invoice_footer(row.stripe_invoice_id, footer=text, custom_fields=fields)
+        row.footer_text = text
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - a cosmetic footer must never stop a verified charge
+        db.rollback()
+        log.warning("Invoice footer failed for %s", row.stripe_invoice_id, exc_info=True)
+        _audit(db, row, "invoice.footer_failed", details={"error": str(exc)[:500]})
+        db.commit()
+
+
 def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at: datetime) -> InvoiceVerification:
     """Finalize + collect a row already committed as `verified`/`released` (write-ahead, ruling R-17).
 
@@ -278,6 +328,7 @@ def _charge(db: Session, gateway: StripeGateway, row: InvoiceVerification, *, at
     """
     invoice_id = row.stripe_invoice_id
     send = row.collection_method == SEND_INVOICE
+    _write_footer(db, gateway, row)
     try:
         result = gateway.finalize_and_send(invoice_id) if send else gateway.finalize_and_pay(invoice_id)
     except Exception as exc:

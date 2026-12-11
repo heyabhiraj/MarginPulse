@@ -25,6 +25,7 @@ class FakeStripeGateway:
         self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
         self.account_error: Exception | None = None
         self.access_error: Exception | None = None
+        self.portal_configs: list[str] = []
         self.events: list[dict] = []  # Stripe events of this account, in the order they were added
         self._n: dict[str, int] = {}
 
@@ -211,6 +212,20 @@ class FakeStripeGateway:
         self._record("create_checkout_session", price_ids=price_ids, metered_price_ids=metered_price_ids,
                      success_url=success_url, cancel_url=cancel_url, metadata=metadata)
         return f"https://checkout.stripe.com/c/pay/{self._next('cs')}"
+
+    def set_invoice_footer(self, invoice_id, *, footer, custom_fields) -> None:
+        self._record("set_invoice_footer", invoice_id=invoice_id, footer=footer, custom_fields=custom_fields)
+
+    def ensure_portal_configuration(self) -> str:
+        self._record("ensure_portal_configuration")
+        if not self.portal_configs:
+            self.portal_configs.append(self._next("bpc"))
+        return self.portal_configs[0]
+
+    def create_portal_session(self, *, customer, return_url) -> str:
+        self._record("create_portal_session", customer=customer, return_url=return_url)
+        self.ensure_portal_configuration()
+        return f"https://billing.stripe.com/p/session/test_{self._next('portal')[len('portal_'):]}"
 
     def list_events_since(self, *, created_gte, types) -> list[dict]:
         """Matching events oldest first: by `created`, then insertion order (the live gateway's reversed listing)."""

@@ -44,6 +44,7 @@ STRIPE_ROUTES = [
     ("POST", "/api/v1/plans"),
     ("PUT", "/api/v1/plans/{plan_key}"),
     ("POST", "/api/v1/customers"),
+    ("POST", "/api/v1/customers/{customer_id}/portal"),
 ]
 
 PLAN_BODY = {"name": "Growth", "platform_fee_cents": 1000, "unit": "tokens",
@@ -143,7 +144,7 @@ def test_plan_builder_uses_the_tenants_own_key(real_api, db, tenant, selfserve, 
 def test_stripe_routes_409_for_selfserve_without_key(real_api, selfserve, fakes, monkeypatch, method, path):
     monkeypatch.setattr(settings, "demo_console", True)
     real_api.login("finance@acme.example")
-    r = real_api.request(method, path.format(deal_id="deal_acme", invoice_id="in_acme", plan_key="growth"), json=_body(path, selfserve))
+    r = real_api.request(method, path.format(deal_id="deal_acme", invoice_id="in_acme", plan_key="growth", customer_id="cust_acme"), json=_body(path, selfserve))
     assert r.status_code == 409 and r.json()["error"]["message"] == CONNECT_FIRST
     assert fakes == {}  # the platform key is configured but never used for a self-serve tenant
 

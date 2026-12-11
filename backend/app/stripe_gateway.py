@@ -110,6 +110,9 @@ class StripeGateway(Protocol):
     def finalize_and_pay(self, invoice_id: str) -> InvoiceInfo: ...
     def finalize_and_send(self, invoice_id: str) -> InvoiceInfo: ...
     def create_checkout_session(self, *, price_ids: list[str], metered_price_ids: list[str], success_url: str, cancel_url: str, metadata: dict) -> str: ...
+    def set_invoice_footer(self, invoice_id: str, *, footer: str, custom_fields: list[dict]) -> None: ...  # draft only
+    def ensure_portal_configuration(self) -> str: ...  # list first; create the default only if none exists
+    def create_portal_session(self, *, customer: str, return_url: str) -> str: ...
     def list_events_since(self, *, created_gte: int, types: Sequence[str]) -> list[dict]: ...  # oldest first
 
 
@@ -464,6 +467,26 @@ class LiveStripeGateway:
             "billing_address_collection": "required",
             "name_collection": {"business": {"enabled": True}},
         })["url"]
+
+    def set_invoice_footer(self, invoice_id: str, *, footer: str, custom_fields: list[dict]) -> None:
+        """Footer + custom fields on a DRAFT invoice; they survive finalize (spike T0 Q7). auto_advance stays off."""
+        self._v1.invoices.update(invoice_id, {"auto_advance": False, "footer": footer,
+                                              "custom_fields": custom_fields})
+
+    def ensure_portal_configuration(self) -> str:
+        """A fresh account has no portal configuration (spike T0 Q5): reuse one if present, else create the default."""
+        existing = self._v1.billing_portal.configurations.list({"limit": 1})["data"]
+        if existing:
+            return existing[0]["id"]
+        return self._v1.billing_portal.configurations.create({
+            "features": {"invoice_history": {"enabled": True}, "payment_method_update": {"enabled": True}},
+            "business_profile": {"headline": "Manage your billing"},
+        })["id"]
+
+    def create_portal_session(self, *, customer: str, return_url: str) -> str:
+        return self._v1.billing_portal.sessions.create({
+            "customer": customer, "return_url": return_url,
+            "configuration": self.ensure_portal_configuration()})["url"]
 
     # events
     def list_events_since(self, *, created_gte: int, types: Sequence[str]) -> list[dict]:

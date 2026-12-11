@@ -157,3 +157,27 @@ def test_customers_require_connected_stripe(real_api, selfserve, fakes):
     real_api.login("finance@acme.example")
     r = real_api.post("/api/v1/customers", json=BODY)
     assert r.status_code == 409 and _message(r) == "Connect Stripe first"
+
+
+# --- Task 17 (B): Customer Portal ----------------------------------------------------------------------------
+
+def test_portal_creates_configuration_once(api, acme, fake_stripe):
+    cid = acme.customer.id
+    r1 = api.post(f"/api/v1/customers/{cid}/portal")
+    r2 = api.post(f"/api/v1/customers/{cid}/portal")
+    assert r1.status_code == 200 and r1.json() == {"url": "https://billing.stripe.com/p/session/test_1"}
+    assert r2.json() == {"url": "https://billing.stripe.com/p/session/test_2"}
+    assert len(fake_stripe.portal_configs) == 1
+    kw = kwargs_of(fake_stripe, "create_portal_session")
+    assert kw == {"customer": "cus_acme1", "return_url": f"{settings.dashboard_origin}/dashboard/customers/{cid}"}
+
+
+def test_portal_audited(api, acme, db):
+    api.post(f"/api/v1/customers/{acme.customer.id}/portal")
+    assert db.scalar(select(AuditEvent).where(AuditEvent.action == "customer.portal_link_created")) is not None
+
+
+def test_portal_is_tenant_scoped(api, tenant, acme, fake_stripe):
+    r = api.post(f"/api/v1/customers/{tenant.customers['bluefin'].id}/portal")
+    assert r.status_code == 404
+    assert not any(n == "create_portal_session" for n, _ in fake_stripe.calls)

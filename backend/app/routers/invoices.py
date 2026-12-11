@@ -26,7 +26,8 @@ def _iso(value: datetime) -> str:
     return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
 
 
-def invoice_item(row: InvoiceVerification, customer: str | None) -> dict:
+def invoice_item(db: Session, row: InvoiceVerification, customer: str | None) -> dict:
+    preview = verification.footer_text(db, row) if row.status in ('held', 'waiting') else None
     return {
         "stripe_invoice_id": row.stripe_invoice_id, "end_customer_id": row.end_customer_id, "customer": customer,
         "period_start": row.period_start, "period_end": row.period_end, "status": row.status,
@@ -37,7 +38,7 @@ def invoice_item(row: InvoiceVerification, customer: str | None) -> dict:
         "card_last4": row.card_last4, "diff_json": row.diff_json,
         "first_seen_at": _iso(row.first_seen_at), "updated_at": _iso(row.updated_at),
         "collection_method": row.collection_method, "hosted_invoice_url": row.hosted_invoice_url,
-        "due_date": row.due_date,
+        "due_date": row.due_date, "footer_text": row.footer_text, "footer_preview": preview,
     }
 
 
@@ -51,7 +52,7 @@ def _own_row(db: Session, principal: Principal, invoice_id: str) -> InvoiceVerif
 def _respond(db: Session, row_id: str) -> dict:
     row = db.get(InvoiceVerification, row_id)
     ec = db.get(EndCustomer, row.end_customer_id)
-    return invoice_item(row, ec.name if ec else None)
+    return invoice_item(db, row, ec.name if ec else None)
 
 
 def _call(fn, **kwargs):
@@ -74,7 +75,7 @@ def list_invoices(principal: Principal = Depends(current_principal), db: Session
         .order_by(InvoiceVerification.first_seen_at.desc(), InvoiceVerification.stripe_invoice_id.desc())).all()
     held = db.scalar(select(func.count()).select_from(InvoiceVerification).where(
         InvoiceVerification.tenant_id == principal.tenant_id, InvoiceVerification.status == "held"))
-    return {"items": [invoice_item(row, name) for row, name in rows], "held_count": held or 0,
+    return {"items": [invoice_item(db, row, name) for row, name in rows], "held_count": held or 0,
             "unit": asdict(tenant_unit(db, principal.tenant_id))}
 
 

@@ -287,6 +287,7 @@ class InvoiceVerification(Base):
                                                    server_default="charge_automatically")
     hosted_invoice_url: Mapped[str | None] = mapped_column(Text)  # set once a send-invoice invoice is sent
     due_date: Mapped[int | None] = mapped_column(Integer)  # unix seconds; send-invoice invoices only
+    footer_text: Mapped[str | None] = mapped_column(Text)  # the verified/released footer written to the draft
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 

@@ -10,7 +10,8 @@ from app.customers import AddCustomerIn, CustomerError, add_customer, plan_colle
 from app.database import get_db
 from app.deps import Principal, require_session
 from app.gateways import get_gateway
-from app.models import PricingPlan
+from app.audit import record_audit
+from app.models import EndCustomer, PricingPlan
 from app.stripe_gateway import StripeGateway
 
 log = logging.getLogger(__name__)
@@ -34,3 +35,22 @@ def add(body: AddCustomerIn, principal: Principal = Depends(require_session), db
     return {"id": ec.id, "external_ref": ec.external_ref, "name": ec.name, "plan_key": ec.plan_key,
             "stripe_customer_id": ec.stripe_customer_id, "stripe_subscription_id": ec.stripe_subscription_id,
             "collection": plan_collection(plan)}
+
+
+@router.post("/api/v1/customers/{customer_id}/portal")
+def portal(customer_id: str, principal: Principal = Depends(require_session), db: Session = Depends(get_db),
+           gateway: StripeGateway = Depends(get_gateway)):
+    """Stripe Customer Portal link (invoice history + payment method update) for one of this tenant's customers."""
+    ec = db.get(EndCustomer, customer_id)
+    if ec is None or ec.tenant_id != principal.tenant_id or not ec.stripe_customer_id:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return_url = f"{settings.dashboard_origin.rstrip('/')}/dashboard/customers/{ec.id}"
+    try:
+        url = gateway.create_portal_session(customer=ec.stripe_customer_id, return_url=return_url)
+    except Exception:  # noqa: BLE001 - never leak Stripe error text
+        log.warning("Creating a portal session failed", exc_info=True)
+        raise HTTPException(status_code=502, detail="Stripe could not create the portal link")
+    record_audit(db, tenant_id=principal.tenant_id, actor=principal.actor, actor_kind=principal.kind,
+                 action="customer.portal_link_created", subject_type="customer", subject_id=ec.id, details={})
+    db.commit()
+    return {"url": url}
