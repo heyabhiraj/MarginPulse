@@ -2,10 +2,13 @@ import type { ReactNode } from "react";
 
 import { Icon } from "./Icon";
 import { StatusPill, type Status } from "./StatusPill";
-import { int, pct, pctCompact, usdPerMin } from "../lib/format";
+import { int, pct, pctCompact, usdPerUnit } from "../lib/format";
 import type { CostBasis } from "../lib/types";
+import { MINUTES_VIEW, shortUnit, type UnitView } from "../lib/units";
 
 type MathCardProps = {
+  /** The company's unit (default minutes): prices read `$0.012/1K tokens`, quantities `… billable tokens`. */
+  view?: UnitView;
   /** Cost basis C in micros/min. */
   costMicrosPerMin: number;
   /** Where C came from; drives the hint "trailing 30 days · 40,120 billable min" or "default cost". */
@@ -31,6 +34,7 @@ type MathCardProps = {
  * Shared by Customer detail (S2) and Deal Desk (S3) so both say the same thing the same way.
  */
 export function MathCard({
+  view = MINUTES_VIEW,
   costMicrosPerMin,
   basis,
   floorBps,
@@ -45,16 +49,17 @@ export function MathCard({
 }: MathCardProps) {
   const basisHint = basis
     ? basis.source === "trailing_30d"
-      ? `trailing 30 days · ${int(basis.minutes)} billable min`
+      ? `trailing 30 days · ${int(basis.minutes)} billable ${shortUnit(view)}`
       : "default cost (not enough call history)"
     : undefined;
+  const money = (micros: number) => `${usdPerUnit(micros, view.unit)}${view.suffix}`;
   const rows: { label: string; value: ReactNode; hint?: ReactNode; total?: boolean }[] = [
-    { label: "Cost basis", value: `${usdPerMin(costMicrosPerMin)}/min`, hint: basisHint },
+    { label: "Cost basis", value: money(costMicrosPerMin), hint: basisHint },
     { label: "Floor", value: pctCompact(floorBps), hint: "your policy" },
-    { label: "Lowest price", value: `${usdPerMin(minPriceMicrosPerMin)}/min`, hint: "= cost ÷ (1 − floor)" },
+    { label: "Lowest price", value: money(minPriceMicrosPerMin), hint: "= cost ÷ (1 − floor)" },
     {
       label: priceLabel,
-      value: priceMicrosPerMin == null ? "—" : `${usdPerMin(priceMicrosPerMin)}/min`,
+      value: priceMicrosPerMin == null ? "—" : money(priceMicrosPerMin),
       hint: priceHint,
     },
     {

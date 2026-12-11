@@ -8,6 +8,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
 import type { MarginList, MarginStatus } from "../../lib/types";
+import { unitFromSpec } from "../../lib/units";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../lib/useCurrentUser";
 import { loadOnboardingState, onboards } from "./onboarding/_onboarding/steps";
@@ -70,6 +71,7 @@ export default function MarginPulsePage() {
   const { data, error, loading, updatedAt } = usePoll(getMarginCustomers, POLL_MS);
   const announcement = useFloorAnnouncement(data);
   const withCalls = data ? hasCalls(data) : false;
+  const view = unitFromSpec(data?.unit);
 
   let body;
   if (loading) {
@@ -112,10 +114,10 @@ export default function MarginPulsePage() {
       <>
         <FloorAlertStrip customers={data.customers} floorBps={data.policy.floor_bps} />
         <PulseTiles data={data} loading={false} />
-        <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} />
+        <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} view={view} />
         <div className="pulse-lower">
-          <CostMixPanel customers={data.customers} />
-          <LatestCalls calls={data.latest_calls} />
+          <CostMixPanel customers={data.customers} view={view} />
+          <LatestCalls calls={data.latest_calls} view={view} />
         </div>
       </>
     );

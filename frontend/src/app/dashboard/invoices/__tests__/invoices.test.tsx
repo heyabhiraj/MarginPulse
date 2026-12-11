@@ -667,6 +667,61 @@ async function renderAudit() {
   await flush();
 }
 
+describe("Invoices (Task 16): units and net-30", () => {
+  const TOKENS = { unit: "tokens", per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  const SENT_AT = 1799582400; // Jan 10, 2027 noon UTC
+  const sentBluefin: Invoice = {
+    ...heldBluefin,
+    status: "sent",
+    diff_json: null,
+    card_last4: null,
+    collection_method: "send_invoice",
+    hosted_invoice_url: "https://invoice.stripe.com/i/test_in_b",
+    due_date: SENT_AT,
+  };
+
+  it("a sent net-30 invoice shows Sent with its due date and a hosted invoice link", async () => {
+    mockApi({ [INVOICES]: list(sentBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    const row = openRow("Bluefin Health").closest("tr")!;
+    expect(within(row).getByText("Sent")).toBeTruthy();
+    fireEvent.click(openRow("Bluefin Health"));
+    const panel = drawer();
+    expect(panel.textContent).toContain("Sent · due Jan 10");
+    const link = within(panel).getByRole("link", { name: "Hosted invoice ↗" });
+    expect(link.getAttribute("href")).toBe("https://invoice.stripe.com/i/test_in_b");
+    expect(link.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("a held tokens invoice explains the gap in tokens and the usage ledger", async () => {
+    const more: Invoice = { ...heldBluefin, diff_json: { delta_minutes: 2000, delta_cents: 4 } };
+    const fewer: Invoice = { ...heldBluefin, stripe_invoice_id: "in_f", customer: "Lantern Retail", diff_json: { delta_minutes: -500, delta_cents: -1 } };
+    mockApi({ [INVOICES]: () => ({ body: { items: [more, fewer], held_count: 2, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+
+    expect(screen.getByRole("columnheader", { name: /^Tokens \(Stripe/ })).toBeTruthy();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(
+      within(drawer()).getByText("Stripe has 2,000 more tokens than your usage ledger. No usage record backs them."),
+    ).toBeTruthy();
+    expect(drawer().textContent).toContain("Correction: 2,000 unverified tokens removed");
+    escape();
+    fireEvent.click(openRow("Lantern Retail"));
+    expect(
+      within(screen.getByRole("dialog", { name: /Lantern Retail/ })).getByText(
+        "Your usage ledger has 500 tokens Stripe didn't bill. They may still be on their way.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the minutes copy when the list has no unit or says minutes", async () => {
+    mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    expect(screen.getByRole("columnheader", { name: /^Minutes \(Stripe/ })).toBeTruthy();
+  });
+});
+
 describe("Audit (S5)", () => {
   it("shows the chain verified with the record count, and a day-grouped timeline", async () => {
     mockApi({ [AUDIT]: { body: { items: events } }, [VERIFY]: { body: chain({}, {}) } });

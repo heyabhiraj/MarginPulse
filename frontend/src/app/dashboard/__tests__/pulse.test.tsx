@@ -194,3 +194,45 @@ describe("Margin Pulse (S1)", () => {
     expect(within(calls).getAllByRole("listitem")[0].querySelector("time")?.textContent).toBe(`${day(utc)} · ${clock(utc)}`);
   });
 });
+
+describe("Margin Pulse (Task 16): unit-aware labels", () => {
+  const TOKENS = { unit: "tokens" as const, per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  const acme: MarginSnapshot = {
+    ...lantern,
+    end_customer_id: "ec_acme",
+    external_ref: "cc_acme",
+    name: "Acme Legal",
+    minutes: 1_000_000,
+    price_micros_per_min: 12_000,
+    cost_micros_per_min: 8_000,
+    cost_mix_micros_per_min: { llm: 5_000, embedding: 3_000 },
+  };
+
+  it("a tokens company reads $0.012/1K tokens and 1,000,000 tokens", async () => {
+    mockApi({ [LIST]: { body: marginList([acme], { unit: TOKENS }) } });
+    renderPage();
+
+    const rows = await dataRows();
+    expect(rows[0].textContent).toContain("$0.012/1K tokens");
+    expect(rows[0].textContent).toContain("$0.008/1K tokens");
+    expect(rows[0].textContent).toContain("1,000,000");
+    expect(screen.getByRole("columnheader", { name: /^Tokens/ })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /^Price\/1K tokens/ })).toBeTruthy();
+    expect(document.querySelector(".hero-sub")!.textContent).toContain("1,000,000 tokens");
+    expect(screen.getByText("Billable tokens this period")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Cost per 1K tokens by component" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: /^Acme Legal cost \$0\.008\/1K tokens: llm \$0\.005\/1K tokens \(63%\), embedding/ })).toBeTruthy();
+  });
+
+  it("Aurva (no unit in the payload) keeps its minutes labels", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
+    renderPage();
+
+    const rows = await dataRows();
+    expect(rows[0].textContent).toContain("$0.125");
+    expect(screen.getByRole("columnheader", { name: /^Price\/min/ })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: /^Minutes/ })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Cost per minute by component" })).toBeTruthy();
+    expect(document.querySelector(".hero-sub")!.textContent).toContain("min ·");
+  });
+});

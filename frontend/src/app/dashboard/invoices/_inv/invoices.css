@@ -54,3 +54,4 @@
 @media (prefers-reduced-motion: reduce){
   .inv details.card>summary .ic{transition:none}
 }
+.sent-note{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;font-weight:600}.sent-note a{margin-left:auto;font-weight:600}

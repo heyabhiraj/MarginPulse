@@ -13,6 +13,7 @@ import type { Invoice } from "../../../../lib/types";
 import { useCurrentUser } from "../../../../lib/useCurrentUser";
 import { usePoll } from "../../../../lib/usePoll";
 import { InvoiceDrawer, InvoiceStatus } from "./InvoiceDrawer";
+import { capitalUnit, unitFromSpec } from "../../../../lib/units";
 import { STATUS_HELP, customerOf, holdBanner, minuteGap, periodOf, shortId, statusChanges } from "./model";
 import "./invoices.css";
 
@@ -25,6 +26,7 @@ export function InvoicesScreen() {
   const user = useCurrentUser();
   const poll = usePoll(listInvoices, POLL_MS);
   const { refresh } = poll;
+  const view = unitFromSpec(poll.data?.unit);
   const [patches, setPatches] = useState<Record<string, Invoice>>({});
   const [openId, setOpenId] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -57,7 +59,7 @@ export function InvoicesScreen() {
     if (!poll.data) return;
     const next = new Map(items.map((i) => [i.stripe_invoice_id, i.status] as const));
     if (seen.current) {
-      const lines = statusChanges(seen.current, items, statusLabel);
+      const lines = statusChanges(seen.current, items, statusLabel, view);
       if (lines.length) setAnnouncement(lines.join(" "));
     }
     seen.current = next;
@@ -133,7 +135,7 @@ export function InvoicesScreen() {
         <div className="card-head">
           <div>
             <h2 id="inv-title">{title}</h2>
-            <p>Minutes are Stripe / call ledger. Click a row for the verification detail.</p>
+            <p>{capitalUnit(view)} are Stripe / {view.unit === "minutes" ? "call" : "usage"} ledger. Click a row for the verification detail.</p>
           </div>
         </div>
         <div className="table-wrap">
@@ -146,7 +148,7 @@ export function InvoicesScreen() {
                 <th scope="col" className="col-sec">
                   Period
                 </th>
-                <th scope="col">Minutes (Stripe / Ledger)</th>
+                <th scope="col">{capitalUnit(view)} (Stripe / Ledger)</th>
                 <th scope="col" className="r">
                   Amount
                 </th>
@@ -286,6 +288,7 @@ export function InvoicesScreen() {
       </details>
       {open ? (
         <InvoiceDrawer
+          view={view}
           key={open.stripe_invoice_id}
           inv={open}
           user={user}

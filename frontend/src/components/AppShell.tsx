@@ -206,7 +206,9 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
 
   // The Demo button exists only for finance admins (R-41; a missing role fails safe) and only when the dev-only
   // demo console answers (404 outside development, 403 for anyone else).
-  const financeAdmin = user.role === "finance_admin";
+  // It drives Aurva's seeded Stripe sandbox, so a self-serve company never gets it (and the probe isn't made).
+  // A user with no `tenant` (an older /auth/me) is the seeded workspace.
+  const financeAdmin = user.role === "finance_admin" && user.tenant?.source !== "self_serve";
   useEffect(() => {
     if (!financeAdmin) return;
     let cancelled = false;

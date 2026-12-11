@@ -74,8 +74,14 @@ export type StripeConnected = { account_id: string | null; account_name: string;
 export type EnforcementMode = "shadow" | "enforce";
 export type MarginStatus = "healthy" | "at_risk" | "below_floor" | "no_usage";
 export type CostComponent = "stt" | "llm" | "tts" | "telephony";
-/** Cost per billable minute by component, in micros. */
-export type CostMix = Record<CostComponent, number>;
+/**
+ * Cost per display unit (per billable minute, per 1K tokens, …) by component, in micros. Aurva's keys are the four
+ * voice components; a self-serve company's keys are whatever cost names it sends.
+ */
+export type CostMix = Record<string, number>;
+
+/** `unit` as the margin and invoice endpoints send it (backend `UnitSpec`). */
+export type UnitSpec = { unit: Unit; per: number; singular: string; plural: string; price_suffix: string };
 
 /** One customer's snapshot. `no_usage` (ruling R-13) has null price/cost per minute and null margin. */
 export type MarginSnapshot = {
@@ -115,6 +121,8 @@ export type MarginList = {
   policy: { floor_bps: number; enforcement_mode: EnforcementMode };
   period: { start: UnixSeconds | null; end: UnixSeconds | null };
   latest_calls: LatestCall[];
+  /** The company's unit; absent reads as minutes. */
+  unit?: UnitSpec;
 };
 
 export type CostBasis = { micros_per_min: number; minutes: number; source: "trailing_30d" | "default" };
@@ -138,6 +146,7 @@ export type MarginDetail = MarginSnapshot & {
   min_price_micros_per_min: number;
   recent_calls: RecentCall[];
   deals: Deal[];
+  unit?: UnitSpec;
 };
 
 /**
@@ -241,6 +250,7 @@ export type InvoiceStatus =
   | "verifying"
   | "waiting"
   | "verified"
+  | "sent"
   | "held"
   | "released"
   | "paid"
@@ -283,12 +293,17 @@ export type Invoice = {
   ledger_cost_micros: number | null;
   realized_margin_bps: number | null;
   card_last4: string | null;
+  /** Net-30 invoices are sent to the customer (`send_invoice`) instead of charged to a card. */
+  collection_method?: "charge_automatically" | "send_invoice";
+  hosted_invoice_url?: string | null;
+  /** Unix seconds; set once a send_invoice invoice is sent. */
+  due_date?: UnixSeconds | null;
   diff_json: InvoiceDiff | null;
   first_seen_at: IsoDateTime;
   updated_at: IsoDateTime;
 };
 
-export type InvoiceList = { items: Invoice[]; held_count: number };
+export type InvoiceList = { items: Invoice[]; held_count: number; unit?: UnitSpec };
 
 // --- audit ------------------------------------------------------------------------------------------------
 

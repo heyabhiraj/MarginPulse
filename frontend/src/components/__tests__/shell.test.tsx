@@ -79,6 +79,23 @@ describe("AppShell", () => {
     expect(await screen.findByRole("button", { name: "Demo console" })).toBeTruthy();
   });
 
+  it("never offers the Demo console to a self-serve company, even a finance admin", async () => {
+    const api = mockApi({
+      "/api/v1/margin/customers": { body: margin },
+      "/api/v1/invoices": { body: invoices },
+      "/api/v1/demo/progress": { body: { running: false, calls_done: 0, calls_total: 0 } },
+    });
+    const tenant = {
+      id: "acme", name: "Acme", source: "self_serve" as const, usage_unit: "tokens" as const, unit_label: null, per: 1000,
+      price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    render(<AppShell user={{ ...user, role: "finance_admin", tenant }} onSignOut={() => undefined}><p>x</p></AppShell>);
+    await screen.findByText("Enforcing");
+    expect(screen.queryByRole("button", { name: "Demo console" })).toBeNull();
+    expect(api.mock.calls.some(([url]) => String(url).includes("/demo/"))).toBe(false);
+  });
+
   it("M5: leaves the live indicator to Margin Pulse's own hero there, and shows it on other pages", async () => {
     mockApi({ "/api/v1/margin/customers": { body: margin }, "/api/v1/invoices": { body: invoices } });
     nav.pathname = "/dashboard";

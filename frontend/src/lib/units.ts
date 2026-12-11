@@ -5,7 +5,7 @@
  * wouldn't charge. Integers only: tier prices are micros per display unit, charges are cents.
  */
 import { int, usd } from "./format";
-import type { Me, PlanTier, Unit } from "./types";
+import type { Me, PlanTier, Unit, UnitSpec } from "./types";
 
 /** How one unit reads: `per` meter units per price (1000 for tokens), the price suffix and the quantity words. */
 export type UnitView = { unit: Unit; per: number; suffix: string; singular: string; plural: string };
@@ -51,6 +51,23 @@ export function unitOf(me: Me | null | undefined): UnitView {
     singular: tenant.singular,
     plural: tenant.plural,
   };
+}
+
+/** The view of a `unit` object from a margin or invoice response; absent (older payloads) reads as minutes. */
+export function unitFromSpec(spec: UnitSpec | null | undefined): UnitView {
+  if (!spec) return MINUTES_VIEW;
+  return { unit: spec.unit, per: spec.per, suffix: spec.price_suffix, singular: spec.singular, plural: spec.plural };
+}
+
+/** The word after a quantity in dense places: "min" for minutes (as today), the plural otherwise ("tokens"). */
+export const shortUnit = (view: UnitView): string => (view.unit === "minutes" ? "min" : view.plural);
+
+/** `"tokens"` → `"Tokens"`: column and tile labels. */
+export const capitalUnit = (view: UnitView): string => view.plural.charAt(0).toUpperCase() + view.plural.slice(1);
+
+/** `1030000` → `"1,030,000 tokens"`; minutes stay `"1,030 min"`. */
+export function quantity(n: number, view: UnitView): string {
+  return `${int(n)} ${view.unit === "minutes" ? "min" : n === 1 ? view.singular : view.plural}`;
 }
 
 /** What one price covers, for labels: "minute", "1K tokens", "request", "page". */

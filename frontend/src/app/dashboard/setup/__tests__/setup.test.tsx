@@ -279,6 +279,29 @@ describe("Setup (S6)", () => {
     expect(screen.queryByRole("link", { name: /Open onboarding/ })).toBeNull();
   });
 
+  it("a self-serve tokens company gets usage-event snippets and unit-aware tiers", async () => {
+    const tenant = {
+      id: "acme-legal-x7k2", name: "Acme Legal", source: "self_serve" as const, usage_unit: "tokens" as const, unit_label: null,
+      per: 1000, price_suffix: "/1K tokens", singular: "token", plural: "tokens", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    const acme = { ...bluefin, end_customer_id: "ec_acme", external_ref: "cc_acme", name: "Acme Legal" };
+    mockApi(
+      setupRoutes({
+        [ME]: { body: { ...FINANCE, customer_id: tenant.id, tenant } },
+        "GET /api/v1/margin/customers": { body: marginList([acme]) },
+      }),
+    );
+    renderSetup();
+
+    await screen.findByText("Waiting for your first call…");
+    expect(await screen.findByText(/\/api\/v1\/usage/)).toBeTruthy();
+    expect(document.body.textContent).toContain("cc_acme");
+    expect(document.body.textContent).not.toContain("/api/v1/calls");
+    expect(document.body.textContent).toContain("/1K tokens");
+    expect(document.body.textContent).toContain("quantity is in tokens");
+  });
+
   it("explains under the snippets that customer is the external_ref, as sdk/README.md does", async () => {
     mockApi(setupRoutes());
     renderSetup();

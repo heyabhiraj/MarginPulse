@@ -6,8 +6,9 @@ import { Actor } from "../../../../components/Actor";
 import { Dialog } from "../../../../components/Drawer";
 import { Icon } from "../../../../components/Icon";
 import { StatusPill } from "../../../../components/StatusPill";
-import { clock, day, pct, timeTitle, usdPerMin } from "../../../../lib/format";
+import { clock, day, pct, timeTitle, usdPerUnit } from "../../../../lib/format";
 import type { Deal, Me } from "../../../../lib/types";
+import { MINUTES_VIEW, type UnitView } from "../../../../lib/units";
 import { requestText } from "../../_pulse/model";
 import {
   MIN_REASON,
@@ -34,7 +35,11 @@ function gateProps(gate: Gate, gateId: string) {
 
 // --- pending approvals ----------------------------------------------------------------------------------
 
+/** `$0.125/min`, `$0.012/1K tokens`: a price with what it covers. */
+const priceText = (micros: number, view: UnitView) => `${usdPerUnit(micros, view.unit)}${view.suffix}`;
+
 type PendingProps = {
+  view?: UnitView;
   deals: Deal[] | undefined;
   user: Me | null;
   loading: boolean;
@@ -44,7 +49,7 @@ type PendingProps = {
 };
 
 export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(function PendingApprovals(
-  { deals, user, loading, errorText, onApprove },
+  { deals, user, loading, errorText, onApprove, view = MINUTES_VIEW },
   headingRef,
 ) {
   const list = deals ?? [];
@@ -57,7 +62,7 @@ export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(fun
     body = (
       <ul className="pend-list">
         {list.map((deal) => (
-          <PendingItem key={deal.id} deal={deal} gate={canApprove(deal, user)} onApprove={onApprove} />
+          <PendingItem key={deal.id} deal={deal} gate={canApprove(deal, user)} onApprove={onApprove} view={view} />
         ))}
       </ul>
     );
@@ -83,7 +88,7 @@ export const PendingApprovals = forwardRef<HTMLHeadingElement, PendingProps>(fun
   );
 });
 
-function PendingItem({ deal, gate, onApprove }: { deal: Deal; gate: Gate; onApprove: PendingProps["onApprove"] }) {
+function PendingItem({ deal, gate, onApprove, view }: { deal: Deal; gate: Gate; onApprove: PendingProps["onApprove"]; view: UnitView }) {
   const gateId = useId();
   const d = deal.decision;
   return (
@@ -100,7 +105,7 @@ function PendingItem({ deal, gate, onApprove }: { deal: Deal; gate: Gate; onAppr
           </span>
           {d ? (
             <span>
-              · Blocked: {usdPerMin(d.price_micros_per_min)}/min vs lowest {usdPerMin(d.min_price_micros_per_min)}/min
+              · Blocked: {priceText(d.price_micros_per_min, view)} vs lowest {priceText(d.min_price_micros_per_min, view)}
             </span>
           ) : null}
         </p>
@@ -323,6 +328,7 @@ function HistoryRow({
 // --- approve dialog -------------------------------------------------------------------------------------
 
 type ApproveDialogProps = {
+  view?: UnitView;
   deal: Deal | null;
   busy: boolean;
   /** Message from the backend (403/422/409), shown under the reason. */
@@ -333,7 +339,7 @@ type ApproveDialogProps = {
 };
 
 /** UX spec S3 override dialog: reason ≥ 10 characters with a counter, one consequence line, Approve once / Cancel. */
-export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFocus }: ApproveDialogProps) {
+export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFocus, view = MINUTES_VIEW }: ApproveDialogProps) {
   const [reason, setReason] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const ids = useId();
@@ -391,8 +397,8 @@ export function ApproveDialog({ deal, busy, error, onCancel, onApprove, returnFo
             <div className="strip crit">
               <Icon name="ban" />
               <p>
-                Blocked: would charge <strong className="num">{usdPerMin(d.price_micros_per_min)}/min</strong> against a
-                lowest price of <strong className="num">{usdPerMin(d.min_price_micros_per_min)}/min</strong> (margin{" "}
+                Blocked: would charge <strong className="num">{priceText(d.price_micros_per_min, view)}</strong> against a
+                lowest price of <strong className="num">{priceText(d.min_price_micros_per_min, view)}</strong> (margin{" "}
                 {pct(d.margin_bps_after)}).
               </p>
             </div>

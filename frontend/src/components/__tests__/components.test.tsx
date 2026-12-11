@@ -1,7 +1,12 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+afterEach(cleanup);
 import { StatusPill } from "../StatusPill";
 import { MarginBar } from "../MarginBar";
+import { CostMixBar, mixParts } from "../CostMixBar";
+import { MathCard } from "../MathCard";
+import { unitFromSpec } from "../../lib/units";
 
 describe("StatusPill", () => {
   it.each([["below_floor", "Below floor"], ["held", "Held"], ["waiting", "Waiting for usage"], ["shadow_mismatch", "Shadow: mismatch"]])(
@@ -16,5 +21,44 @@ describe("MarginBar", () => {
   it("has a text equivalent", () => {
     render(<MarginBar marginBps={-643} floorBps={2500} />);
     expect(screen.getByRole("img", { name: "Margin −6.4%, floor 25%" })).toBeTruthy();
+  });
+});
+
+describe("StatusPill sent", () => {
+  it("shows Sent with an icon", () => {
+    render(<StatusPill status="sent" />);
+    expect(screen.getByText("Sent").closest("[data-status]")!.querySelector("svg")).not.toBeNull();
+  });
+});
+
+describe("CostMixBar with any component names", () => {
+  const legend = () => screen.getByRole("list", { name: "Cost components" }).textContent;
+
+  it("shows the company's own component names, joined with ·", () => {
+    render(<CostMixBar mix={{ llm: 5000, embedding: 3000 }} />);
+    expect(legend()).toBe("llm · embedding");
+  });
+
+  it("keeps Aurva's four voice labels", () => {
+    render(<CostMixBar mix={{ stt: 1, llm: 2, tts: 3, telephony: 4 }} />);
+    expect(legend()).toBe("STT · LLM · TTS · Telephony");
+  });
+
+  it("colours the first four by index and groups the rest as Other", () => {
+    const parts = mixParts({ a: 1, b: 1, c: 1, d: 1, e: 2, f: 3 });
+    expect(parts.map((p) => [p.label, p.slot])).toEqual([["a", 1], ["b", 2], ["c", 3], ["d", 4], ["Other", 5]]);
+    const { container } = render(<CostMixBar mix={{ a: 1, b: 1, c: 1, d: 1, e: 2, f: 3 }} />);
+    const widths = [...container.querySelectorAll<HTMLElement>(".mseg")].map((el) => el.style.width);
+    expect(widths).toHaveLength(5);
+    expect(parseFloat(widths[4])).toBeCloseTo((5 / 9) * 100, 2);
+  });
+});
+
+describe("MathCard per unit", () => {
+  it("prices with the unit suffix", () => {
+    const view = unitFromSpec({ unit: "tokens", per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" });
+    render(<MathCard view={view} costMicrosPerMin={8000} floorBps={2500} minPriceMicrosPerMin={10667} priceMicrosPerMin={12000} marginBps={3333} />);
+    expect(screen.getByText("$0.012/1K tokens")).toBeTruthy();
+    expect(screen.getByText("$0.008/1K tokens")).toBeTruthy();
   });
 });

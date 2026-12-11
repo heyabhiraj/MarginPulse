@@ -25,6 +25,7 @@ import {
 } from "../../../../lib/api";
 import { int, pct, pctCompact } from "../../../../lib/format";
 import { feeLine, tierLine } from "../../../../lib/plans";
+import { shortUnit, unitFromSpec, type UnitView } from "../../../../lib/units";
 import type {
   Deal,
   DealKind,
@@ -146,6 +147,7 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
   const deals = usePoll(listDeals, DEALS_POLL_MS);
   const plans = usePoll(getPlans, PLANS_POLL_MS);
   const refreshDeals = deals.refresh;
+  const view = unitFromSpec(margin.data?.unit);
 
   const show = useCallback(
     (o: Outcome) =>
@@ -316,6 +318,7 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
           ref={pendingHeading}
           deals={deals.data?.pending}
           user={user}
+          view={view}
           loading={deals.loading}
           errorText={dealsError}
           onApprove={openApprove}
@@ -331,6 +334,7 @@ export function DealDesk({ initialCustomer, initialKind }: DealDeskProps) {
         />
       </div>
       <ApproveDialog
+        view={view}
         key={approving?.id ?? "closed"}
         deal={approving}
         busy={approveBusy}
@@ -357,24 +361,22 @@ type RequestFormProps = {
   onSubmitted(): void;
 };
 
-const KIND_OPTIONS: SegmentOption<DealKind>[] = [
-  { value: "discount", label: "Discount" },
-  { value: "reprice", label: "Change plan" },
-];
+const DISCOUNT_OPTION: SegmentOption<DealKind> = { value: "discount", label: "Discount" };
+const CHANGE_PLAN_OPTION: SegmentOption<DealKind> = { value: "reprice", label: "Change plan" };
 const DURATION_OPTIONS: SegmentOption<DiscountDuration>[] = [
   { value: "once", label: "Next invoice only" },
   { value: "forever", label: "Every invoice" },
 ];
 
 /** A plan option: name (+ "Current"), its tiers in words and the platform fee (UX spec F2: "each plan shows its tiers"). */
-function planLabel(plan: Plan, current: boolean): ReactNode {
+function planLabel(plan: Plan, current: boolean, view: UnitView): ReactNode {
   return (
     <>
       <span className="po-head">
         <span className="po-name">{plan.name}</span>
         {current ? <span className="tag">Current</span> : null}
       </span>
-      <span className="po-tiers">{tierLine(plan.tiers)}</span>
+      <span className="po-tiers">{tierLine(plan.tiers, view)}</span>
       <span className="po-fee">{feeLine(plan)}</span>
     </>
   );
@@ -382,6 +384,9 @@ function planLabel(plan: Plan, current: boolean): ReactNode {
 
 function RequestForm({ data, plans: planList, plansError, user, initialCustomer, initialKind, show, onSubmitted }: RequestFormProps) {
   const { customers, policy } = data;
+  const view = unitFromSpec(data.unit);
+  // A plan change needs somewhere to go: with fewer than two plans (once they are loaded) only discounts are offered.
+  const canChangePlan = !planList || planList.length >= 2;
   const plans = (planList ?? []).map((p) => p.plan_key);
   const nameOf = (key: string) => planList?.find((p) => p.plan_key === key)?.name ?? planName(key);
   const ids = useId();
@@ -389,7 +394,8 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
   const kindRef = useRef<HTMLDivElement>(null);
 
   const [pickedCustomer, setPickedCustomer] = useState<string | null>(initialCustomer);
-  const [kind, setKind] = useState<DealKind>(initialKind === "reprice" ? "reprice" : "discount");
+  const [requestedKind, setKind] = useState<DealKind>(initialKind === "reprice" ? "reprice" : "discount");
+  const kind: DealKind = canChangePlan ? requestedKind : "discount";
   const [percent, setPercent] = useState("");
   const [touched, setTouched] = useState(false);
   const [duration, setDuration] = useState<DiscountDuration>("once");
@@ -552,7 +558,14 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
           </div>
 
           <div className="field" ref={kindRef}>
-            <SegmentedControl<DealKind> label="Request type" value={kind} options={KIND_OPTIONS} onChange={setKind} block />
+            <SegmentedControl<DealKind>
+              label="Request type"
+              value={kind}
+              options={canChangePlan ? [DISCOUNT_OPTION, CHANGE_PLAN_OPTION] : [DISCOUNT_OPTION]}
+              onChange={setKind}
+              block
+            />
+            {canChangePlan ? null : <p className="help">Add a second plan to offer plan changes.</p>}
           </div>
 
           {kind === "discount" ? (
@@ -621,7 +634,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
                   onChange={setPickedPlan}
                   options={planList.map((p) => ({
                     value: p.plan_key,
-                    label: planLabel(p, p.plan_key === customer.plan_key),
+                    label: planLabel(p, p.plan_key === customer.plan_key, view),
                     disabled: p.plan_key === customer.plan_key,
                     disabledReason: `${customer.name} is already on ${p.name}.`,
                   }))}
@@ -665,6 +678,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
       </section>
 
       <VerdictPanel
+        view={view}
         customers={customers}
         floorBps={policy.floor_bps}
         mode={policy.enforcement_mode}
@@ -673,7 +687,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
         busy={busy}
         duration={duration}
         done={isDone ? done!.deal : null}
-        onTryPlan={kind === "discount" ? tryPlan : undefined}
+        onTryPlan={kind === "discount" && canChangePlan ? tryPlan : undefined}
         onRetry={live.retry}
       />
       <div id="deal-announcer" className="sr-only" aria-live="polite" aria-atomic="true">
@@ -686,6 +700,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
 // --- verdict panel ----------------------------------------------------------------------------------------
 
 type VerdictPanelProps = {
+  view: UnitView;
   customers: MarginSnapshot[];
   floorBps: number;
   mode: MarginList["policy"]["enforcement_mode"];
@@ -737,7 +752,7 @@ function DoneNote({ deal }: { deal: Deal }) {
   return null;
 }
 
-function VerdictPanel({ customers, floorBps, mode, evaluation, idleText, busy, duration, done, onTryPlan, onRetry }: VerdictPanelProps) {
+function VerdictPanel({ view, customers, floorBps, mode, evaluation, idleText, busy, duration, done, onTryPlan, onRetry }: VerdictPanelProps) {
   if (!evaluation || idleText) {
     return (
       <VerdictCard
@@ -800,13 +815,14 @@ function VerdictPanel({ customers, floorBps, mode, evaluation, idleText, busy, d
         </div>
       ) : null}
       <MathCard
+        view={view}
         costMicrosPerMin={d.cost_micros_per_min}
         basis={{ source: d.basis_source, minutes: d.volume_minutes }}
         floorBps={floorBps}
         minPriceMicrosPerMin={d.min_price_micros_per_min}
         priceMicrosPerMin={d.price_micros_per_min}
         priceLabel={req.kind === "discount" ? "Price after discount" : "Price after change"}
-        priceHint={`at ${int(d.volume_minutes)} min (30-day volume)`}
+        priceHint={`at ${int(d.volume_minutes)} ${shortUnit(view)} (30-day volume)`}
         marginBps={d.margin_bps_after}
         marginHint={evCustomer?.margin_bps != null ? `now ${pct(evCustomer.margin_bps)}` : undefined}
         status={d.allowed ? undefined : "below_floor"}

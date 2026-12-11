@@ -11,13 +11,14 @@ import { Icon } from "../../../../components/Icon";
 import { SegmentedControl, type SegmentOption } from "../../../../components/SegmentedControl";
 import { useToast } from "../../../../components/Toast";
 import { TeamCard } from "./TeamCard";
-import { getPlans, getSetupStatus, setMode, syncStripe, toApiError } from "../../../../lib/api";
+import { getMarginCustomers, getPlans, getSetupStatus, setMode, syncStripe, toApiError } from "../../../../lib/api";
 import { feeLine, tierLine } from "../../../../lib/plans";
 import type { EnforcementMode, Plan, SetupCheck, SetupStatus } from "../../../../lib/types";
+import { unitOf, type UnitView } from "../../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../../lib/usePoll";
 import { isFinanceAdmin, useCurrentUser } from "../../../../lib/useCurrentUser";
 import { MODE_COPY, allOk, checksFor, formatDuration, policyLine } from "./model";
-import { CUSTOMER_NOTE, SNIPPETS } from "./snippets";
+import { CUSTOMER_NOTE, SNIPPETS, usageSnippets } from "./snippets";
 
 /** Live checks refresh often enough that "First call received" turns green while the engineer watches (UX F4). */
 const STATUS_POLL_MS = 3000;
@@ -88,14 +89,14 @@ function SetupStep({
   );
 }
 
-function PlanTiers({ plans }: { plans: Plan[] | undefined }) {
+function PlanTiers({ plans, view }: { plans: Plan[] | undefined; view: UnitView }) {
   if (!plans?.length) return null;
   return (
     <div className="tier-mini">
       {plans.map((plan) => (
         <div key={plan.plan_key}>
           <strong>{plan.name}</strong>
-          <span>{tierLine(plan.tiers)}</span>
+          <span>{tierLine(plan.tiers, view)}</span>
           <span>{feeLine(plan)}</span>
         </div>
       ))}
@@ -131,6 +132,11 @@ export function SetupScreen() {
   const finance = isFinanceAdmin(user);
   const status = usePoll(getSetupStatus, STATUS_POLL_MS);
   const plans = usePoll(getPlans, PLANS_POLL_MS);
+  // A self-serve company sends usage events in its own unit; Aurva keeps the call-record snippets (byte-identical).
+  const selfServe = user?.tenant?.source === "self_serve";
+  const view = unitOf(user);
+  const customers = usePoll(getMarginCustomers, 30_000, selfServe);
+  const [occurredAt] = useState(() => new Date().toISOString());
   const ids = useId();
   const modeGateId = `${ids}-mode-gate`;
   const importGateId = `${ids}-import-gate`;
@@ -282,7 +288,7 @@ export function SetupScreen() {
             }
           >
             <CheckList checks={step2} />
-            <PlanTiers plans={plans.data?.plans} />
+            <PlanTiers plans={plans.data?.plans} view={view} />
             {finance ? (
               <p className="step-note">Links subscriptions already on these plans in Stripe to contact centers here.</p>
             ) : (
@@ -293,7 +299,7 @@ export function SetupScreen() {
             )}
           </SetupStep>
 
-          <SetupStep n={3} title="Send your first call" done={Boolean(firstCall?.ok)}>
+          <SetupStep n={3} title={selfServe ? "Send your first usage" : "Send your first call"} done={Boolean(firstCall?.ok)}>
             <CheckList checks={step3} />
             {firstCall?.ok ? (
               <Link className="step-link" href="/dashboard">
@@ -301,15 +307,37 @@ export function SetupScreen() {
                 <Icon name="arrowR" />
               </Link>
             ) : null}
-            <CodeTabs snippets={SNIPPETS} label="Snippet language" />
+            <CodeTabs
+              snippets={
+                selfServe
+                  ? usageSnippets({
+                      view,
+                      customerRef: customers.data?.customers[0]?.external_ref ?? "your_customer_ref",
+                      occurredAt,
+                    })
+                  : SNIPPETS
+              }
+              label="Snippet language"
+            />
             <p className="key-row">
               <span>{withCode(CUSTOMER_NOTE)}</span>
+              {selfServe ? (
+                <span>{withCode(`\`quantity\` is in ${view.unit === "minutes" ? "seconds" : view.plural}; \`costs\` are your own cost components in USD.`)}</span>
+              ) : null}
               <span>
                 Put your API key in <code>X-API-Key</code>. Create one under{" "}
                 <Link href="/dashboard/import">Quick check (CSV) → API keys</Link>; the full key is shown once.
               </span>
               <span>
-                Idempotent on <code>call_id</code> — resending is safe.
+                {selfServe ? (
+                  <>
+                    Idempotent on <code>event_id</code> — resending is safe.
+                  </>
+                ) : (
+                  <>
+                    Idempotent on <code>call_id</code> — resending is safe.
+                  </>
+                )}
               </span>
             </p>
           </SetupStep>

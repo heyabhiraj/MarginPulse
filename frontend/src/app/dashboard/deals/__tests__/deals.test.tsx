@@ -1067,21 +1067,32 @@ describe("Deal Desk polish (Task 19/21 minors)", () => {
     expect(callsTo(api, "POST /api/v1/deals/deal_9/override-request")).toHaveLength(0);
   });
 
-  it("says no plans are set up yet when /plans returns none (not 'already on the only plan')", async () => {
+  it("with no plans there is no Change plan option, and a plan-change link falls back to a discount", async () => {
     const api = mockApi(routes({ [PLANS]: { body: { plans: [] } } }));
     await renderPage("?customer=ec_bluefin&kind=reprice");
     await advance(300);
 
-    expect(screen.getByText("No plans are set up yet.")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Change plan" })).toBeNull();
+    expect(screen.getByText("Add a second plan to offer plan changes.")).toBeTruthy();
     expect(screen.queryByText(/already on the only plan/)).toBeNull();
     expect(callsTo(api, EVALUATE)).toHaveLength(0);
   });
 
-  it("still says the customer is on the only plan when that is the one plan there is", async () => {
+  it("with one plan Change plan is hidden and the sentence says why", async () => {
     mockApi(routes({ [PLANS]: { body: { plans: [STANDARD_PLAN] } } }));
     await renderPage("?customer=ec_bluefin&kind=reprice");
     await advance(300);
-    expect(screen.getByText("Bluefin Health is already on the only plan.")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Change plan" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Discount" })).toBeTruthy();
+    expect(screen.getByText("Add a second plan to offer plan changes.")).toBeTruthy();
+  });
+
+  it("with two plans Change plan is offered and there is no sentence", async () => {
+    mockApi(routes({}));
+    await renderPage();
+    await advance(300);
+    expect(screen.getByRole("radio", { name: "Change plan" })).toBeTruthy();
+    expect(screen.queryByText("Add a second plan to offer plan changes.")).toBeNull();
   });
 });
 

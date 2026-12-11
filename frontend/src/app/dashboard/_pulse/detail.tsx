@@ -5,15 +5,16 @@ import Link from "next/link";
 import "./pulse.css";
 import { Actor } from "../../../components/Actor";
 import { useCrumb } from "../../../components/AppShell";
-import { COST_COMPONENTS, CostMixBar } from "../../../components/CostMixBar";
+import { CostMixBar, mixParts, partValue } from "../../../components/CostMixBar";
 import { EmptyState } from "../../../components/EmptyState";
 import { Icon } from "../../../components/Icon";
 import { MarginBar } from "../../../components/MarginBar";
 import { MathCard } from "../../../components/MathCard";
 import { StatusPill } from "../../../components/StatusPill";
 import { getMarginCustomer } from "../../../lib/api";
-import { clock, day, dayYear, int, timeTitle, usd, usdPerMin } from "../../../lib/format";
+import { clock, day, dayYear, int, timeTitle, usd, usdPerUnit } from "../../../lib/format";
 import type { MarginDetail, MarginStatus } from "../../../lib/types";
+import { pricePer, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
@@ -30,7 +31,7 @@ const WHY: Record<MarginStatus, string> = {
 
 // --- sections ---------------------------------------------------------------------------------------------
 
-function WhyCard({ detail, floorBps }: { detail: MarginDetail; floorBps: number }) {
+function WhyCard({ detail, floorBps, view }: { detail: MarginDetail; floorBps: number; view: UnitView }) {
   const { basis } = detail;
   return (
     <section className="card" aria-labelledby="why-title">
@@ -43,12 +44,13 @@ function WhyCard({ detail, floorBps }: { detail: MarginDetail; floorBps: number 
           <MarginBar marginBps={detail.margin_bps} floorBps={floorBps} size="lg" labeled />
         </div>
         <MathCard
+          view={view}
           costMicrosPerMin={basis.micros_per_min}
           basis={basis}
           floorBps={floorBps}
           minPriceMicrosPerMin={detail.min_price_micros_per_min}
           priceMicrosPerMin={detail.price_micros_per_min}
-          priceHint={detail.minutes ? "platform fee + tiers at this volume" : "no billable minutes yet"}
+          priceHint={detail.minutes ? "platform fee + tiers at this volume" : `no billable ${view.plural} yet`}
           marginBps={detail.margin_bps}
           status={detail.status}
         />
@@ -56,8 +58,8 @@ function WhyCard({ detail, floorBps }: { detail: MarginDetail; floorBps: number 
           <div className="strip info math-note">
             <Icon name="info" />
             <p>
-              Not enough call history for {detail.name} ({int(basis.minutes)} min). Using your default cost of{" "}
-              {usdPerMin(basis.micros_per_min)}/min.
+              Not enough call history for {detail.name} ({int(basis.minutes)} {shortUnit(view)}). Using your default cost of{" "}
+              {usdPerUnit(basis.micros_per_min, view.unit)}{view.suffix}.
             </p>
           </div>
         ) : null}
@@ -67,18 +69,20 @@ function WhyCard({ detail, floorBps }: { detail: MarginDetail; floorBps: number 
 }
 
 /** The accessible table view of the cost-mix chart (UX spec S2). */
-function CostCard({ detail }: { detail: MarginDetail }) {
+function CostCard({ detail, view }: { detail: MarginDetail; view: UnitView }) {
+  const per = pricePer(view);
   const mix = detail.cost_mix_micros_per_min;
   const total = mixTotal(mix);
   // Shares by largest remainder so they add up to the 100% in the Total row; the total cost per minute is the
   // API's own figure (each component is floor-divided on the server, so their sum can be a few micros lower).
   const shares = mixShares(mix);
   const totalMicros = detail.cost_micros_per_min ?? total;
+  const parts = mixParts(mix);
   return (
     <section className="card" aria-labelledby="cost-title">
       <div className="card-head">
         <div>
-          <h2 id="cost-title">Cost per minute</h2>
+          <h2 id="cost-title">Cost per {per}</h2>
           <p>This period, by component</p>
         </div>
       </div>
@@ -87,33 +91,33 @@ function CostCard({ detail }: { detail: MarginDetail }) {
       ) : (
         <>
           <div className="card-body cost-mix-one">
-            <CostMixBar mix={mix} name={detail.name} />
+            <CostMixBar mix={mix} name={detail.name} view={view} />
           </div>
           <div className="table-wrap">
             <table className="dt ctable">
-              <caption className="sr-only">Cost per minute by component for {detail.name}</caption>
+              <caption className="sr-only">Cost per {per} by component for {detail.name}</caption>
               <thead>
                 <tr>
                   <th scope="col">Component</th>
-                  <th scope="col" className="r">$/min</th>
+                  <th scope="col" className="r">${view.suffix}</th>
                   <th scope="col" className="r">Share</th>
                 </tr>
               </thead>
               <tbody>
-                {COST_COMPONENTS.map((k) => (
+                {parts.map((k) => (
                   <tr key={k.key}>
                     <th scope="row">
                       <span className={`sw s${k.slot}`} aria-hidden="true" />
                       {k.label}
                     </th>
-                    <td className="r num">{usdPerMin(mix[k.key])}</td>
+                    <td className="r num">{usdPerUnit(partValue(mix, k, parts), view.unit)}</td>
                     <td className="r num">{shares[k.key]}%</td>
                   </tr>
                 ))}
                 <tr className="total">
                   <th scope="row">Total</th>
                   <td className="r num">
-                    <strong>{usdPerMin(totalMicros)}</strong>
+                    <strong>{usdPerUnit(totalMicros, view.unit)}</strong>
                   </td>
                   <td className="r num">100%</td>
                 </tr>
@@ -126,14 +130,14 @@ function CostCard({ detail }: { detail: MarginDetail }) {
   );
 }
 
-function RecentCalls({ detail }: { detail: MarginDetail }) {
+function RecentCalls({ detail, view }: { detail: MarginDetail; view: UnitView }) {
   const calls = detail.recent_calls;
   return (
     <section className="card" aria-labelledby="calls-title">
       <div className="card-head">
         <div>
           <h2 id="calls-title">Recent calls ({calls.length})</h2>
-          <p>call_id · started · duration · billable min · cost</p>
+          <p>call_id · started · duration · billable {shortUnit(view)} · cost</p>
         </div>
       </div>
       {calls.length ? (
@@ -145,7 +149,7 @@ function RecentCalls({ detail }: { detail: MarginDetail }) {
                 <th scope="col">call_id</th>
                 <th scope="col">Started</th>
                 <th scope="col" className="r">Duration</th>
-                <th scope="col" className="r">Billable min</th>
+                <th scope="col" className="r">Billable {shortUnit(view)}</th>
                 <th scope="col" className="r">Cost</th>
               </tr>
             </thead>
@@ -304,6 +308,7 @@ export function CustomerDetail({ id }: { id: string }) {
   }
 
   const detail = data;
+  const view = unitFromSpec(detail.unit);
   const { policy } = detail;
   const below = detail.status === "below_floor";
   const stripeId = detail.stripe_customer_id;
@@ -360,11 +365,11 @@ export function CustomerDetail({ id }: { id: string }) {
       </div>
       <div className="cust">
         <div className="cust-grid">
-          <WhyCard detail={detail} floorBps={policy.floor_bps} />
-          <CostCard detail={detail} />
+          <WhyCard detail={detail} floorBps={policy.floor_bps} view={view} />
+          <CostCard detail={detail} view={view} />
         </div>
         <div className="cust-grid">
-          <RecentCalls detail={detail} />
+          <RecentCalls detail={detail} view={view} />
           <DealHistory detail={detail} />
         </div>
       </div>
