@@ -30,6 +30,7 @@ from app.deps import authenticate, require_dashboard_user, session_user
 from app.database import SessionLocal, get_db
 from app.gateways import get_platform_gateway
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
+from app.routers import accounts as accounts_router
 from app.routers import calls as calls_router
 from app.routers import audit as audit_router
 from app.routers import deals as deals_router
@@ -38,7 +39,7 @@ from app.routers import invoices as invoices_router
 from app.routers import margin as margin_router
 from app.routers import setup as setup_router
 from app.stripe_gateway import StripeGateway
-from app.tenants import ensure_tenant
+from app.tenants import ensure_tenant, tenant_summary
 from app.webhooks import apply_legacy_billing, handle_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
@@ -110,6 +111,9 @@ app.add_middleware(
 )
 
 
+LOGIN_LIMITED_ROUTES = {("POST", "/api/v1/auth/login"), ("POST", "/api/v1/auth/register"), ("POST", "/api/v1/team")}
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     global last_rate_cleanup
@@ -129,6 +133,8 @@ async def request_context(request: Request, call_next):
                     APIKey.revoked_at.is_(None),
                 ))
                 principal = api_key.customer_id if api_key else None
+            if request.url.path == "/api/v1/auth/register":
+                principal = None  # a fresh tenant's cookie must not reset the bucket; limit registration per client address
             client_hash = hashlib.sha256((f"tenant:{principal}" if principal else f"ip:{client}").encode("utf-8")).hexdigest()
             request_count = increment_rate_limit_bucket(db, client_hash, current_window)
             now = time.time()
@@ -136,7 +142,7 @@ async def request_context(request: Request, call_next):
                 db.execute(delete(APIRateLimitBucket).where(APIRateLimitBucket.window_start < current_window - 2))
                 last_rate_cleanup = now
             db.commit()
-        limit = settings.login_rate_limit_per_minute if request.url.path == "/api/v1/auth/login" else settings.rate_limit_per_minute
+        limit = settings.login_rate_limit_per_minute if (request.method, request.url.path) in LOGIN_LIMITED_ROUTES else settings.rate_limit_per_minute
         if request_count > limit:
             return JSONResponse(
                 status_code=429,
@@ -185,6 +191,7 @@ def decode_result(event: UsageEvent) -> dict:
     return json.loads(event.result_json)
 
 
+app.include_router(accounts_router.router)
 app.include_router(calls_router.router)
 app.include_router(margin_router.router)
 app.include_router(deals_router.router)
@@ -199,11 +206,8 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/api/v1/auth/login")
-def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
-    user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
-    if not user or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+def login_response(user: DashboardUser) -> JSONResponse:
+    """The login body plus the session cookie; shared by login and register."""
     session_token = create_dashboard_session(user.customer_id, user.session_version, user.id)
     result = JSONResponse({"user": {"email": user.email, "customer_id": user.customer_id}})
     result.set_cookie(
@@ -213,12 +217,21 @@ def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
     return result
 
 
+@app.post("/api/v1/auth/login")
+def dashboard_login(body: DashboardLoginRequest, db: Session = Depends(get_db)):
+    user = db.scalar(select(DashboardUser).where(DashboardUser.email == body.email.strip().lower()))
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return login_response(user)
+
+
 @app.get("/api/v1/auth/me")
 def dashboard_identity(request: Request, db: Session = Depends(get_db)):
     user = session_user(request, db)
     if not user:
         raise HTTPException(status_code=401, detail="Dashboard session is no longer valid")
-    return {"email": user.email, "customer_id": user.customer_id, "role": user.role}
+    return {"email": user.email, "customer_id": user.customer_id, "role": user.role,
+            "tenant": tenant_summary(db, user.customer_id)}
 
 
 @app.post("/api/v1/auth/logout")

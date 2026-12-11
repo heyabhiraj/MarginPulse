@@ -18,7 +18,7 @@ KIND_PREFIXES = {
     "decisions": ("deal.",),
     "invoices": ("invoice.",),
     "calls": ("calls.", "meter.", "demo."),
-    "settings": ("policy.", "checkout.", "customer."),
+    "settings": ("policy.", "checkout.", "customer.", "tenant.", "team.", "stripe.", "plan."),
 }
 
 

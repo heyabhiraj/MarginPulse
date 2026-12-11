@@ -5,6 +5,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.billing import hash_api_key
 from app.database import get_db
 from app.models import APIKey, DashboardUser
@@ -87,3 +88,11 @@ def require_finance_admin(principal: Principal = Depends(require_session)) -> Pr
     if principal.role != "finance_admin":
         raise HTTPException(status_code=403, detail="Only finance admins can do this")
     return principal
+
+
+def require_feature(name: str):
+    """Dependency factory: the route answers 404 while the feature flag is off."""
+    def dependency() -> None:
+        if not getattr(settings, f"feature_{name}", False):
+            raise HTTPException(status_code=404, detail="Not found")
+    return dependency
