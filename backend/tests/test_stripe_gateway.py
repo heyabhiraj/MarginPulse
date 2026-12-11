@@ -415,3 +415,29 @@ def test_checkout_session_collects_address_and_omits_metered_quantity(client, gw
     assert params["mode"] == "subscription" and params["billing_address_collection"] == "required"
     assert params["line_items"] == [{"price": "price_platform", "quantity": 1}, {"price": "price_std"}]
     assert params["metadata"] == {"a": "b"}
+
+
+# --- event pull (spike T0 Q6) ---------------------------------------------------------------------------------
+
+def test_list_events_since_collects_pages_then_reverses(client, gw):
+    e5, e4, e3 = ({"id": f"e{n}", "type": "invoice.created", "created": 100 + n} for n in (5, 4, 3))
+    client.v1.events.list.side_effect = [{"data": [e5, e4], "has_more": True},
+                                         {"data": [e3], "has_more": False}]
+    assert gw.list_events_since(created_gte=100, types=stripe_gateway.PULLED_EVENT_TYPES) == [e3, e4, e5]
+    first, second = (c.args[0] for c in client.v1.events.list.call_args_list)
+    assert first == {"created": {"gte": 100}, "types": list(stripe_gateway.PULLED_EVENT_TYPES), "limit": 100}
+    assert "starting_after" not in first
+    assert second == {**first, "starting_after": "e4"}
+
+
+def test_list_events_since_stops_on_an_empty_page(client, gw):
+    client.v1.events.list.side_effect = [{"data": [], "has_more": True}]
+    assert gw.list_events_since(created_gte=1, types=["invoice.created"]) == []
+    assert client.v1.events.list.call_count == 1
+
+
+def test_pulled_event_types_fit_stripe_limit():
+    assert len(stripe_gateway.PULLED_EVENT_TYPES) <= 20
+    assert len(set(stripe_gateway.PULLED_EVENT_TYPES)) == len(stripe_gateway.PULLED_EVENT_TYPES)
+    assert {"invoice.created", "checkout.session.completed", "customer.subscription.updated",
+            "billing.alert.triggered"} <= set(stripe_gateway.PULLED_EVENT_TYPES)

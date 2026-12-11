@@ -6,6 +6,7 @@ module that imports `stripe`. Field paths follow the 2025-11-17.clover API shape
 
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Protocol
@@ -27,6 +28,15 @@ class AccountUnavailable(Exception):
 
 class DuplicateMeterEvent(Exception):
     """Stripe already holds a meter event with this identifier (ruling R-26: the earlier send succeeded)."""
+
+
+# Event types a self-serve tenant's worker pulls (self-serve spec §3). Stripe accepts at most 20 per call (spike T0 Q6).
+PULLED_EVENT_TYPES = (
+    "invoice.created", "invoice.paid", "invoice.payment_succeeded", "invoice.payment_failed", "invoice.finalized",
+    "checkout.session.completed",
+    "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
+    "billing.alert.triggered",
+)
 
 
 def is_stripe_error(exc: BaseException) -> bool:
@@ -91,6 +101,7 @@ class StripeGateway(Protocol):
     def add_invoice_item(self, *, customer: str, invoice_id: str, amount_cents: int, description: str, metadata: dict, idempotency_key: str) -> str: ...
     def finalize_and_pay(self, invoice_id: str) -> InvoiceInfo: ...
     def create_checkout_session(self, *, price_ids: list[str], metered_price_ids: list[str], success_url: str, cancel_url: str, metadata: dict) -> str: ...
+    def list_events_since(self, *, created_gte: int, types: Sequence[str]) -> list[dict]: ...  # oldest first
 
 
 
@@ -422,6 +433,25 @@ class LiveStripeGateway:
             "billing_address_collection": "required",
             "name_collection": {"business": {"enabled": True}},
         })["url"]
+
+    # events
+    def list_events_since(self, *, created_gte: int, types: Sequence[str]) -> list[dict]:
+        """Every event of `types` created at or after `created_gte`, oldest first.
+
+        Stripe lists events newest first and pages to older ones with `starting_after` (spike T0 Q6), so all pages
+        are collected and the whole list is reversed. Pulled events carry the account's default API version, not the
+        pinned one (spike T0 Q3): callers read only ids, `customer`, `metadata` and alert fields from them.
+        """
+        params: dict = {"created": {"gte": int(created_gte)}, "types": list(types), "limit": 100}
+        collected: list = []
+        while True:
+            page = self._v1.events.list(params)
+            data = list(page["data"])
+            collected.extend(data)
+            if not page.get("has_more") or not data:
+                break
+            params = {**params, "starting_after": data[-1]["id"]}
+        return collected[::-1]
 
 
 @lru_cache(maxsize=64)

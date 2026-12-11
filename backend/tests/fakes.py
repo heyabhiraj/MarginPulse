@@ -24,6 +24,7 @@ class FakeStripeGateway:
         self.account: dict = {"id": "acct_test", "name": "Test account", "livemode": False}
         self.account_error: Exception | None = None
         self.access_error: Exception | None = None
+        self.events: list[dict] = []  # Stripe events of this account, in the order they were added
         self._n: dict[str, int] = {}
 
     def _next(self, prefix: str) -> str:
@@ -52,6 +53,11 @@ class FakeStripeGateway:
                                period_start=period_start, period_end=period_end, test_clock=test_clock)
         self.subscriptions[id] = sub
         return sub
+
+    def add_event(self, id, type, created, obj) -> dict:
+        event = {"id": id, "object": "event", "type": type, "created": created, "data": {"object": obj}}
+        self.events.append(event)
+        return event
 
     # Protocol
     def account_summary(self) -> dict:
@@ -189,6 +195,13 @@ class FakeStripeGateway:
         self._record("create_checkout_session", price_ids=price_ids, metered_price_ids=metered_price_ids,
                      success_url=success_url, cancel_url=cancel_url, metadata=metadata)
         return f"https://checkout.stripe.com/c/pay/{self._next('cs')}"
+
+    def list_events_since(self, *, created_gte, types) -> list[dict]:
+        """Matching events oldest first: by `created`, then insertion order (the live gateway's reversed listing)."""
+        self._record("list_events_since", created_gte=created_gte, types=list(types))
+        wanted = set(types)
+        return sorted((e for e in self.events if e["created"] >= created_gte and e["type"] in wanted),
+                      key=lambda e: e["created"])
 
 
 def kwargs_of(fake: FakeStripeGateway, method: str) -> dict:

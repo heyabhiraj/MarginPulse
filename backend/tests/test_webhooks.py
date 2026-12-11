@@ -163,13 +163,13 @@ def test_failing_handler_returns_500_and_retry_is_processed(api, db, db_engine, 
         calls.append(1)
         raise RuntimeError("stripe down")
 
-    monkeypatch.setattr("app.main.handle_event", boom)
+    monkeypatch.setattr("app.webhooks.handle_event", boom)
     from fastapi.testclient import TestClient
     client = TestClient(api.app, raise_server_exceptions=False, client=("hook-test", 1))
     r = client.post("/api/v1/billing/webhook", headers={"Stripe-Signature": "t"}, content=b"{}")
     assert r.status_code == 500
     assert db.scalar(select(func.count()).select_from(BillingEvent)) == 0
-    monkeypatch.setattr("app.main.handle_event", lambda *a, **k: calls.append(2) or "ignored")
+    monkeypatch.setattr("app.webhooks.handle_event", lambda *a, **k: calls.append(2) or "ignored")
     r = client.post("/api/v1/billing/webhook", headers={"Stripe-Signature": "t"}, content=b"{}")
     assert r.status_code == 200 and r.json()["duplicate"] is False and calls == [1, 2]
     assert db.scalar(select(func.count()).select_from(BillingEvent)) == 1

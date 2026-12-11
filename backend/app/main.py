@@ -43,7 +43,7 @@ from app.routers import usage as usage_router
 from app.routers import stripe_connection as stripe_connection_router
 from app.stripe_gateway import StripeGateway
 from app.tenants import ensure_tenant, tenant_summary
-from app.webhooks import apply_legacy_billing, handle_event
+from app.webhooks import DUPLICATE, FOREIGN, process_event
 from app.schemas import APIKeyCreateRequest, DashboardLoginRequest, LeakageReportRequest, PricingSimulationRequest
 from app.security import SESSION_MAX_AGE, create_dashboard_session, hash_password, verify_dashboard_session, verify_password
 
@@ -546,40 +546,15 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         event = stripe.Webhook.construct_event(await request.body(), stripe_signature, settings.stripe_webhook_secret)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature or payload") from exc
-    if db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == event["id"])):
-        return {"received": True, "duplicate": True}
-    data = event.get("data", {}).get("object", {})
-    customer = data.get("metadata", {}).get("customer_id")
-    stripe_customer_id = data.get("customer")
-    if not customer and stripe_customer_id:
-        linked_customer = db.scalar(select(StripeCustomer).where(StripeCustomer.stripe_customer_id == stripe_customer_id))
-        customer = linked_customer.customer_id if linked_customer else None
-    event_type = event["type"]
-    snapshot_fields = (
-        "id", "status", "number", "currency", "amount_paid", "amount_due",
-        "hosted_invoice_url", "invoice_pdf", "current_period_end", "period_end",
-    )
-    snapshot = {field: data[field] for field in snapshot_fields if field in data}
-    if gateway is not None:
-        try:
-            handle_event(db, gateway, event, now=int(time.time()))
-        except Exception:
-            db.rollback()  # no BillingEvent row: Stripe's retry must be processed, not deduplicated
-            logger.exception("Stripe event %s could not be handled", event["id"])
-            raise HTTPException(status_code=500, detail="Stripe event could not be processed")
-    db.add(BillingEvent(
-        stripe_event_id=event["id"], event_type=event_type, customer_id=customer,
-        status=str(data.get("status") or ("paid" if event_type in ("invoice.paid", "invoice.payment_succeeded") else "payment_failed" if event_type == "invoice.payment_failed" else "received")),
-        data_json=json.dumps(snapshot),
-    ))
-    apply_legacy_billing(db, event, customer)
     try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if db.scalar(select(BillingEvent).where(BillingEvent.stripe_event_id == event["id"])):
-            return {"received": True, "duplicate": True}
-        raise
+        outcome = process_event(db, gateway, event, now=int(time.time()), tenant_id=None)
+    except Exception:
+        logger.exception("Stripe event %s could not be handled", event["id"])
+        raise HTTPException(status_code=500, detail="Stripe event could not be processed")
+    if outcome == DUPLICATE:
+        return {"received": True, "duplicate": True}
+    if outcome == FOREIGN:  # a self-serve tenant's event: its own pull processes it with its own key
+        return {"received": True, "duplicate": False, "deferred": True}
     return {"received": True, "duplicate": False}
 
 

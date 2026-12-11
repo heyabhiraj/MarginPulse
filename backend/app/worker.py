@@ -3,6 +3,8 @@
 Every `settings.worker_interval_seconds` (`tick_all`), for each tenant, on that tenant's own Stripe gateway only
 (self-serve spec §3: a stored key → its own gateway; seeded → the platform key; a self-serve tenant without a
 usable key is skipped, so its usage stays unclaimed and nothing falls back to the platform key):
+0. every `settings.event_pull_seconds`, for a self-serve tenant only: pull its Stripe events
+   (`event_pull.pull_tenant_events`; seeded tenants receive theirs through the platform webhook);
 1. meter delivery of that tenant's usage to its meter event name (`metering.run_metering_tick`);
 2. every `settings.verification_recheck_seconds`: that tenant's `verification.recheck_waiting`, then re-drive its
    invoices MarginPulse already decided to charge (`verified`/`released`) that are still unpaid — after a failed
@@ -31,6 +33,7 @@ from sqlalchemy.orm import Session
 from app import billing, verification
 from app.config import settings
 from app.database import SessionLocal
+from app.event_pull import pull_tenant_events
 from app.gateways import gateway_for_tenant
 from app.metering import run_metering_tick
 from app.models import Call, InvoiceVerification, MeterBatch, Tenant
@@ -129,10 +132,17 @@ def tenant_gateways(db: Session, resolve: Resolve = gateway_for_tenant) -> list[
     return result
 
 
+def _self_serve_ids(db: Session) -> set[str]:
+    return set(db.scalars(select(Tenant.id).where(Tenant.source == "self_serve")))
+
+
 def _tenant_tick(db_factory: Callable[[], Session], tenant_id: str, gateway: StripeGateway, event_name: str, *,
-                 now: int, recheck: bool) -> dict:
+                 now: int, recheck: bool, pull: bool = False) -> dict:
     """One tenant's steps, each in its own session, all on this tenant's gateway and only on this tenant's rows."""
-    result: dict = {"metering": None, "rechecked": 0, "redriven": 0}
+    result: dict = {"pulled": None, "metering": None, "rechecked": 0, "redriven": 0}
+    if pull:
+        result["pulled"] = _step(db_factory, f"event pull [{tenant_id}]", lambda db: asdict(pull_tenant_events(
+            db, gateway, tenant_id=tenant_id, now=now)), None)
     result["metering"] = _step(db_factory, f"metering [{tenant_id}]", lambda db: asdict(run_metering_tick(
         db, gateway, now=now, tenant_id=tenant_id, event_name=event_name)), None)
     if recheck:
@@ -147,15 +157,17 @@ def _tenant_tick(db_factory: Callable[[], Session], tenant_id: str, gateway: Str
     return result
 
 
-def tick_all(db_factory: Callable[[], Session], *, now: int, recheck: bool = True,
+def tick_all(db_factory: Callable[[], Session], *, now: int, recheck: bool = True, pull: bool = True,
              resolve: Resolve = gateway_for_tenant) -> dict:
     """One worker iteration: every servable tenant on its own gateway (one tenant's failure never stops another),
-    then the legacy outbox once. Returns `{"tenants": {id: {metering, rechecked, redriven}}, "legacy_sent": n}`."""
+    then the legacy outbox once. `pull`: also pull each self-serve tenant's Stripe events.
+    Returns `{"tenants": {id: {pulled, metering, rechecked, redriven}}, "legacy_sent": n}`."""
     result: dict = {"tenants": {}, "legacy_sent": 0}
+    pulled_ids = _step(db_factory, "self-serve tenants", _self_serve_ids, set()) if pull else set()
     for tenant_id, gateway, event_name in _step(db_factory, "tenant gateways",
                                                 lambda db: tenant_gateways(db, resolve), []):
         result["tenants"][tenant_id] = _tenant_tick(db_factory, tenant_id, gateway, event_name, now=now,
-                                                    recheck=recheck)
+                                                    recheck=recheck, pull=tenant_id in pulled_ids)
     result["legacy_sent"] = _step(db_factory, "legacy outbox", billing.flush_meter_outbox, 0)
     return result
 
@@ -182,15 +194,19 @@ def tick(db_factory: Callable[[], Session], gateway: StripeGateway | None, *, no
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # PID 1 in a container ignores SIGTERM otherwise
-    log.info("Worker started: tick every %ss, verification recheck every %ss",
-             settings.worker_interval_seconds, settings.verification_recheck_seconds)
+    log.info("Worker started: tick every %ss, verification recheck every %ss, event pull every %ss",
+             settings.worker_interval_seconds, settings.verification_recheck_seconds, settings.event_pull_seconds)
     last_recheck: int | None = None
+    last_pull: int | None = None
     while True:
         now = int(time.time())
         recheck = last_recheck is None or now - last_recheck >= settings.verification_recheck_seconds
         if recheck:
             last_recheck = now
-        tick_all(SessionLocal, now=now, recheck=recheck)
+        pull = last_pull is None or now - last_pull >= settings.event_pull_seconds
+        if pull:
+            last_pull = now
+        tick_all(SessionLocal, now=now, recheck=recheck, pull=pull)
         time.sleep(settings.worker_interval_seconds)
 
 

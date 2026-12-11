@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     worker_interval_seconds: float = Field(default=2.0, gt=0)
     verification_recheck_seconds: int = Field(default=30, gt=0)
     verification_max_wait_seconds: int = Field(default=3000, gt=0)
+    event_pull_seconds: int = Field(default=5, gt=0)  # how often the worker pulls each self-serve tenant's events
     demo_sales_email: str = "sales@aurva.example"
     demo_sales_password: str = Field(default="mp_demo_password_change_me", min_length=12)
     stripe_meter_event_name: str = "marginpulse_usage"
