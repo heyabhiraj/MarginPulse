@@ -1,13 +1,21 @@
+import atexit
 import os
+import shutil
+import tempfile
 
-# Must run before any app import so tests never read the developer's .env.
+# Must run before any app import so tests never read the developer's .env, and never migrate or write the developer's
+# database (the API lifespan auto-migrates and seeds whatever DATABASE_URL points at; the default is the dev DB).
 os.environ["MARGINPULSE_ENV_FILE"] = ""
+_APP_DB_DIR = tempfile.mkdtemp(prefix="marginpulse-tests-")
+atexit.register(shutil.rmtree, _APP_DB_DIR, ignore_errors=True)
+os.environ["DATABASE_URL"] = f"sqlite:///{_APP_DB_DIR}/app.db"
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -19,7 +27,7 @@ from app.config import settings
 from app.database import Base, get_db
 from app.deps import Principal
 from app.main import app
-from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan
+from app.models import APIKey, DashboardUser, EndCustomer, MarginPolicy, PricingPlan, Tenant
 from app.money import Tier, tiers_to_json
 from app.security import hash_password
 from app.stripe_gateway import get_gateway, get_optional_gateway
@@ -28,6 +36,13 @@ from tests.factories import ts
 
 TEST_PASSWORD = "test-password"
 TEST_API_KEY = "aurva-test-key"
+TEST_SECRET_KEY = Fernet.generate_key().decode()
+
+
+@pytest.fixture(autouse=True)
+def secret_key(monkeypatch):
+    monkeypatch.setattr(settings, "marginpulse_secret_key", TEST_SECRET_KEY)
+    return TEST_SECRET_KEY
 
 
 @pytest.fixture()
@@ -59,6 +74,7 @@ def finance_principal():
 @pytest.fixture()
 def tenant(db):
     tid = "aurva"
+    db.add(Tenant(id=tid, name="Aurva Voice", source="seeded", usage_unit="minutes"))
     db.add(MarginPolicy(tenant_id=tid, enforcement_mode="enforce", stripe_meter_id="mtr_test"))
     plans = {
         "standard": PricingPlan(

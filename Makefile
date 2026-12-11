@@ -36,6 +36,7 @@ dev:
 	@mkdir -p $(RUN)
 	@$(LOAD_ENV); \
 	if [ -z "$$STRIPE_SECRET_KEY" ]; then echo "STRIPE_SECRET_KEY missing in .env"; exit 1; fi; \
+	if [ -z "$$MARGINPULSE_SECRET_KEY" ]; then echo "MARGINPULSE_SECRET_KEY missing in .env (see .env.example)"; exit 1; fi; \
 	$(STOP_CMD); \
 	$(PORT_BUSY_CHECK); \
 	secret=$$(STRIPE_API_KEY="$$STRIPE_SECRET_KEY" $(STRIPE) listen --print-secret 2>/dev/null); \

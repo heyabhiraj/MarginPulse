@@ -117,6 +117,7 @@ def test_production_settings_reject_demo_secrets_and_insecure_cookies():
         session_secret="a-production-session-secret-that-is-long-enough",
         cookie_secure=True,
         dashboard_origin="https://dashboard.example",
+        marginpulse_secret_key="production-fernet-key-placeholder",
     )
     assert secure_settings.app_env == "production"
     with pytest.raises(ValidationError, match="AUTO_MIGRATE=false"):

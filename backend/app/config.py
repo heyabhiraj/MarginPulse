@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./marginpulse.db"
     demo_api_key: str = Field(default="mp_demo_key_change_me", min_length=12)
     demo_customer_id: str = "demo"
+    demo_company_name: str = "Aurva Voice"
+    # Fernet key that encrypts stored Stripe keys; rotating it invalidates them (companies must reconnect).
+    marginpulse_secret_key: str | None = Field(default=None, repr=False)
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
     stripe_price_id: str | None = None
@@ -74,6 +77,8 @@ class Settings(BaseSettings):
                 raise ValueError("Production requires PostgreSQL with a non-default database password")
             if self.auto_migrate:
                 raise ValueError("Production requires AUTO_MIGRATE=false; run migrations as a deployment step")
+            if not self.marginpulse_secret_key:
+                raise ValueError("Production requires MARGINPULSE_SECRET_KEY to encrypt stored Stripe keys")
         return self
 
 

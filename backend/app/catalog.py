@@ -9,6 +9,7 @@ from app.config import settings
 from app.models import EndCustomer, MarginPolicy, PricingPlan
 from app.money import Tier, tiers_to_json
 from app.stripe_gateway import StripeGateway
+from app.tenants import ensure_tenant
 
 PLATFORM_FEE_CENTS = 50_000
 PLATFORM_LOOKUP_KEY = "mp_platform_fee_v1"
@@ -72,6 +73,7 @@ def ensure_catalog(db: Session, gateway: StripeGateway, *, tenant_id: str,
         plan.platform_fee_cents = PLATFORM_FEE_CENTS
         plan.stripe_platform_price_id = platform_price
         plan.stripe_metered_price_id = metered_price
+    ensure_tenant(db, tenant_id, name=settings.demo_company_name if tenant_id == settings.demo_customer_id else None)
     db.commit()
 
 

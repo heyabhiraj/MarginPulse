@@ -11,6 +11,24 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class Tenant(Base):
+    """One company. Seeded tenants use the platform Stripe key; self-serve ones store their own (Fernet-encrypted)."""
+
+    __tablename__ = "tenants"
+
+    id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    source: Mapped[str] = mapped_column(String(20))  # "seeded" | "self_serve"
+    stripe_key_enc: Mapped[str | None] = mapped_column(Text)
+    stripe_account_id: Mapped[str | None] = mapped_column(String(100))
+    stripe_account_name: Mapped[str | None] = mapped_column(String(200))
+    stripe_connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    usage_unit: Mapped[str | None] = mapped_column(String(20))  # minutes|tokens|requests|custom; NULL until picked
+    unit_label: Mapped[str | None] = mapped_column(String(50))
+    event_cursor: Mapped[str | None] = mapped_column(String(200))  # "<created>:<event id>"
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class APIKey(Base):
     __tablename__ = "api_keys"
 

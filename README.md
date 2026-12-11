@@ -22,6 +22,12 @@ The webhook signing secret is never written to disk: `make dev` fetches it from 
 
 Other targets: `make stripe-bootstrap` (catalog only), `make webhooks` (foreground `stripe listen`, for Docker), `make test` (backend, frontend, SDK suites; frontend tests use a Node ≥ 24.15, preferring `/opt/homebrew/bin/node`, and are skipped with a message otherwise), `make up` and `make docker-demo-reset` (Docker Compose alternative; set `STRIPE_WEBHOOK_SECRET` and `DEMO_CONSOLE=true` in `.env` for it).
 
+### Self-serve secret key
+
+`make dev` (and production) needs `MARGINPULSE_SECRET_KEY` in `.env`: the Fernet key that encrypts the Stripe keys self-serve companies connect. It lives only in `.env`; never commit it.
+Generate one with `.venv/bin/python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and paste it after `MARGINPULSE_SECRET_KEY=`.
+Rotating it makes every stored Stripe key unreadable: each self-serve company must reconnect Stripe afterwards (seeded Aurva uses `STRIPE_SECRET_KEY` and is unaffected).
+
 ### Showcase checklist
 
 1. Keep the machine awake (`caffeinate -dims`) and make sure nothing else runs `make dev` or `make demo-reset` against this checkout.
