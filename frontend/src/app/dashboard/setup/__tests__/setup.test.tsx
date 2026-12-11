@@ -86,25 +86,35 @@ function setupStatus(overrides: Partial<SetupStatus> = {}, check: Partial<Record
 }
 
 const PLAN_LIST: PlanList = {
+  unit: "minutes",
+  unit_label: null,
+  per: 1,
+  price_suffix: "/min",
   plans: [
     {
       plan_key: "standard",
       name: "Standard",
+      version: 1,
       platform_fee_cents: 50_000,
+      collection: { method: "charge_automatically", days_until_due: null },
+      stripe: { product_id: "prod_standard", platform_price_id: "price_std_fee", metered_price_id: "price_std_usage" },
       tiers: [
-        { up_to: 10_000, unit_amount_cents: 12 },
-        { up_to: 50_000, unit_amount_cents: 10 },
-        { up_to: null, unit_amount_cents: 9 },
+        { up_to: 10_000, unit_amount_micros: 120_000 },
+        { up_to: 50_000, unit_amount_micros: 100_000 },
+        { up_to: null, unit_amount_micros: 90_000 },
       ],
     },
     {
       plan_key: "premium",
       name: "Premium",
+      version: 1,
       platform_fee_cents: 50_000,
+      collection: { method: "charge_automatically", days_until_due: null },
+      stripe: { product_id: "prod_premium", platform_price_id: "price_prem_fee", metered_price_id: "price_prem_usage" },
       tiers: [
-        { up_to: 10_000, unit_amount_cents: 18 },
-        { up_to: 50_000, unit_amount_cents: 16 },
-        { up_to: null, unit_amount_cents: 14 },
+        { up_to: 10_000, unit_amount_micros: 180_000 },
+        { up_to: 50_000, unit_amount_micros: 160_000 },
+        { up_to: null, unit_amount_micros: 140_000 },
       ],
     },
   ],

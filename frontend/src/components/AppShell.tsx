@@ -44,6 +44,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     label: "Workspace",
     items: [
       { id: "setup", label: "Setup", href: "/dashboard/setup", icon: "plug" },
+      { id: "plans", label: "Plans", href: "/dashboard/plans", icon: "layers" },
       { id: "import", label: "Quick check (CSV)", href: "/dashboard/import", icon: "table" },
     ],
   },

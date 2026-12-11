@@ -21,9 +21,17 @@ import type {
   MarginDetail,
   MarginList,
   Me,
+  NewTeamMember,
+  Plan,
+  PlanBody,
   PlanList,
+  RegisterBody,
+  Role,
   SetupStatus,
+  StripeConnected,
+  StripeConnection,
   SubmitDealBody,
+  TeamList,
 } from "./types";
 
 export const API_PREFIX = "/api/v1";
@@ -96,6 +104,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 const post = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 const put = <T>(path: string, body: unknown) => api<T>(path, { method: "PUT", body: JSON.stringify(body) });
+const del = <T>(path: string) => api<T>(path, { method: "DELETE" });
 const id = encodeURIComponent;
 
 // --- auth (legacy routes in backend/app/main.py) ------------------------------------------------------------
@@ -103,13 +112,33 @@ const id = encodeURIComponent;
 export const me = () => api<Me>("/auth/me");
 export const login = (email: string, password: string) => post<LoginResponse>("/auth/login", { email, password });
 export const logout = () => post<{ logged_out: boolean }>("/auth/logout");
+/** A new company and its first finance admin; signs them in (session cookie) like `login`. 409 if the email exists. */
+export const register = (body: RegisterBody) => post<LoginResponse>("/auth/register", body);
+
+// --- team (finance admins add members; everyone can list) ---------------------------------------------------
+
+export const listTeam = () => api<TeamList>("/team");
+/** The temporary password is in this response only. */
+export const addTeamMember = (email: string, role: Role) => post<NewTeamMember>("/team", { email, role });
+
+// --- Stripe connection (the company's own test key; never echoed back) -------------------------------------
+
+export const getStripeConnection = () => api<StripeConnection>("/stripe/connection");
+/** 400 with the backend's sentence for a live, malformed or rejected key. */
+export const connectStripe = (apiKey: string, accountLabel?: string) =>
+  put<StripeConnected>("/stripe/connection", { api_key: apiKey, account_label: accountLabel || undefined });
+export const disconnectStripe = () => del<{ connected: false }>("/stripe/connection");
 
 // --- margin -----------------------------------------------------------------------------------------------
 
 export const getMarginCustomers = () => api<MarginList>("/margin/customers");
 export const getMarginCustomer = (customerId: string) => api<MarginDetail>(`/margin/customers/${id(customerId)}`);
-/** Ruling R-48: the tenant's pricing plans with their graduated tiers and platform fee. */
+/** Ruling R-48: the tenant's unit and pricing plans with their graduated tiers, platform fee and Stripe ids. */
 export const getPlans = () => api<PlanList>("/plans");
+/** Plan builder (finance admins of self-serve companies): creates the meter, product and prices in their Stripe. */
+export const createPlan = (body: PlanBody) => post<Plan>("/plans", body);
+/** New Stripe prices (version + 1); the old ones are archived but keep billing existing subscriptions. */
+export const updatePlan = (planKey: string, body: PlanBody) => put<Plan>(`/plans/${id(planKey)}`, body);
 
 // --- deals ------------------------------------------------------------------------------------------------
 

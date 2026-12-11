@@ -1,11 +1,11 @@
 /**
  * Response shapes for the MarginPulse API (`/api/v1`).
  *
- * Typed from backend/app/routers/{calls,margin,deals,invoices,audit,setup,demo}.py and the auth routes in
- * backend/app/main.py.
+ * Typed from backend/app/routers/{calls,margin,plans,deals,invoices,audit,setup,demo,accounts,stripe_connection}.py,
+ * backend/app/plans.py and the auth routes in backend/app/main.py.
  *
- * Units (product spec §5): money in integer **cents**, costs in integer **micros** (1 USD = 1,000,000),
- * margins and floors in **basis points** (2500 = 25%).
+ * Units (product spec §5): money in integer **cents**, costs and tier prices in integer **micros** (1 USD =
+ * 1,000,000), margins and floors in **basis points** (2500 = 25%).
  * Times (ruling R-15): `period_start`, `period_end`, `effective_at`, `notice_due_at` are unix seconds;
  * `created_at`, `started_at`, `first_seen_at`, `updated_at` are ISO-8601 strings in UTC — some arrive without an
  * offset (SQLite's naive datetimes), and `toDate` in lib/format.ts reads those as UTC too.
@@ -18,12 +18,56 @@ export type IsoDateTime = string;
 
 export type Role = "finance_admin" | "deal_desk";
 
+/** A company's usage unit (self-serve spec §4). `null` on a tenant means not picked yet (reads as minutes). */
+export type Unit = "minutes" | "tokens" | "requests" | "custom";
+
+/** Feature flags for the Stripe extras (C, D, F); a flag that is off hides the extra's UI. */
+export type Features = { cancel_at_source: boolean; usage_alerts: boolean; quotes: boolean };
+
+/**
+ * The signed-in user's company, from `tenant_summary` in backend/app/tenants.py. `per` is how many meter units one
+ * price covers (1000 for tokens); `price_suffix` is "/min", "/1K tokens", "/request" or "/<custom label>".
+ */
+export type TenantSummary = {
+  id: string;
+  name: string;
+  source: "seeded" | "self_serve";
+  usage_unit: Unit | null;
+  unit_label: string | null;
+  per: number;
+  price_suffix: string;
+  singular: string;
+  plural: string;
+  stripe_connected: boolean;
+  stripe_account_id: string | null;
+  features: Features;
+};
+
 /**
  * `GET /auth/me`. The backend sends `role`; it stays optional so a missing one fails safe (R-41): no finance-admin
- * actions, and the shell hides the role chip.
+ * actions, and the shell hides the role chip. `tenant` is optional for the same reason: without it, minutes.
  */
-export type Me = { email: string; customer_id: string; role?: Role | null };
+export type Me = { email: string; customer_id: string; role?: Role | null; tenant?: TenantSummary };
 export type LoginResponse = { user: Me };
+export type RegisterBody = { company_name: string; email: string; password: string };
+
+// --- team (backend/app/routers/accounts.py) ----------------------------------------------------------------
+
+export type TeamMember = { email: string; role: Role; created_at: IsoDateTime };
+export type TeamList = { members: TeamMember[] };
+/** `POST /team`: the temporary password is in this response only. */
+export type NewTeamMember = { email: string; role: Role; temporary_password: string };
+
+// --- Stripe connection (backend/app/connection.py) ---------------------------------------------------------
+
+export type StripeConnection = {
+  connected: boolean;
+  account_id: string | null;
+  account_name: string | null;
+  connected_at: IsoDateTime | null;
+};
+/** `PUT /stripe/connection`. The key is never echoed. */
+export type StripeConnected = { account_id: string | null; account_name: string; connected_at: IsoDateTime };
 
 // --- margin -----------------------------------------------------------------------------------------------
 
@@ -96,11 +140,38 @@ export type MarginDetail = MarginSnapshot & {
   deals: Deal[];
 };
 
-/** Graduated tier: `up_to` is the cumulative minute count where the tier ends (`null` = no end). */
-export type PlanTier = { up_to: number | null; unit_amount_cents: number };
-export type Plan = { plan_key: string; name: string; platform_fee_cents: number; tiers: PlanTier[] };
-/** `GET /plans` (ruling R-48): standard and premium first, then the rest alphabetically. */
-export type PlanList = { plans: Plan[] };
+/**
+ * Graduated tier: `up_to` is the cumulative count of display units where the tier ends (`null` = no end), and
+ * `unit_amount_micros` the price per display unit (per minute, per 1K tokens, per request or per custom unit).
+ */
+export type PlanTier = { up_to: number | null; unit_amount_micros: number };
+export type Collection = { method: "charge_automatically" | "send_invoice"; days_until_due: number | null };
+export type PlanStripeIds = { product_id: string | null; platform_price_id: string | null; metered_price_id: string | null };
+export type Plan = {
+  plan_key: string;
+  name: string;
+  /** Bumped by every edit; each version has its own Stripe prices. */
+  version: number;
+  platform_fee_cents: number;
+  tiers: PlanTier[];
+  collection: Collection;
+  stripe: PlanStripeIds;
+};
+/**
+ * `GET /plans` (ruling R-48): standard and premium first, then the rest by key. `unit` is minutes until the
+ * company picks one; `unit_label` is set for custom units only.
+ */
+export type PlanList = { unit: Unit; unit_label: string | null; per: number; price_suffix: string; plans: Plan[] };
+/** `POST /plans` and `PUT /plans/{key}` (backend/app/plans.py `PlanIn`). `unit` only with the first plan. */
+export type PlanTierBody = { up_to_display: number | null; unit_amount_micros: number };
+export type PlanBody = {
+  name: string;
+  platform_fee_cents: number;
+  tiers: PlanTierBody[];
+  collection: Collection;
+  unit?: Unit;
+  unit_label?: string;
+};
 
 // --- deals ------------------------------------------------------------------------------------------------
 

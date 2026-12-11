@@ -53,7 +53,7 @@ describe("AppShell", () => {
     const nav = screen.getByRole("navigation", { name: "Main" });
     const names = within(nav).getAllByRole("link").map((a) => a.querySelector(".nav-text")?.textContent);
     expect(names).toEqual([
-      "Margin Pulse", "Deal Desk", "Invoices", "Audit", "Setup", "Quick check (CSV)",
+      "Margin Pulse", "Deal Desk", "Invoices", "Audit", "Setup", "Plans", "Quick check (CSV)",
     ]);
     expect(within(nav).getByRole("link", { name: /Invoices/ }).getAttribute("aria-current")).toBe("page");
     expect(await within(nav).findByRole("link", { name: /Margin Pulse.*1 below floor/ })).toBeTruthy();

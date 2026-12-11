@@ -98,9 +98,9 @@ const STANDARD_PLAN = {
   name: "Standard",
   platform_fee_cents: 50_000,
   tiers: [
-    { up_to: 10_000, unit_amount_cents: 12 },
-    { up_to: 50_000, unit_amount_cents: 10 },
-    { up_to: null, unit_amount_cents: 9 },
+    { up_to: 10_000, unit_amount_micros: 120_000 },
+    { up_to: 50_000, unit_amount_micros: 100_000 },
+    { up_to: null, unit_amount_micros: 90_000 },
   ],
 };
 const PREMIUM_PLAN = {
@@ -108,9 +108,9 @@ const PREMIUM_PLAN = {
   name: "Premium",
   platform_fee_cents: 50_000,
   tiers: [
-    { up_to: 10_000, unit_amount_cents: 18 },
-    { up_to: 50_000, unit_amount_cents: 16 },
-    { up_to: null, unit_amount_cents: 14 },
+    { up_to: 10_000, unit_amount_micros: 180_000 },
+    { up_to: 50_000, unit_amount_micros: 160_000 },
+    { up_to: null, unit_amount_micros: 140_000 },
   ],
 };
 
@@ -363,8 +363,8 @@ describe("Deal Desk (S3)", () => {
       name: "Enterprise",
       platform_fee_cents: 250_000,
       tiers: [
-        { up_to: 100_000, unit_amount_cents: 11 },
-        { up_to: null, unit_amount_cents: 8 },
+        { up_to: 100_000, unit_amount_micros: 110_000 },
+        { up_to: null, unit_amount_micros: 80_000 },
       ],
     };
     const api = mockApi(
