@@ -14,7 +14,7 @@ import { useCurrentUser } from "../../../../lib/useCurrentUser";
 import { usePoll } from "../../../../lib/usePoll";
 import { InvoiceDrawer, InvoiceStatus } from "./InvoiceDrawer";
 import { capitalUnit, unitFromSpec } from "../../../../lib/units";
-import { STATUS_HELP, customerOf, holdBanner, minuteGap, periodOf, shortId, statusChanges } from "./model";
+import { customerOf, holdBanner, ledgerWord, minuteGap, periodOf, shortId, statusChanges, statusHelp } from "./model";
 import "./invoices.css";
 
 /** UX spec S4: the list polls every 5 s so a held invoice turning Paid shows up without a reload. */
@@ -225,13 +225,13 @@ export function InvoicesScreen() {
     );
   }
 
-  const banner = holdBanner(held.length);
+  const banner = holdBanner(held.length, view);
   return (
     <div className="inv">
       <div className="page-head">
         <div>
           <h1>Invoices</h1>
-          <p>Every usage invoice is verified against your call ledger before it charges. Held invoices explain themselves.</p>
+          <p>Every usage invoice is verified against your {ledgerWord(view)} ledger before it charges. Held invoices explain themselves.</p>
         </div>
         {poll.error && poll.data ? (
           <div className="actions">
@@ -264,7 +264,7 @@ export function InvoicesScreen() {
           <Icon name="eye" />
           <p>
             <strong>Shadow mode:</strong> {shadowMisses.length} {shadowMisses.length === 1 ? "invoice" : "invoices"} didn&apos;t
-            match the call ledger and charged anyway. Switch to Enforce in Setup to hold them.
+            match the {ledgerWord(view)} ledger and charged anyway. Switch to Enforce in Setup to hold them.
           </p>
           <Link className="btn btn-ghost btn-sm" href="/dashboard/setup">
             Open Setup
@@ -278,7 +278,7 @@ export function InvoicesScreen() {
           <Icon name="chevD" />
         </summary>
         <ul className="legend-grid">
-          {STATUS_HELP.map(([status, text]) => (
+          {statusHelp(view).map(([status, text]) => (
             <li key={status}>
               <StatusPill status={status} />
               <span>{text}</span>

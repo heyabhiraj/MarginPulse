@@ -25,6 +25,7 @@ import {
   minuteGap,
   periodOf,
   releaseGate,
+  ledgerWord,
   releaseReasonOf,
   sentLine,
   shortId,
@@ -251,7 +252,7 @@ export function InvoiceDrawer({ view = MINUTES_VIEW, inv, user, onClose, returnF
         {held ? (
           <div className="strip crit inv-hold">
             <Icon name="pause" />
-            <p>Nothing is charged until this invoice matches your call ledger.</p>
+            <p>Nothing is charged until this invoice matches your {ledgerWord(view)} ledger.</p>
           </div>
         ) : null}
         {inv.status === "sent" ? (
@@ -301,7 +302,7 @@ export function InvoiceDrawer({ view = MINUTES_VIEW, inv, user, onClose, returnF
             {total ? <p className="footnote">Invoice total in Stripe: {total}</p> : null}
           </>
         ) : inv.status === "not_checked" ? (
-          <p className="sub">This invoice has no usage line, so there is nothing to verify against the call ledger.</p>
+          <p className="sub">This invoice has no usage line, so there is nothing to verify against the {ledgerWord(view)} ledger.</p>
         ) : null}
         {cause ? (
           <div className="strip crit cause">
@@ -348,6 +349,7 @@ export function InvoiceDrawer({ view = MINUTES_VIEW, inv, user, onClose, returnF
       <ReleaseDialog
         open={releasing}
         inv={inv}
+        view={view}
         busy={busy === "release"}
         error={releaseError}
         onCancel={() => setReleasing(false)}
@@ -370,6 +372,7 @@ function RecheckButton({ busy, onClick }: { busy: boolean; onClick(): void }) {
 type ReleaseProps = {
   open: boolean;
   inv: Invoice;
+  view: UnitView;
   busy: boolean;
   error: string | null;
   onCancel(): void;
@@ -378,7 +381,7 @@ type ReleaseProps = {
 };
 
 /** "Release without changes" (F3): a reason of at least 10 characters, opened over the drawer (R-45). */
-function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocus }: ReleaseProps) {
+function ReleaseDialog({ open, inv, view, busy, error, onCancel, onRelease, returnFocus }: ReleaseProps) {
   const [reason, setReason] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const ids = useId();
@@ -435,7 +438,7 @@ function ReleaseDialog({ open, inv, busy, error, onCancel, onRelease, returnFocu
         ) : (
           <p>
             Charges {total ? <strong className="num">{total}</strong> : "the invoice"} as Stripe drafted it, without
-            matching your call ledger.
+            matching your {ledgerWord(view)} ledger.
           </p>
         )}
       </div>

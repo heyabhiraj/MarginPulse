@@ -49,7 +49,7 @@ export function MathCard({
 }: MathCardProps) {
   const basisHint = basis
     ? basis.source === "trailing_30d"
-      ? `trailing 30 days · ${int(basis.minutes)} billable ${shortUnit(view)}`
+      ? `trailing 30 days · ${int(basis.minutes)} billable ${shortUnit(view, basis.minutes)}`
       : "default cost (not enough call history)"
     : undefined;
   const money = (micros: number) => `${usdPerUnit(micros, view.unit)}${view.suffix}`;

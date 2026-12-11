@@ -89,7 +89,7 @@ export function Hero({ data, withCalls, loading, error, updatedAt }: HeroProps) 
   else if (withCalls && t) {
     sub = (
       <>
-        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> {shortUnit(unitFromSpec(data?.unit))} ·{" "}
+        <Flash value={t.minutes}><b>{int(t.minutes)}</b></Flash> {shortUnit(unitFromSpec(data?.unit), t.minutes)} ·{" "}
         <Flash value={t.revenue_cents}><b>{usd(t.revenue_cents, { whole: true })}</b></Flash> billed so far · cost{" "}
         <Flash value={t.cost_micros}><b>{usd(microsToCents(t.cost_micros), { whole: true })}</b></Flash>
       </>
@@ -304,7 +304,7 @@ export function CustomersTable({ customers, floorBps, view = MINUTES_VIEW }: { c
                     <StatusPill status={c.status} />
                   </td>
                   <td className="r c-go">
-                    <PortalButton endCustomerId={c.end_customer_id} label={`Portal link for ${c.name}`} small />
+                    <PortalButton endCustomerId={c.end_customer_id} forName={c.name} small />
                     <Link className="icon-btn sm" href={href} aria-label={`Open ${c.name}`}>
                       <Icon name="chevR" />
                     </Link>
@@ -332,7 +332,7 @@ export function CostMixPanel({ customers, view = MINUTES_VIEW }: { customers: Ma
   const per = pricePer(view);
 
   let body: ReactNode;
-  if (!list.length) body = <p className="card-body muted">Cost mix appears after the first call.</p>;
+  if (!list.length) body = <p className="card-body muted">Cost mix appears after the first {view.unit === "minutes" ? "call" : "usage event"}.</p>;
   else if (asTable) {
     body = (
       <div className="table-wrap">
@@ -414,16 +414,17 @@ export function CostMixPanel({ customers, view = MINUTES_VIEW }: { customers: Ma
 // --- latest calls -----------------------------------------------------------------------------------------
 
 export function LatestCalls({ calls, view = MINUTES_VIEW }: { calls: LatestCall[]; view?: UnitView }) {
+  const isMin = view.unit === "minutes";
   return (
     <section className="card" aria-labelledby="tick-title">
       <div className="card-head">
         <div>
-          <h2 id="tick-title">Latest calls</h2>
-          <p>Most recent call records</p>
+          <h2 id="tick-title">{isMin ? "Latest calls" : "Latest usage"}</h2>
+          <p>{isMin ? "Most recent call records" : "Most recent usage records"}</p>
         </div>
       </div>
       {calls.length ? (
-        <ol className="ticker" aria-label="Latest calls, newest first">
+        <ol className="ticker" aria-label={`${isMin ? "Latest calls" : "Latest usage"}, newest first`}>
           {calls.map((call) => (
             <li key={`${call.call_id}-${call.started_at}`}>
               <time dateTime={call.started_at} title={timeTitle(call.started_at)}>
@@ -446,7 +447,7 @@ export function LatestCalls({ calls, view = MINUTES_VIEW }: { calls: LatestCall[
           ))}
         </ol>
       ) : (
-        <p className="card-body muted">No call records yet.</p>
+        <p className="card-body muted">{isMin ? "No call records yet." : "No usage records yet."}</p>
       )}
     </section>
   );

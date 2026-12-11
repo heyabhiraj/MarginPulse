@@ -640,7 +640,7 @@ function RequestForm({ data, plans: planList, plansError, user, initialCustomer,
                   }))}
                 />
               ) : (
-                <p className="help">{planList ? "No plans are set up yet. Run make stripe-bootstrap." : idleText || "Loading your plans…"}</p>
+                <p className="help">{idleText || "Loading your plans…"}</p>
               )}
               <p className="help">
                 Plan changes start at a new billing period, after your notice period. MarginPulse picks the date from
@@ -822,7 +822,7 @@ function VerdictPanel({ view, customers, floorBps, mode, evaluation, idleText, b
         minPriceMicrosPerMin={d.min_price_micros_per_min}
         priceMicrosPerMin={d.price_micros_per_min}
         priceLabel={req.kind === "discount" ? "Price after discount" : "Price after change"}
-        priceHint={`at ${int(d.volume_minutes)} ${shortUnit(view)} (30-day volume)`}
+        priceHint={`at ${int(d.volume_minutes)} ${shortUnit(view, d.volume_minutes)} (30-day volume)`}
         marginBps={d.margin_bps_after}
         marginHint={evCustomer?.margin_bps != null ? `now ${pct(evCustomer.margin_bps)}` : undefined}
         status={d.allowed ? undefined : "below_floor"}

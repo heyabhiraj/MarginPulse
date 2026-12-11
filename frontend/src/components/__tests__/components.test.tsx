@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 afterEach(cleanup);
 import { StatusPill } from "../StatusPill";
@@ -51,6 +51,24 @@ describe("CostMixBar with any component names", () => {
     const widths = [...container.querySelectorAll<HTMLElement>(".mseg")].map((el) => el.style.width);
     expect(widths).toHaveLength(5);
     expect(parseFloat(widths[4])).toBeCloseTo((5 / 9) * 100, 2);
+  });
+});
+
+describe("CostMixBar: a component named other", () => {
+  it("does not collide with the grouped Other bucket", () => {
+    const mix = { other: 4, p: 1, q: 1, r: 1, s: 3 };
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { container } = render(<CostMixBar mix={mix} />);
+    const keyWarnings = err.mock.calls.filter((c) => String(c[0]).includes("same key"));
+    err.mockRestore();
+    expect(keyWarnings).toHaveLength(0);
+    const parts = mixParts(mix);
+    expect(new Set(parts.map((p) => p.key)).size).toBe(parts.length);
+    const widths = [...container.querySelectorAll<HTMLElement>(".mseg")].map((el) => parseFloat(el.style.width));
+    expect(widths).toHaveLength(5);
+    expect(widths[0]).toBeCloseTo(40, 1); // the company's own "other" keeps its own share
+    expect(widths[4]).toBeCloseTo(30, 1); // the grouped bucket is only the overflow
+    expect(screen.getByRole("list", { name: "Cost components" }).textContent).toBe("other · p · q · r · Other");
   });
 });
 

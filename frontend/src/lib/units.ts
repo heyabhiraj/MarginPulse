@@ -60,7 +60,8 @@ export function unitFromSpec(spec: UnitSpec | null | undefined): UnitView {
 }
 
 /** The word after a quantity in dense places: "min" for minutes (as today), the plural otherwise ("tokens"). */
-export const shortUnit = (view: UnitView): string => (view.unit === "minutes" ? "min" : view.plural);
+export const shortUnit = (view: UnitView, n?: number): string =>
+  view.unit === "minutes" ? "min" : n === 1 ? view.singular : view.plural;
 
 /** `"tokens"` → `"Tokens"`: column and tile labels. */
 export const capitalUnit = (view: UnitView): string => view.plural.charAt(0).toUpperCase() + view.plural.slice(1);

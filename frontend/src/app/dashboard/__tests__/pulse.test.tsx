@@ -237,6 +237,45 @@ describe("Margin Pulse (Task 16): unit-aware labels", () => {
   });
 });
 
+describe("Margin Pulse (batch 2): non-minute usage wording", () => {
+  const TOKENS = { unit: "tokens" as const, per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  const acme: MarginSnapshot = { ...lantern, end_customer_id: "ec_acme", external_ref: "cc_acme", name: "Acme Legal", minutes: 1, price_micros_per_min: 12_000, cost_micros_per_min: 8_000, cost_mix_micros_per_min: { llm: 5_000, embedding: 3_000 } };
+
+  it("tokens: Latest usage, singular 1 token in the hero, tile and ticker", async () => {
+    const list = marginList([acme], { unit: TOKENS });
+    list.latest_calls = [{ call_id: "u1", customer: "Acme Legal", started_at: "2026-12-10T14:02:00", billable_minutes: 1, cost_total_micros: 1000 }];
+    mockApi({ [LIST]: { body: list } });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Latest usage" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Latest calls" })).toBeNull();
+    expect(screen.getByRole("list", { name: "Latest usage, newest first" })).toBeTruthy();
+    expect(document.querySelector(".hero-sub")!.textContent).toContain("1 token ·");
+    expect(document.querySelector(".hero-sub")!.textContent).not.toContain("1 tokens");
+    expect(document.querySelector(".ticker li")!.textContent).toContain("1 token");
+    expect(document.querySelector(".ticker li")!.textContent).not.toContain("1 tokens");
+  });
+
+  it("tokens: empty cost mix says usage event", async () => {
+    const idle = marginList([harbor], { unit: TOKENS });
+    idle.latest_calls = [{ call_id: "u1", customer: "Harbor Telecare", started_at: "2026-12-10T14:02:00", billable_minutes: 3, cost_total_micros: 0 }];
+    mockApi({ [LIST]: { body: idle } });
+    renderPage();
+    expect(await screen.findByText("Cost mix appears after the first usage event.")).toBeTruthy();
+  });
+
+  it("Aurva keeps Latest calls and the first call wording", async () => {
+    mockApi({ [LIST]: { body: marginList([bluefin, lantern]) } });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Latest calls" })).toBeTruthy();
+    cleanup();
+    const idle = marginList([harbor]);
+    idle.latest_calls = [{ call_id: "c1", customer: "Harbor Telecare", started_at: "2026-12-10T14:02:00", billable_minutes: 3, cost_total_micros: 0 }];
+    mockApi({ [LIST]: { body: idle } });
+    renderPage();
+    expect(await screen.findByText("Cost mix appears after the first call.")).toBeTruthy();
+  });
+});
+
 describe("Margin Pulse (Task 18): Portal link row action", () => {
   it("a customer row's Portal link POSTs the portal route on click and opens the URL in a new tab", async () => {
     const url = "https://billing.stripe.com/p/session/test_row";
@@ -255,10 +294,13 @@ describe("Margin Pulse (Task 18): Portal link row action", () => {
     const open = vi.fn();
     vi.stubGlobal("open", open);
     renderPage();
-    const btn = await screen.findByRole("button", { name: "Portal link for Bluefin Health" });
+    const btn = await screen.findByRole("button", { name: "Portal link ↗ for Bluefin Health" });
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/portal"))).toBe(false);
     await userEvent.click(btn);
-    await waitFor(() => expect(open).toHaveBeenCalledWith(url, "_blank", "noopener"));
+    const link = await screen.findByRole("link", { name: "Open portal ↗ for Bluefin Health" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(open).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
   });
 });

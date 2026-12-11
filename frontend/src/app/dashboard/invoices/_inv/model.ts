@@ -12,6 +12,8 @@ export const DELIVERY_FAILED = "usage delivery failed";
 /** Statuses where `verify_invoice` is a no-op, so Recheck is not offered. */
 const FINAL = new Set<Invoice["status"]>(["paid", "not_checked"]);
 
+/** "call" for minutes (Aurva), "usage" for every other unit: `your call ledger` / `your usage ledger`. */
+export const ledgerWord = (view: UnitView): string => (view.unit === "minutes" ? "call" : "usage");
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const diffOf = (inv: Invoice): InvoiceDiff => inv.diff_json ?? {};
 
@@ -22,8 +24,8 @@ export const periodOf = (inv: Invoice) =>
   inv.period_start && inv.period_end ? periodLabel(inv.period_start, inv.period_end) : null;
 
 /** UX §7 hold banner. `1 invoice held — …` / `2 invoices held — …`. */
-export function holdBanner(n: number): { lead: string; rest: string } {
-  return { lead: `${n} ${plural(n, "invoice", "invoices")} held`, rest: " — nothing is charged until it matches your call ledger." };
+export function holdBanner(n: number, view: UnitView = MINUTES_VIEW): { lead: string; rest: string } {
+  return { lead: `${n} ${plural(n, "invoice", "invoices")} held`, rest: ` — nothing is charged until it matches your ${ledgerWord(view)} ledger.` };
 }
 
 /** UX §7 waiting copy, with the right grammar for a single batch. */
@@ -272,10 +274,11 @@ export function statusChanges(
   return out;
 }
 
-export const STATUS_HELP: [Invoice["status"], string][] = [
-  ["verifying", "Comparing Stripe usage with the call ledger."],
-  ["waiting", "Call batches are still on their way to Stripe. Checks again in 30 s."],
-  ["verified", "Minutes and amount match. MarginPulse finalizes and charges."],
+/** One line per status; minutes keep the call wording, other units say usage and their own unit. */
+export const statusHelp = (view: UnitView): [Invoice["status"], string][] => [
+  ["verifying", `Comparing Stripe usage with the ${ledgerWord(view)} ledger.`],
+  ["waiting", `${view.unit === "minutes" ? "Call" : "Usage"} batches are still on their way to Stripe. Checks again in 30 s.`],
+  ["verified", `${capitalUnit(view)} and amount match. MarginPulse finalizes and charges.`],
   ["sent", "Net-30: sent to your customer. They pay from the hosted invoice."],
   ["held", "Doesn't match. Nothing charges until a finance admin acts."],
   ["released", "A finance admin charged it without changes, with a reason."],
@@ -285,6 +288,7 @@ export const STATUS_HELP: [Invoice["status"], string][] = [
   ["shadow_match", "Shadow mode: matched; charged as normal."],
   ["shadow_mismatch", "Shadow mode: didn't match; charged anyway and recorded."],
 ];
+export const STATUS_HELP = statusHelp(MINUTES_VIEW);
 
 export const NOT_CHECKED_TIP = "No usage on this invoice, e.g. the first invoice from Checkout.";
 

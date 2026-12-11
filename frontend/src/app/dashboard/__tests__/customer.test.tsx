@@ -250,7 +250,7 @@ describe("Customer detail: Portal link (Task 18)", () => {
     return fetchMock;
   }
 
-  it("requests a portal session on click, not on render, and opens it in a new tab", async () => {
+  it("requests a portal session on click (not on render), then offers an Open portal link; never window.open", async () => {
     const api = portalFetch({ body: { url: PORTAL } });
     const open = vi.fn();
     vi.stubGlobal("open", open);
@@ -258,8 +258,34 @@ describe("Customer detail: Portal link (Task 18)", () => {
     const btn = await screen.findByRole("button", { name: "Portal link ↗" });
     expect(api.mock.calls.some(([u, i]) => String(u).includes("/portal") && (i as RequestInit | undefined)?.method === "POST")).toBe(false);
     fireEvent.click(btn);
-    await waitFor(() => expect(open).toHaveBeenCalledWith(PORTAL, "_blank", "noopener"));
+    const link = await screen.findByRole("link", { name: "Open portal ↗" });
+    expect(link.getAttribute("href")).toBe(PORTAL);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(open).not.toHaveBeenCalled();
     expect(api.mock.calls.filter(([u]) => String(u) === "/api/v1/customers/ec_bluefin/portal")).toHaveLength(1);
+  });
+
+  it("shows a loading state while the portal URL is requested", async () => {
+    let release: (v: unknown) => void = () => {};
+    const gate = new Promise((r) => (release = r));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).replace(/\?.*$/, "");
+      if (init?.method === "POST") {
+        await gate;
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ url: PORTAL }) };
+      }
+      const body = path === `${LIST}/ec_bluefin` ? marginDetail(bluefin) : { detail: "Not Found" };
+      return { ok: path === `${LIST}/ec_bluefin`, status: path === `${LIST}/ec_bluefin` ? 200 : 404, headers: new Headers(), json: async () => body };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Portal link ↗" }));
+    const busy = await screen.findByRole("button", { name: /Opening/ });
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(busy.getAttribute("aria-disabled")).toBe("true");
+    release(null);
+    expect(await screen.findByRole("link", { name: "Open portal ↗" })).toBeTruthy();
   });
 
   it("says so when the portal can't be opened", async () => {
@@ -269,6 +295,79 @@ describe("Customer detail: Portal link (Task 18)", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Portal link ↗" }));
     expect(await screen.findByText("Couldn't open the portal")).toBeTruthy();
+    expect(screen.getByText("Connect Stripe first")).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("explains a 404 and a 502 in plain words", async () => {
+    portalFetch({ status: 404, body: { detail: "Not Found" } });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Portal link ↗" }));
+    expect(await screen.findByText("This customer isn't linked to Stripe yet.")).toBeTruthy();
+    cleanup();
+    portalFetch({ status: 502, body: { detail: "boom" } });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Portal link ↗" }));
+    expect(await screen.findByText("Stripe couldn't open the portal. Try again.")).toBeTruthy();
+  });
+});
+
+describe("Customer detail (batch 2): non-minute usage wording and plan link", () => {
+  const TOKENS = { unit: "tokens" as const, per: 1000, singular: "token", plural: "tokens", price_suffix: "/1K tokens" };
+  const plan = (key: string) => ({ plan_key: key, name: key, tiers: [], platform_fee_cents: 0 });
+
+  it("tokens: Recent usage without a Duration column, quantity in tokens", async () => {
+    mockApi({
+      [`${LIST}/ec_bluefin`]: {
+        body: marginDetail(bluefin, {
+          unit: TOKENS,
+          minutes: 1,
+          recent_calls: [{ call_id: "u1", started_at: "2026-12-10T14:02:00", duration_seconds: 0, billable_minutes: 1, cost_total_micros: 1000 }],
+        }),
+      },
+    });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Recent usage (1)" })).toBeTruthy();
+    expect(screen.queryByRole("columnheader", { name: "Duration" })).toBeNull();
+    expect(screen.getByRole("columnheader", { name: "Billable tokens" })).toBeTruthy();
+    expect(screen.getByText("1 token", { selector: "td" })).toBeTruthy();
+    expect(screen.queryByText(/call_id · started · duration/)).toBeNull();
+  });
+
+  it("tokens: empty cost mix says usage event", async () => {
+    mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(harbor, { unit: TOKENS, recent_calls: [] }) } });
+    renderPage();
+    expect(await screen.findByText("Cost mix appears after the first usage event.")).toBeTruthy();
+  });
+
+  it("Aurva keeps Recent calls and the Duration column", async () => {
+    mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin) } });
+    renderPage();
+    expect(await screen.findByRole("heading", { name: "Recent calls (2)" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Duration" })).toBeTruthy();
+  });
+
+  it("hides Change plan once a tokens company is known to have fewer than 2 plans; keeps it otherwise", async () => {
+    mockApi({
+      [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin, { unit: TOKENS }) },
+      "/api/v1/plans": { body: { unit: TOKENS, plans: [plan("only")] } },
+    });
+    renderPage();
+    await screen.findByRole("heading", { level: 1, name: "Bluefin Health" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "Change plan" })).toBeNull());
+    expect(screen.getByRole("link", { name: "Request discount" })).toBeTruthy();
+    cleanup();
+    mockApi({
+      [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin, { unit: TOKENS }) },
+      "/api/v1/plans": { body: { unit: TOKENS, plans: [plan("a"), plan("b")] } },
+    });
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Change plan" })).toBeTruthy();
+  });
+
+  it("Aurva with plans unreachable still shows Change plan", async () => {
+    mockApi({ [`${LIST}/ec_bluefin`]: { body: marginDetail(bluefin) } });
+    renderPage();
+    expect(await screen.findByRole("link", { name: "Change plan" })).toBeTruthy();
   });
 });

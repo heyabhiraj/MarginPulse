@@ -715,10 +715,28 @@ describe("Invoices (Task 16): units and net-30", () => {
     ).toBeTruthy();
   });
 
+  it("tokens: banner, status help and no-usage text say usage ledger and tokens", async () => {
+    const notChecked: Invoice = { ...heldBluefin, stripe_invoice_id: "in_nc", customer: "Lantern Retail", status: "not_checked", diff_json: null, stripe_quantity: null, ledger_quantity: null, stripe_amount_cents: null };
+    mockApi({ [INVOICES]: () => ({ body: { items: [heldBluefin, notChecked], held_count: 1, unit: TOKENS } }), [ME]: { body: FINANCE } });
+    await renderInvoices();
+    expect(screen.getByText(/nothing is charged until it matches your usage ledger\./)).toBeTruthy();
+    expect(screen.getByText("Comparing Stripe usage with the usage ledger.")).toBeTruthy();
+    expect(screen.getByText("Tokens and amount match. MarginPulse finalizes and charges.")).toBeTruthy();
+    expect(screen.getByText("Usage batches are still on their way to Stripe. Checks again in 30 s.")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("call ledger");
+    fireEvent.click(openRow("Lantern Retail"));
+    expect(within(screen.getByRole("dialog", { name: /Lantern Retail/ })).getByText("This invoice has no usage line, so there is nothing to verify against the usage ledger.")).toBeTruthy();
+    escape();
+    fireEvent.click(openRow("Bluefin Health"));
+    expect(within(drawer()).getByText("Nothing is charged until this invoice matches your usage ledger.")).toBeTruthy();
+  });
+
   it("keeps the minutes copy when the list has no unit or says minutes", async () => {
     mockApi({ [INVOICES]: list(heldBluefin), [ME]: { body: FINANCE } });
     await renderInvoices();
     expect(screen.getByRole("columnheader", { name: /^Minutes \(Stripe/ })).toBeTruthy();
+    expect(screen.getByText("Minutes and amount match. MarginPulse finalizes and charges.")).toBeTruthy();
+    expect(screen.getByText("Comparing Stripe usage with the call ledger.")).toBeTruthy();
   });
 });
 

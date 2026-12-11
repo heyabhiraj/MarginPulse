@@ -10,8 +10,11 @@ export const COST_COMPONENTS: { key: CostComponent; label: string; slot: 1 | 2 |
   { key: "telephony", label: "Telephony", slot: 4 },
 ];
 
-/** One legend entry / bar segment. `key` is the component name (`"other"` for the grouped rest). */
+/** One legend entry / bar segment. `key` is the component name (`OTHER_KEY` for the grouped rest). */
 export type MixPart = { key: string; label: string; slot: 1 | 2 | 3 | 4 | 5 };
+
+/** Internal key of the grouped bucket: not a legal component name, so a company's own "other" never collides. */
+export const OTHER_KEY = "\u0000other";
 
 const KNOWN = COST_COMPONENTS.map((c) => c.key as string);
 
@@ -26,13 +29,13 @@ export function mixParts(...mixes: CostMix[]): MixPart[] {
   if ([...keys].every((k) => KNOWN.includes(k))) return COST_COMPONENTS.map((c) => ({ key: c.key, label: c.label, slot: c.slot }));
   const ordered = [...KNOWN.filter((k) => keys.has(k)), ...[...keys].filter((k) => !KNOWN.includes(k)).sort()];
   const parts: MixPart[] = ordered.slice(0, 4).map((key, i) => ({ key, label: key, slot: (i + 1) as 1 | 2 | 3 | 4 }));
-  if (ordered.length > 4) parts.push({ key: "other", label: "Other", slot: 5 });
+  if (ordered.length > 4) parts.push({ key: OTHER_KEY, label: "Other", slot: 5 });
   return parts;
 }
 
 /** A part's micros: the component's own, or for "Other" the sum of every component not drawn on its own. */
 export function partValue(mix: CostMix, part: MixPart, parts: MixPart[]): number {
-  if (part.key !== "other" || part.slot !== 5) return mix[part.key] ?? 0;
+  if (part.key !== OTHER_KEY) return mix[part.key] ?? 0;
   const named = new Set(parts.map((p) => p.key));
   return Object.entries(mix).reduce((sum, [k, v]) => (named.has(k) ? sum : sum + v), 0);
 }

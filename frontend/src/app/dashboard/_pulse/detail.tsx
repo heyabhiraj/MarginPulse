@@ -11,10 +11,10 @@ import { Icon } from "../../../components/Icon";
 import { MarginBar } from "../../../components/MarginBar";
 import { MathCard } from "../../../components/MathCard";
 import { StatusPill } from "../../../components/StatusPill";
-import { getMarginCustomer } from "../../../lib/api";
+import { getMarginCustomer, getPlans } from "../../../lib/api";
 import { clock, day, dayYear, int, timeTitle, usd, usdPerUnit } from "../../../lib/format";
 import type { MarginDetail, MarginStatus } from "../../../lib/types";
-import { pricePer, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
+import { pricePer, quantity, shortUnit, unitFromSpec, type UnitView } from "../../../lib/units";
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { CountryTag } from "./overview";
@@ -59,7 +59,7 @@ function WhyCard({ detail, floorBps, view }: { detail: MarginDetail; floorBps: n
           <div className="strip info math-note">
             <Icon name="info" />
             <p>
-              Not enough call history for {detail.name} ({int(basis.minutes)} {shortUnit(view)}). Using your default cost of{" "}
+              Not enough call history for {detail.name} ({int(basis.minutes)} {shortUnit(view, basis.minutes)}). Using your default cost of{" "}
               {usdPerUnit(basis.micros_per_min, view.unit)}{view.suffix}.
             </p>
           </div>
@@ -88,7 +88,7 @@ function CostCard({ detail, view }: { detail: MarginDetail; view: UnitView }) {
         </div>
       </div>
       {detail.status === "no_usage" || total === 0 ? (
-        <p className="card-body muted">Cost mix appears after the first call.</p>
+        <p className="card-body muted">Cost mix appears after the first {view.unit === "minutes" ? "call" : "usage event"}.</p>
       ) : (
         <>
           <div className="card-body cost-mix-one">
@@ -133,23 +133,25 @@ function CostCard({ detail, view }: { detail: MarginDetail; view: UnitView }) {
 
 function RecentCalls({ detail, view }: { detail: MarginDetail; view: UnitView }) {
   const calls = detail.recent_calls;
+  const isMin = view.unit === "minutes";
+  const noun = isMin ? "calls" : "usage";
   return (
     <section className="card" aria-labelledby="calls-title">
       <div className="card-head">
         <div>
-          <h2 id="calls-title">Recent calls ({calls.length})</h2>
-          <p>call_id · started · duration · billable {shortUnit(view)} · cost</p>
+          <h2 id="calls-title">Recent {noun} ({calls.length})</h2>
+          <p>{isMin ? `call_id · started · duration · billable ${shortUnit(view)} · cost` : `id · started · billable ${shortUnit(view)} · cost`}</p>
         </div>
       </div>
       {calls.length ? (
         <div className="table-wrap scroll-y" tabIndex={0} role="region" aria-labelledby="calls-title">
           <table className="dt">
-            <caption className="sr-only">Recent calls for {detail.name}</caption>
+            <caption className="sr-only">Recent {noun} for {detail.name}</caption>
             <thead>
               <tr>
-                <th scope="col">call_id</th>
+                <th scope="col">{isMin ? "call_id" : "id"}</th>
                 <th scope="col">Started</th>
-                <th scope="col" className="r">Duration</th>
+                {isMin ? <th scope="col" className="r">Duration</th> : null}
                 <th scope="col" className="r">Billable {shortUnit(view)}</th>
                 <th scope="col" className="r">Cost</th>
               </tr>
@@ -165,8 +167,8 @@ function RecentCalls({ detail, view }: { detail: MarginDetail; view: UnitView })
                       {day(call.started_at)} · {clock(call.started_at)}
                     </time>
                   </td>
-                  <td className="r num">{duration(call.duration_seconds)}</td>
-                  <td className="r num">{int(call.billable_minutes)}</td>
+                  {isMin ? <td className="r num">{duration(call.duration_seconds)}</td> : null}
+                  <td className="r num">{isMin ? int(call.billable_minutes) : quantity(call.billable_minutes, view)}</td>
                   <td className="r num">{usd(microsToCents(call.cost_total_micros))}</td>
                 </tr>
               ))}
@@ -174,7 +176,7 @@ function RecentCalls({ detail, view }: { detail: MarginDetail; view: UnitView })
           </table>
         </div>
       ) : (
-        <p className="card-body muted">No calls yet for this customer.</p>
+        <p className="card-body muted">{isMin ? "No calls yet for this customer." : "No usage yet for this customer."}</p>
       )}
     </section>
   );
@@ -257,6 +259,26 @@ const backLink = (
 );
 /** One h1 per page (UX spec §8) even before the customer's name is known. */
 const placeholderTitle = <h1 className="sr-only">Customer detail</h1>;
+
+/**
+ * "Change plan": a plan change needs somewhere to go, so a self-serve company (one that reports its unit) with fewer
+ * than two plans doesn't get the link. Aurva keeps it without asking for plans.
+ */
+function ChangePlanLink({ endCustomerId, below, checkPlans }: { endCustomerId: string; below: boolean; checkPlans: boolean }) {
+  return checkPlans ? <CheckedChangePlan endCustomerId={endCustomerId} below={below} /> : <PlanLink endCustomerId={endCustomerId} below={below} />;
+}
+
+function CheckedChangePlan({ endCustomerId, below }: { endCustomerId: string; below: boolean }) {
+  const plans = usePoll(getPlans, 60_000);
+  if (plans.data && plans.data.plans.length < 2) return null;
+  return <PlanLink endCustomerId={endCustomerId} below={below} />;
+}
+
+const PlanLink = ({ endCustomerId, below }: { endCustomerId: string; below: boolean }) => (
+  <Link className={`btn ${below ? "btn-primary" : "btn-secondary"}`} href={dealHref(endCustomerId, "reprice")}>
+    Change plan
+  </Link>
+);
 
 /** S2 — Customer detail: the math behind one customer's margin, its costs, calls and deals. */
 export function CustomerDetail({ id }: { id: string }) {
@@ -359,9 +381,7 @@ export function CustomerDetail({ id }: { id: string }) {
           <Link className={`btn ${below ? "btn-secondary" : "btn-primary"}`} href={dealHref(detail.end_customer_id, "discount")}>
             Request discount
           </Link>
-          <Link className={`btn ${below ? "btn-primary" : "btn-secondary"}`} href={dealHref(detail.end_customer_id, "reprice")}>
-            Change plan
-          </Link>
+          <ChangePlanLink endCustomerId={detail.end_customer_id} below={below} checkPlans={detail.unit != null && detail.unit.unit !== "minutes"} />
           <PortalButton endCustomerId={detail.end_customer_id} />
         </div>
       </div>
