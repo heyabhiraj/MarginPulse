@@ -1,4 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -9,6 +11,8 @@ vi.mock("next/navigation", () => ({
 
 import InvoicesPage from "../page";
 import AuditPage from "../../audit/page";
+import { categoryOf, describeEvent } from "../../audit/_audit/model";
+import { unitView } from "../../../../lib/units";
 import { ToastProvider } from "../../../../components/Toast";
 import type { AuditEvent, AuditVerify, Invoice, Me } from "../../../../lib/types";
 
@@ -874,5 +878,99 @@ describe("Audit (S5)", () => {
     await advance(200);
     expect(screen.queryByText("Held invoice in_b — minutes differ by +20")).toBeNull();
     expect(screen.getByText("finance@ switched enforcement from Shadow to Enforce")).toBeTruthy();
+  });
+});
+
+// --- Audit for a self-serve company (final fixes, item 6) -------------------------------------------------------
+
+describe("Audit: self-serve actions", () => {
+  const tokens = unitView("tokens");
+  const ev = (action: string, details: Record<string, unknown> = {}, over: Partial<AuditEvent> = {}): AuditEvent => ({
+    id: 1, actor: "owner@acme.example", actor_kind: "user", action, subject_type: "x", subject_id: "ec_contoso",
+    details, created_at: "2026-12-10T14:09:00+00:00", ...over,
+  });
+
+  it("categorizes with the same prefixes as backend KIND_PREFIXES", () => {
+    const source = readFileSync(resolve(__dirname, "../../../../../../backend/app/routers/audit.py"), "utf8");
+    const block = /KIND_PREFIXES = \{([\s\S]*?)\n\}/.exec(source)![1];
+    const label: Record<string, string> = { decisions: "Decisions", invoices: "Invoices", calls: "Calls", settings: "Settings" };
+    let checked = 0;
+    for (const [, kind, prefixes] of block.matchAll(/"(\w+)": \(([^)]*)\)/g)) {
+      for (const [, prefix] of prefixes.matchAll(/"([a-z_]+\.)"/g)) {
+        expect([prefix, categoryOf(`${prefix}anything`)]).toEqual([prefix, label[kind]]);
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(13);
+    expect(categoryOf("usage.ingested", tokens)).toBe("Usage");
+    expect(categoryOf("calls.ingested")).toBe("Calls");
+    expect(categoryOf("something.else")).toBe("Other");
+  });
+
+  const described: [AuditEvent, string][] = [
+    [ev("usage.ingested", { accepted: 1, duplicate: 0, rejected: 0 }, { actor: "api:3", actor_kind: "api" }), "API key 3 sent 1 usage event"],
+    [ev("usage.ingested", { accepted: 40, duplicate: 2, rejected: 1 }, { actor: "api:3", actor_kind: "api" }), "API key 3 sent 40 usage events (2 duplicates, 1 rejected)"],
+    [ev("plan.created", { plan_key: "growth", version: 1 }), "owner@ created the Growth plan"],
+    [ev("plan.updated", { plan_key: "growth", version: 2 }), "owner@ updated the Growth plan (version 2)"],
+    [ev("tenant.registered", { company_name: "Acme Legal", email: "owner@acme.example" }), "owner@ created the Acme Legal workspace"],
+    [ev("team.member_added", { email: "sales@acme.example", role: "deal_desk" }), "owner@ added sales@acme.example to the team as Deal desk"],
+    [ev("stripe.connected", { account_id: "acct_1", account_name: "Acme Legal" }), "owner@ connected Stripe (Acme Legal)"],
+    [ev("stripe.connected", { account_id: "acct_1", account_name: null }), "owner@ connected Stripe (acct_1)"],
+    [ev("stripe.disconnected"), "owner@ disconnected Stripe"],
+    [ev("customer.added", { external_ref: "contoso", plan_key: "growth" }), "owner@ added customer contoso on the Growth plan"],
+    [ev("customer.portal_link_created"), "owner@ created a Stripe customer portal link for ec_contoso"],
+    [ev("usage.alert_set", { threshold_units: 50_000 }), "owner@ set a usage alert at 50,000 tokens for ec_contoso"],
+    [ev("usage.alert_removed"), "owner@ removed the usage alert for ec_contoso"],
+    [ev("usage.alert_triggered", { threshold_units: 50_000, value: 52_000 }, { actor: "stripe", actor_kind: "system" }), "Usage alert for ec_contoso: crossed 50,000 tokens"],
+    [ev("usage.cancelled_at_source", { identifier: "mp-inject-1", units: 20 }), "owner@ cancelled 20 tokens at Stripe (mp-inject-1)"],
+    [ev("stripe.event_skipped", { event_id: "evt_1", type: "invoice.created", attempts: 5 }, { actor: "event_pull", actor_kind: "system" }), "MarginPulse skipped Stripe event invoice.created after 5 attempts"],
+    [ev("invoice.sent", { status: "sent", due_date: 1799582400 }, { subject_id: "in_b", actor: "system", actor_kind: "system" }), "Sent invoice in_b to the customer, due Jan 10, 2027"],
+    [ev("invoice.footer_failed", { error: "x" }, { subject_id: "in_b", actor: "system", actor_kind: "system" }), "Stripe didn't take the verification footer on invoice in_b"],
+    [ev("deal.quote_created", { stripe_quote_id: "qt_1" }, { actor: "sales@acme.example" }), "sales@ created a Stripe quote (qt_1)"],
+  ];
+  it.each(described.map(([event, text]) => ({ event, text })))("describes: $text", ({ event, text }) => {
+    expect(describeEvent(event, tokens)).toBe(text);
+  });
+
+  it("invoice entries for tokens say tokens and the usage ledger; Aurva keeps minutes and the call ledger", () => {
+    const held = ev("invoice.held", { diff: { delta_minutes: 2000, delta_cents: 4 } }, { subject_id: "in_b" });
+    const verified = ev("invoice.verified", {}, { subject_id: "in_b" });
+    const verifying = ev("invoice.verifying", {}, { subject_id: "in_b" });
+    const waiting = ev("invoice.waiting", { diff: { pending_batches: 2 } }, { subject_id: "in_b" });
+    const shadow = ev("invoice.shadow_mismatch", { diff: { delta_minutes: -5 } }, { subject_id: "in_b" });
+    expect(describeEvent(held, tokens)).toBe("Held invoice in_b — tokens differ by +2,000");
+    expect(describeEvent(verified, tokens)).toBe("Verified invoice in_b — tokens and amount match the usage ledger");
+    expect(describeEvent(verifying, tokens)).toBe("Verifying invoice in_b against the usage ledger");
+    expect(describeEvent(waiting, tokens)).toBe("Invoice in_b is waiting for usage (2 usage batches on the way)");
+    expect(describeEvent(shadow, tokens)).toBe("Shadow check for invoice in_b: mismatch (−5 tokens) — charged anyway");
+
+    expect(describeEvent({ ...held, details: { diff: { delta_minutes: 20 } } })).toBe("Held invoice in_b — minutes differ by +20");
+    expect(describeEvent(verified)).toBe("Verified invoice in_b — minutes and amount match the call ledger");
+    expect(describeEvent(waiting)).toBe("Invoice in_b is waiting for usage (2 call batches on the way)");
+    expect(describeEvent(shadow)).toBe("Shadow check for invoice in_b: mismatch (−5 min) — charged anyway");
+  });
+
+  it("a self-serve token company's Audit reads its unit from /plans: tokens, Usage filter and usage ledger", async () => {
+    const tenant = {
+      id: "acme", name: "Acme Legal", source: "self_serve", usage_unit: null, unit_label: null, per: 1, price_suffix: "/min",
+      singular: "minute", plural: "minutes", stripe_connected: true, stripe_account_id: null,
+      features: { cancel_at_source: false, usage_alerts: false, quotes: false },
+    };
+    const usage = ev("usage.ingested", { accepted: 1, duplicate: 0, rejected: 0 }, { id: 10, actor: "api:3", actor_kind: "api" });
+    mockApi({
+      [ME]: { body: { ...FINANCE, tenant } },
+      "GET /api/v1/plans": { body: { unit: "tokens", unit_label: null, per: 1000, price_suffix: "/1K tokens", plans: [] } },
+      [AUDIT]: { body: { items: [usage, events[0]] } },
+      [VERIFY]: { body: chain({ ok: false, broken_at_id: null, reason: "records missing" }, {}) },
+    });
+    await renderAudit();
+    await flush();
+    await flush();
+
+    expect(screen.getByText("Held invoice in_b — tokens differ by +20")).toBeTruthy();
+    expect(screen.getByText("API key 3 sent 1 usage event").closest("li")!.querySelector(".ev-meta")!.textContent).toContain("· Usage");
+    expect(screen.getByRole("button", { name: "Usage" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Calls" })).toBeNull();
+    expect(screen.getByText("Usage ledger: records missing")).toBeTruthy();
   });
 });

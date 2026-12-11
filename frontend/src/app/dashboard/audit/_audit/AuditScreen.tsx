@@ -5,18 +5,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveIndicator } from "../../../../components/AppShell";
 import { EmptyState } from "../../../../components/EmptyState";
 import { Icon, type IconName } from "../../../../components/Icon";
-import { listAudit, toApiError, verifyAudit } from "../../../../lib/api";
+import { getPlans, listAudit, toApiError, verifyAudit } from "../../../../lib/api";
 import { clock, timeTitle } from "../../../../lib/format";
 import type { AuditEvent, AuditKind, AuditVerify } from "../../../../lib/types";
+import { MINUTES_VIEW, unitOf, unitView, type UnitView } from "../../../../lib/units";
 import { usePoll } from "../../../../lib/usePoll";
+import { useCurrentUser } from "../../../../lib/useCurrentUser";
 import {
-  FILTERS,
   actorKindOf,
   actorLong,
   categoryOf,
   chainBadge,
   describeEvent,
   detailRows,
+  filtersFor,
   groupByDay,
   matches,
   type ChainBadge,
@@ -36,7 +38,7 @@ type Chain =
 const ACTOR_ICON: Record<string, IconName> = { agent: "robot", user: "user", api: "plug" };
 
 /** Verify both hash chains on load and on "Verify now"; only the explicit check is announced. */
-function useChain(announce: (text: string) => void) {
+function useChain(announce: (text: string) => void, view: UnitView) {
   const [chain, setChain] = useState<Chain>({ state: "checking" });
   const seq = useRef(0);
   const verify = useCallback(
@@ -46,7 +48,7 @@ function useChain(announce: (text: string) => void) {
       try {
         const report: AuditVerify = await verifyAudit();
         if (mine !== seq.current) return;
-        const badge = chainBadge(report);
+        const badge = chainBadge(report, view);
         setChain({ state: "done", badge, checkedAt: Date.now() });
         if (spoken) announce(badge.state === "verified" ? `${badge.text}.` : `${badge.text}. ${badge.reason}.`);
       } catch (e) {
@@ -55,7 +57,7 @@ function useChain(announce: (text: string) => void) {
         if (spoken) announce("Couldn't check the chain.");
       }
     },
-    [announce],
+    [announce, view],
   );
   useEffect(() => {
     void verify(false);
@@ -70,7 +72,11 @@ export function AuditScreen() {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [raw, setRaw] = useState<Record<number, boolean>>({});
   const [announcement, setAnnouncement] = useState("");
-  const { chain, verify } = useChain(setAnnouncement);
+  // A self-serve company's unit comes from /plans (fresh); `/auth/me` may predate its first plan. Aurva: minutes.
+  const user = useCurrentUser();
+  const plans = usePoll(getPlans, 60_000, user?.tenant?.source === "self_serve");
+  const view = plans.data ? unitView(plans.data.unit, plans.data.unit_label) : unitOf(user);
+  const { chain, verify } = useChain(setAnnouncement, view);
 
   const poll = usePoll(
     () => listAudit({ kind: filter === "all" ? undefined : filter, limit: LIMIT }).then((r) => ({ filter, items: r.items })),
@@ -92,7 +98,7 @@ export function AuditScreen() {
   }, [query]);
 
   const items = poll.data?.filter === filter ? poll.data.items : undefined;
-  const shown = useMemo(() => (items ?? []).filter((e) => matches(e, search)), [items, search]);
+  const shown = useMemo(() => (items ?? []).filter((e) => matches(e, search, view)), [items, search, view]);
   const groups = useMemo(() => groupByDay(shown, new Date()), [shown]);
   const brokenRecord = chain.state === "done" && chain.badge.state === "broken" ? chain.badge.auditRecord : null;
   const gapLoaded = brokenRecord != null && shown.some((e) => e.id === brokenRecord);
@@ -169,6 +175,7 @@ export function AuditScreen() {
         <ul className="tl">
           {g.items.map((e) => (
             <EventRow
+              view={view}
               key={e.id}
               e={e}
               open={!!open[e.id]}
@@ -202,7 +209,7 @@ export function AuditScreen() {
       </div>
       <div className="audit-tools">
         <div className="chips" role="group" aria-label="Filter events">
-          {FILTERS.map((f) => (
+          {filtersFor(view).map((f) => (
             <button
               key={f.key}
               type="button"
@@ -318,6 +325,7 @@ function ChainStatus({
 
 type EventRowProps = {
   e: AuditEvent;
+  view?: UnitView;
   open: boolean;
   raw: boolean;
   /** This record is where the audit chain breaks (R-9). */
@@ -326,9 +334,9 @@ type EventRowProps = {
   onRaw(): void;
 };
 
-function EventRow({ e, open, raw, gap, onToggle, onRaw }: EventRowProps) {
+function EventRow({ e, view = MINUTES_VIEW, open, raw, gap, onToggle, onRaw }: EventRowProps) {
   const detailsId = `evd-${e.id}`;
-  const category = categoryOf(e.action);
+  const category = categoryOf(e.action, view);
   const kind = actorKindOf(e);
   return (
     <>
@@ -346,7 +354,7 @@ function EventRow({ e, open, raw, gap, onToggle, onRaw }: EventRowProps) {
           <Icon name={ACTOR_ICON[kind] ?? "cog"} />
         </span>
         <div>
-          <p className="ev-text">{describeEvent(e)}</p>
+          <p className="ev-text">{describeEvent(e, view)}</p>
           <p className="ev-meta">
             {actorLong(e)} · {category}
           </p>
