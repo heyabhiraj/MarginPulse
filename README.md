@@ -60,7 +60,7 @@ Self-serve companies receive their Stripe events by a pull in the worker (every 
 - Send one record per finished call to `POST /api/v1/calls`; copy-paste Python and Node SDK snippets (zero dependencies) and cURL are in [`sdk/README.md`](sdk/README.md). Run in shadow mode first (decisions are recorded as `would_block`, nothing is blocked), then switch to enforce.
 - AI agents use the MCP server (`mcp-server/server.py`): `get_margin`, `propose_discount`, `propose_reprice`. Agents can propose but never approve; approval needs a second finance admin (R3).
 
-## Deploy for free (hackathon / demo)
+## Deploy for free
 
 Render free web services + Neon free Postgres. The worker runs inside the API process (`EMBEDDED_WORKER=true`), so no paid background worker is needed. `render.yaml` defines the two services (`marginpulse-api`, `marginpulse-web`).
 
