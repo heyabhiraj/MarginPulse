@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -88,6 +90,15 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value[len(prefix):]
         return value
+
+    @model_validator(mode="after")
+    def derive_dev_secret_key(self):
+        """Development only: without MARGINPULSE_SECRET_KEY, derive the Fernet key from SESSION_SECRET so connecting a
+        Stripe key works on a hosted demo with no extra setup. Production still requires the real key (below)."""
+        if self.app_env == "development" and not self.marginpulse_secret_key:
+            digest = hashlib.sha256(f"marginpulse-dev-fernet:{self.session_secret}".encode()).digest()
+            self.marginpulse_secret_key = base64.urlsafe_b64encode(digest).decode()
+        return self
 
     @model_validator(mode="after")
     def require_production_secrets(self):

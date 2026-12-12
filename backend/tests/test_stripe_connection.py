@@ -167,3 +167,13 @@ def test_setup_status_for_selfserve_with_an_unreadable_key_says_reconnect(api, s
     assert api.login("finance@acme.example").status_code == 200
     check = api.get("/api/v1/setup/status").json()["checks"][0]
     assert check == {"key": "stripe", "ok": False, "detail": RECONNECT_COPY}
+
+
+
+def test_connect_without_a_server_secret_key_answers_503_not_a_crash(api, selfserve, db, fake, monkeypatch):
+    """No MARGINPULSE_SECRET_KEY: the key can't be stored. Say so (503) instead of a 500 ("Request failed")."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "marginpulse_secret_key", None)
+    r = put_key(api, GOOD)
+    assert r.status_code == 503 and "MARGINPULSE_SECRET_KEY" in r.json()["error"]["message"]
+    assert db.get(Tenant, selfserve.tenant_id).stripe_key_enc is None

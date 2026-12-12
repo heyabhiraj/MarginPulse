@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import stripe_gateway
 from app.audit import record_audit
-from app.crypto import encrypt_secret
+from app.crypto import SecretKeyMissing, encrypt_secret
 from app.deps import Principal
 from app.models import Tenant
 from app.stripe_gateway import AccountUnavailable, InvalidStripeKey
@@ -76,7 +76,12 @@ def connect_stripe(db: Session, *, principal: Principal, api_key: str, account_l
     if livemode:
         raise HTTPException(status_code=400, detail=LIVE_REJECTED)
 
-    tenant.stripe_key_enc = encrypt_secret(key)
+    try:
+        tenant.stripe_key_enc = encrypt_secret(key)
+    except SecretKeyMissing:
+        log.error("Can't store the Stripe key of tenant %s: MARGINPULSE_SECRET_KEY is missing or invalid", tenant.id)
+        raise HTTPException(status_code=503, detail="This server can't store Stripe keys yet (MARGINPULSE_SECRET_KEY "
+                            "is not configured). Ask the operator to set it.") from None
     tenant.stripe_account_id = account_id
     tenant.stripe_account_name = account_name
     tenant.stripe_connected_at = now
