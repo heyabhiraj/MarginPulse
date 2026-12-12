@@ -70,6 +70,16 @@ class Settings(BaseSettings):
             raise ValueError("Billable rates must use whole cents")
         return value
 
+    @field_validator("dashboard_origin")
+    @classmethod
+    def normalize_origin(cls, value: str) -> str:
+        """Tolerate a bare host or trailing slash (Stripe rejects return URLs without a scheme)."""
+        value = value.strip().rstrip("/")
+        if value and not value.startswith(("http://", "https://")):
+            local = value.startswith(("localhost", "127.0.0.1"))
+            value = ("http://" if local else "https://") + value
+        return value
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, value: str) -> str:
