@@ -801,3 +801,13 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .weighted-home h3{margin:0 0 8px}
 .weighted-steps{display:flex;gap:18px;flex-wrap:wrap;margin:12px 0}
 .weighted-eg{font-size:14px;opacity:.8;margin:0}
+
+.home-connect{padding:90px 40px;max-width:1160px;margin:0 auto}
+.connect-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-top:40px}
+.connect-card{padding:26px;border:1px solid #dfe8e2;border-radius:20px;background:#fff;min-width:0}
+.connect-card h3{margin:8px 0}
+.connect-card pre{margin:14px 0 0;padding:14px;border-radius:12px;background:#0f3d32;color:#e6f2ec;font-size:12px;line-height:1.5;overflow-x:auto;white-space:pre}
+.connect-card ul{padding-left:18px;margin:10px 0 0}
+.connect-card code,.connect-note code{font-size:.9em;background:#eef3ef;padding:1px 5px;border-radius:5px}
+.connect-note{margin-top:24px;text-align:center;opacity:.85}
+@media(max-width:900px){.connect-grid{grid-template-columns:1fr}.home-connect{padding:60px 25px}}

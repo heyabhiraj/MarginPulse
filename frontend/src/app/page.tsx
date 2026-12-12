@@ -48,6 +48,27 @@ const capabilities = [
   },
 ];
 
+const CALL_EXAMPLE = `curl -X POST $BASE/api/v1/calls \\
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \\
+  -d '{"calls":[{
+    "call_id": "call_123",
+    "customer": "cc_bluefin",
+    "started_at": "2026-01-01T10:00:00Z",
+    "duration_seconds": 187,
+    "costs": {"stt": "0.031", "llm": "0.171",
+              "tts": "0.140", "telephony": "0.047"}
+  }]}'`;
+
+const USAGE_EXAMPLE = `curl -X POST $BASE/api/v1/usage \\
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \\
+  -d '{"events":[{
+    "event_id": "ev_1",
+    "customer": "acme_c1",
+    "occurred_at": "2026-01-01T10:00:00Z",
+    "quantity": 40000,
+    "costs": {"llm": "0.0300", "embedding": "0.0012"}
+  }]}'`;
+
 export default function Home() {
   return (
     <main className="home">
@@ -60,6 +81,7 @@ export default function Home() {
           <a href="#platform">Platform</a>
           <a href="#cost-gap">The cost gap</a>
           <a href="#stripe">With Stripe</a>
+          <a href="#connect">API &amp; MCP</a>
           <a href="#how-it-works">How it works</a>
           <a href="#faq">FAQs</a>
           <a href="/dashboard">Sign in</a>
@@ -204,6 +226,39 @@ export default function Home() {
             </ul>
           </article>
         </div>
+      </section>
+
+      <section className="home-connect" id="connect">
+        <div className="section-intro">
+          <span className="home-eyebrow">CONNECT IN MINUTES</span>
+          <h2>Send usage with one API call.<br /><em>Let agents ask, never approve.</em></h2>
+          <p>Your backend already knows what each call used. When it ends, send one record with the cost split by component. MarginPulse does the rest.</p>
+        </div>
+        <div className="connect-grid">
+          <article className="connect-card">
+            <span className="stripe-tag">VOICE CALLS</span>
+            <h3>POST /api/v1/calls</h3>
+            <p>One record per finished call. Resending the same <code>call_id</code> is safe. Up to 500 records a request.</p>
+            <pre aria-label="Example request to send a call">{CALL_EXAMPLE}</pre>
+          </article>
+          <article className="connect-card">
+            <span className="stripe-tag">TOKENS, REQUESTS, ANYTHING</span>
+            <h3>POST /api/v1/usage</h3>
+            <p>Same idea for any unit: tokens, requests or your own. Send a quantity and the costs behind it.</p>
+            <pre aria-label="Example request to send a usage event">{USAGE_EXAMPLE}</pre>
+          </article>
+          <article className="connect-card">
+            <span className="stripe-tag">SDKS AND AI AGENTS</span>
+            <h3>Python, Node and MCP</h3>
+            <p>Copy a zero-dependency SDK file (<code>sdk/python</code> or <code>sdk/node</code>) and call <code>record_calls</code>. AI agents use the MCP server:</p>
+            <ul>
+              <li><code>get_margin</code> reads a customer&apos;s margin</li>
+              <li><code>propose_discount</code> and <code>propose_reprice</code> ask for a change, and are checked like any deal</li>
+              <li>Agents can propose, never approve. An override needs a human finance admin.</li>
+            </ul>
+          </article>
+        </div>
+        <p className="connect-note">Authenticate with an <code>X-API-Key</code> header. Create a key and copy ready-made snippets in <a href="/dashboard/setup">Setup</a>. Each key belongs to one company.</p>
       </section>
 
       <section className="home-workflow" id="how-it-works">
