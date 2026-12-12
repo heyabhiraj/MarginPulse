@@ -68,6 +68,9 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
       </section>
       <main className="login-main" id="main" tabIndex={-1}>
         <div className="login-card">
+          <Link className="login-home" href="/">
+            <Icon name="arrowL" /> Back to home
+          </Link>
           <h1>Welcome back</h1>
           <p className="sub">Sign in to your workspace</p>
           <div className="demo-logins" role="group" aria-label="Demo accounts">

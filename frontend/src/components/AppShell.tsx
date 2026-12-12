@@ -396,6 +396,10 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                 </div>
               ))}
             </nav>
+            <Link className="side-home" href="/" data-tip="Home page">
+              <Icon name="arrowL" />
+              <span className="nav-text">Home page</span>
+            </Link>
             <div className="side-bottom" ref={profileRef}>
               {menuOpen ? (
                 <div className="popover" id="profile-menu" role="group" aria-label="Account">
@@ -403,6 +407,10 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                     <strong>{user.email}</strong>
                     <span className="small muted">{role ? `${role} · ` : ""}{humanize(user.customer_id)}</span>
                   </div>
+                  <Link className="pop-item" href="/" onClick={() => setMenuOpen(false)}>
+                    <Icon name="arrowL" />
+                    <span className="pi-text">Home page</span>
+                  </Link>
                   <button
                     type="button"
                     className="pop-item"

@@ -54,6 +54,8 @@ export default function Home() {
           <a href="#platform">Platform</a>
           <a href="#how-it-works">How it works</a>
           <a href="#faq">FAQs</a>
+          <a href="/dashboard">Sign in</a>
+          <a href="/register">Register</a>
         </nav>
         <a className="home-nav-cta" href="/dashboard">Open dashboard <span aria-hidden="true">↗</span></a>
       </header>
@@ -160,6 +162,13 @@ export default function Home() {
       <footer className="home-footer">
         <a className="home-brand" href="#top"><span className="home-brand-mark" aria-hidden="true">M</span><span>MarginPulse</span></a>
         <span>Margin Guard for per-minute voice AI billing.</span>
+        <nav className="footer-links" aria-label="Footer">
+          <a href="#platform">Platform</a>
+          <a href="#how-it-works">How it works</a>
+          <a href="#faq">FAQs</a>
+          <a href="/dashboard">Dashboard</a>
+          <a href="/register">Register</a>
+        </nav>
         <a href="#top">Back to top ↑</a>
       </footer>
     </main>
