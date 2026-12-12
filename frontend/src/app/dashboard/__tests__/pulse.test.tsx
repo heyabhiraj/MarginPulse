@@ -82,7 +82,7 @@ describe("Margin Pulse (S1)", () => {
     renderPage();
 
     expect(await screen.findByText("No calls yet.")).toBeTruthy();
-    expect(screen.getByText("Send your first call record and MarginPulse starts tracking margin within seconds.")).toBeTruthy();
+    expect(screen.getByText("Send your first call record and MarginPulse starts tracking margin within seconds. Just looking around? Load sample data to fill this screen in one click.")).toBeTruthy();
     expect(document.querySelector(".hero-sub")!.textContent).toBe("No calls this period yet");
     expect(screen.getByRole("link", { name: "Open setup" }).getAttribute("href")).toBe("/dashboard/setup");
     expect(screen.queryByRole("group", { name: "Floor alert" })).toBeNull();

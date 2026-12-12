@@ -381,7 +381,7 @@ describe("usageSnippets", () => {
   });
 
   it("stays consistent with the record_usage section of sdk/README.md", () => {
-    const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8");
+    const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8").replace(/\r\n/g, "\n");
     const [curl, python, node] = usageSnippets({ view: tokens, customerRef: "acme_c1" }).map((s) => s.code);
     expect(readme).toContain(curl.split("\n").slice(0, 2).join("\n"));
     expect(readme).toContain("results = mp.record_usage([{");
@@ -406,7 +406,7 @@ describe("Onboarding wizard", () => {
 
     expect(await screen.findByRole("heading", { level: 1, name: "Get started" })).toBeTruthy();
     await waitFor(() => expect(isOpen("Connect Stripe")).toBe(true));
-    for (const title of ["Unit and first plan", "First customer", "Send first usage", "Go live"]) {
+    for (const title of ["Pick your unit and price", "Add a customer", "Send a first usage event", "Go live"]) {
       expect(isOpen(title)).toBe(false);
     }
     const key = screen.getByLabelText("Stripe test key") as HTMLInputElement;
@@ -468,7 +468,7 @@ describe("Onboarding wizard", () => {
 
     expect(await screen.findByText("Connected to Acme Legal")).toBeTruthy();
     expect(callsTo(api, CONNECT)).toEqual([{ api_key: "rk_test_abcdefghijkl", account_label: "Acme Legal" }]);
-    await waitFor(() => expect(isOpen("Unit and first plan")).toBe(true));
+    await waitFor(() => expect(isOpen("Pick your unit and price")).toBe(true));
     expect(isOpen("Connect Stripe")).toBe(false);
     expect(stepButton("Connect Stripe").textContent).toContain("Done");
     expect(screen.queryByLabelText("Stripe test key")).toBeNull();
@@ -500,7 +500,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Unit and first plan")).toBe(true));
+    await waitFor(() => expect(isOpen("Pick your unit and price")).toBe(true));
     fireEvent.change(screen.getByLabelText("Plan name"), { target: { value: "Growth" } });
     fireEvent.click(screen.getByRole("radio", { name: "Tokens" }));
     fireEvent.change(screen.getByLabelText("Price per 1K tokens"), { target: { value: "0.002" } });
@@ -515,7 +515,7 @@ describe("Onboarding wizard", () => {
       tiers: [{ up_to_display: null, unit_amount_micros: 2_000 }],
       collection: { method: "charge_automatically", days_until_due: null },
     });
-    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    await waitFor(() => expect(isOpen("Add a customer")).toBe(true));
     expect(screen.getByText(/Growth: every token @ \$0\.002\/1K tokens/)).toBeTruthy();
   });
 
@@ -543,7 +543,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    await waitFor(() => expect(isOpen("Add a customer")).toBe(true));
     expect(screen.queryByRole("button", { name: "Create Checkout link" })).toBeNull();
     const country = screen.getByLabelText("Country") as HTMLInputElement;
     expect(country.value).toBe("US");
@@ -567,7 +567,7 @@ describe("Onboarding wizard", () => {
       external_ref: "acme_c1",
       plan_key: "growth",
     });
-    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    await waitFor(() => expect(isOpen("Send a first usage event")).toBe(true));
     expect(screen.getByText("First customer: Contoso Law (acme_c1)")).toBeTruthy();
   });
 
@@ -579,7 +579,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    await waitFor(() => expect(isOpen("Add a customer")).toBe(true));
     fireEvent.click(screen.getByRole("button", { name: "Add customer" }));
     expect(await screen.findByText("Enter the customer's name.")).toBeTruthy();
     expect(screen.getByText("Enter the email Stripe sends invoices to.")).toBeTruthy();
@@ -601,7 +601,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    await waitFor(() => expect(isOpen("Add a customer")).toBe(true));
     expect(screen.queryByRole("button", { name: "Add customer" })).toBeNull();
     const country = screen.getByLabelText("Country") as HTMLInputElement;
     expect(country.value).toBe("US");
@@ -620,7 +620,7 @@ describe("Onboarding wizard", () => {
 
     await waitFor(() => expect(callsTo(api, CHECKOUT)).toHaveLength(1));
     expect(callsTo(api, CHECKOUT)[0]).toEqual({ name: "Contoso Law", country: "US", external_ref: "acme_c1", plan_key: "starter" });
-    const step = stepButton("First customer").closest("li") as HTMLElement;
+    const step = stepButton("Add a customer").closest("li") as HTMLElement;
     const open = await within(step).findByRole("link", { name: /Open Checkout/ });
     expect(open.getAttribute("href")).toBe("https://checkout.stripe.com/c/pay/cs_test_1");
     expect(within(step).getByText(/Waiting for Contoso Law to pay/)).toBeTruthy();
@@ -634,7 +634,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    await waitFor(() => expect(isOpen("Send a first usage event")).toBe(true));
     fireEvent.click(await screen.findByRole("tab", { name: "Python" }));
     const code = () => (screen.getByRole("tabpanel").textContent ?? "");
     expect(code()).toContain("mp.record_usage(");
@@ -662,7 +662,7 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    await waitFor(() => expect(isOpen("Send a first usage event")).toBe(true));
     await flush();
     expect(screen.queryByRole("button", { name: "Create API key" })).toBeNull();
     expect(screen.getByText(/You already have an API key/)).toBeTruthy();
@@ -726,16 +726,16 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    await waitFor(() => expect(isOpen("Send a first usage event")).toBe(true));
     fireEvent.click(await screen.findByRole("button", { name: "Create API key" }));
     expect(await screen.findByText("mp_live_fresh123")).toBeTruthy();
 
-    fireEvent.click(stepButton("Send first usage")); // collapse
-    expect(isOpen("Send first usage")).toBe(false);
+    fireEvent.click(stepButton("Send a first usage event")); // collapse
+    expect(isOpen("Send a first usage event")).toBe(false);
     fireEvent.click(stepButton("Connect Stripe"));
     expect(isOpen("Connect Stripe")).toBe(true);
-    fireEvent.click(stepButton("Send first usage")); // reopen
-    expect(isOpen("Send first usage")).toBe(true);
+    fireEvent.click(stepButton("Send a first usage event")); // reopen
+    expect(isOpen("Send a first usage event")).toBe(true);
 
     expect(await screen.findByText("mp_live_fresh123")).toBeTruthy();
     expect(screen.queryByText(/You already have an API key/)).toBeNull();
@@ -751,14 +751,14 @@ describe("Onboarding wizard", () => {
     );
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("First customer")).toBe(true));
+    await waitFor(() => expect(isOpen("Add a customer")).toBe(true));
     fireEvent.change(screen.getByLabelText("Customer name"), { target: { value: "Contoso Law" } });
     fireEvent.change(screen.getByLabelText("Your reference"), { target: { value: "acme_c1" } });
     fireEvent.click(screen.getByRole("button", { name: "Create Checkout link" }));
     await screen.findByText(/Waiting for Contoso Law to pay/);
 
-    fireEvent.click(stepButton("First customer"));
-    fireEvent.click(stepButton("First customer"));
+    fireEvent.click(stepButton("Add a customer"));
+    fireEvent.click(stepButton("Add a customer"));
     expect(screen.getByText(/Waiting for Contoso Law to pay/)).toBeTruthy();
     expect(screen.getByRole("link", { name: /Open Checkout/ }).getAttribute("href")).toBe("https://checkout.stripe.com/c/pay/cs_test_1");
   });
@@ -767,9 +767,9 @@ describe("Onboarding wizard", () => {
     mockApi(routes({ connection: CONNECTED }));
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Unit and first plan")).toBe(true));
-    expect(stepButton("Unit and first plan").getAttribute("aria-current")).toBe("step");
-    for (const title of ["Connect Stripe", "First customer", "Send first usage", "Go live"]) {
+    await waitFor(() => expect(isOpen("Pick your unit and price")).toBe(true));
+    expect(stepButton("Pick your unit and price").getAttribute("aria-current")).toBe("step");
+    for (const title of ["Connect Stripe", "Add a customer", "Send a first usage event", "Go live"]) {
       expect(stepButton(title).getAttribute("aria-current")).toBeNull();
     }
   });
@@ -778,7 +778,7 @@ describe("Onboarding wizard", () => {
     mockApi(routes({ connection: CONNECTED, plans: tokenPlans([GROWTH_NET30]), customers: [ACME_C1] }));
     renderOnboarding();
 
-    await waitFor(() => expect(isOpen("Send first usage")).toBe(true));
+    await waitFor(() => expect(isOpen("Send a first usage event")).toBe(true));
     fireEvent.click(stepButton("Go live"));
     const finish = screen.getByRole("button", { name: "Finish" });
     expect(finish.getAttribute("aria-disabled")).toBe("true");
@@ -801,8 +801,8 @@ describe("Onboarding wizard", () => {
     renderOnboarding();
 
     await waitFor(() => expect(isOpen("Connect Stripe")).toBe(true));
-    fireEvent.click(stepButton("Unit and first plan"));
-    expect(isOpen("Unit and first plan")).toBe(true);
+    fireEvent.click(stepButton("Pick your unit and price"));
+    expect(isOpen("Pick your unit and price")).toBe(true);
     expect(screen.getByText("Connect Stripe first: MarginPulse creates each plan in your Stripe account.")).toBeTruthy();
     expect(screen.queryByLabelText("Plan name")).toBeNull();
   });

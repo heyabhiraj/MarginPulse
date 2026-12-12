@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsTabs } from "../../../components/SettingsTabs";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 type Customer = {
@@ -196,6 +197,7 @@ export default function QuickCheckPage() {
 
   return (
     <div className="legacy-import">
+      <SettingsTabs />
       <div className="page-head">
         <div>
           <h1>Quick margin check from a CSV</h1>

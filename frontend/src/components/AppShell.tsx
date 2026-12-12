@@ -19,10 +19,11 @@ import { DemoConsole } from "./DemoConsole";
 import { Icon, type IconName } from "./Icon";
 import { Brand } from "./Logomark";
 import { ToastProvider, useToast } from "./Toast";
+import { TOUR_KEY, Walkthrough } from "./Walkthrough";
 import { onboards, loadOnboardingState } from "../app/dashboard/onboarding/_onboarding/steps";
 import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
 import { periodLabel } from "../lib/format";
-import { previousPeriod, setPeriod, usePeriod } from "../lib/period";
+import { previousPeriod, setPeriod, usePeriod, useRefreshOnChange } from "../lib/period";
 import { usePresentingShortcut } from "../lib/present";
 import type { EnforcementMode, Me, Role } from "../lib/types";
 import { RETRY_MS, usePoll } from "../lib/usePoll";
@@ -45,16 +46,19 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: "Workspace",
     items: [
-      { id: "setup", label: "Setup", href: "/dashboard/setup", icon: "plug" },
-      { id: "plans", label: "Plans", href: "/dashboard/plans", icon: "layers" },
-      { id: "import", label: "Quick check (CSV)", href: "/dashboard/import", icon: "table" },
+      { id: "setup", label: "Settings", href: "/dashboard/setup", icon: "cog" },
     ],
   },
+];
+/** Reachable from the Settings tabs (not the sidebar): they keep their own breadcrumb and highlight Settings. */
+const SETTINGS_TAB_ITEMS: NavItem[] = [
+  { id: "plans", label: "Plans", href: "/dashboard/plans", icon: "layers" },
+  { id: "import", label: "CSV check", href: "/dashboard/import", icon: "table" },
 ];
 /** Shown at the top of Workspace while a self-serve company hasn't finished onboarding steps 1–4. */
 export const ONBOARDING_ITEM: NavItem = { id: "onboarding", label: "Get started", href: "/dashboard/onboarding", icon: "zap" };
 // The onboarding page keeps its breadcrumb and title after the item leaves the nav (it stays reachable from Setup).
-const NAV_ITEMS = [ONBOARDING_ITEM, ...NAV_GROUPS.flatMap((g) => g.items)];
+const NAV_ITEMS = [ONBOARDING_ITEM, ...NAV_GROUPS.flatMap((g) => g.items), ...SETTINGS_TAB_ITEMS];
 
 function navGroups(getStarted: boolean): { label: string; items: NavItem[] }[] {
   if (!getStarted) return NAV_GROUPS;
@@ -200,10 +204,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
 
   const period = usePeriod();
   const margin = usePoll(() => getMarginCustomers(period), SHELL_POLL_MS);
-  const refreshMargin = margin.refresh;
-  useEffect(() => {
-    refreshMargin();
-  }, [period, refreshMargin]);
+  useRefreshOnChange(period, margin.refresh);
   const [periodOpen, setPeriodOpen] = useState(false);
   const periodRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -232,6 +233,17 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
     };
   }, [financeAdmin]);
   const showDemo = financeAdmin && demoAvailable;
+
+  // First-time walkthrough: opens once per browser for the demo's finance admin; re-openable from the account menu.
+  const [tourOpen, setTourOpen] = useState(false);
+  useEffect(() => {
+    if (!showDemo) return;
+    try {
+      if (window.localStorage.getItem(TOUR_KEY) !== "done") setTourOpen(true);
+    } catch {
+      /* storage blocked: no automatic tour */
+    }
+  }, [showDemo]);
 
   // "Get started" while a self-serve company is still onboarding. Checked on each navigation until steps 1–4 are
   // done, then never again this session (a finished company doesn't un-finish by browsing).
@@ -388,7 +400,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                           <Link
                             href={item.href}
                             data-tip={item.label}
-                            aria-current={item.id === current.id ? "page" : undefined}
+                            aria-current={item.id === current.id || (item.id === "setup" && (current.id === "plans" || current.id === "import")) ? "page" : undefined}
                             onClick={() => setNavOpen(false)}
                           >
                             <Icon name={item.icon} />
@@ -418,6 +430,19 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                     <strong>{user.email}</strong>
                     <span className="small muted">{role ? `${role} · ` : ""}{humanize(user.customer_id)}</span>
                   </div>
+                  {showDemo ? (
+                    <button
+                      type="button"
+                      className="pop-item"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setTourOpen(true);
+                      }}
+                    >
+                      <Icon name="play" />
+                      <span className="pi-text">Take the tour</span>
+                    </button>
+                  ) : null}
                   <Link className="pop-item" href="/" onClick={() => setMenuOpen(false)}>
                     <Icon name="arrowL" />
                     <span className="pi-text">Home page</span>
@@ -591,6 +616,14 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
               </div>
               <div className="demo-body">{demoConsole ?? <DemoConsole onClose={closeDemo} />}</div>
             </aside>
+          ) : null}
+          {tourOpen && showDemo ? (
+            <Walkthrough
+              onClose={() => setTourOpen(false)}
+              onOpenDemo={() => {
+                setDemoOpen(true);
+              }}
+            />
           ) : null}
         </div>
       </ToastProvider>

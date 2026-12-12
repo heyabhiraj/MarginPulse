@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MarginPulse — Margin Guard for per-minute voice AI",
+  title: "MarginPulse — never sell a unit below cost",
   description:
-    "Your voice agents are priced per minute. Your costs aren't. MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.",
+    "You bill per minute, token or request on Stripe. Your costs aren't flat. MarginPulse makes sure no unit is sold below cost and no usage invoice goes out wrong.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

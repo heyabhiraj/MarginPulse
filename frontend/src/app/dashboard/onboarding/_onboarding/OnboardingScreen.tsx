@@ -843,7 +843,7 @@ export function OnboardingScreen() {
     <div className="page-head">
       <div>
         <h1>Get started</h1>
-        <p>Five steps from your Stripe test key to your first margin number. About 3 minutes.</p>
+        <p>Four quick steps from your Stripe test key to your first margin number, about 3 minutes. Going live is optional: every workspace starts in shadow mode and blocks nothing until you switch it on.</p>
       </div>
       {state ? (
         <span className="chip">

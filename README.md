@@ -1,8 +1,12 @@
 # MarginPulse Margin Guard
 
-**Your voice agents are priced per minute. Your costs aren't. MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.**
+**You bill per minute, token or request. Your costs aren't flat. MarginPulse makes sure no unit is sold below cost and no usage invoice goes out wrong.** Voice AI is the demo, but any usage-based product billed through Stripe fits.
 
 Margin Guard sits on a voice-AI vendor's Stripe usage billing. It records the cost behind every billed minute, sends billable minutes to Stripe Billing meters, blocks discounts that would sell below cost plus a margin floor (R1), and holds every renewal invoice until Stripe's numbers match the call ledger to the minute and the cent (R4). Design: `docs/superpowers/specs/2026-12-09-marginpulse-margin-guard-design.md`; one-pager: `docs/one-pager.md`; architecture: `docs/architecture.md`.
+
+## First-time walkthrough
+
+Sign in as the demo finance admin (the demo build only) and a four-step tour opens by itself: **1. Load sample data** (one click simulates a month of calls for three fictional customers in your Stripe sandbox), **2. See who is losing money**, **3. Check a discount** in Deal Desk, **4. Catch a wrong invoice** with the Demo console. Re-open it any time from the account menu ("Take the tour"). The same **Load sample data** button is on an empty Margin Pulse. New workspaces start in shadow mode (nothing is blocked until you switch to Enforce); the seeded demo runs in enforce mode so the blocks are visible. Settings groups Setup, Plans and the CSV check under one sidebar item.
 
 ## Margin Guard quickstart
 

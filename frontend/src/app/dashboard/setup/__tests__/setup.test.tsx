@@ -242,7 +242,7 @@ describe("Setup (S6)", () => {
   });
 
   it("keeps the cURL, Python and Node snippets identical to sdk/README.md", () => {
-    const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8");
+    const readme = readFileSync(resolve(__dirname, "../../../../../../sdk/README.md"), "utf8").replace(/\r\n/g, "\n");
     expect(SNIPPETS.map((s) => s.label)).toEqual(["cURL", "Python", "Node"]);
     for (const snippet of SNIPPETS) expect(readme).toContain(snippet.code);
     expect(SNIPPETS[1].code).toContain("mp.record_calls(");

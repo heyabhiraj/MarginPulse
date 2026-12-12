@@ -10,9 +10,9 @@ describe("marketing homepage", () => {
     render(<Home />);
 
     const heading = screen.getByRole("heading", { level: 1 });
-    expect(heading.textContent).toBe("Your voice agents are priced per minute. Your costs aren't.");
+    expect(heading.textContent).toBe("You bill per minute, token or request. Your costs aren't flat.");
     expect(
-      screen.getByText("MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong."),
+      screen.getByText("MarginPulse sits on your Stripe usage billing and makes sure no unit is sold below cost and no usage invoice goes out wrong."),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: /open dashboard/i }).getAttribute("href")).toBe("/dashboard");
     expect(screen.getByRole("navigation", { name: "Main navigation" })).toBeTruthy();

@@ -16,6 +16,10 @@ const faqs = [
     answer: "Yes. The original CSV margin check is under Quick check (CSV) in the dashboard. It estimates margins from the file you upload and does not touch Stripe.",
   },
   {
+    question: "Is it only for voice AI?",
+    answer: "No. Voice AI is the demo, but any product billed per unit through Stripe fits: minutes, tokens, requests or a custom unit. You define the unit and your own cost components (for example model, storage or carrier fees) when you set up a plan.",
+  },
+  {
     question: "Is the demo data real?",
     answer: "No. Aurva Voice and its contact centers are fictional, the figures on this page are illustrative, and the demo runs in a Stripe sandbox.",
   },
@@ -25,7 +29,7 @@ const capabilities = [
   {
     number: "01",
     title: "Watch margin per customer",
-    description: "Cost per minute from speech-to-text, LLM, text-to-speech and telephony, against the price each contact center pays, worst margin first.",
+    description: "Your cost per unit (for voice: speech-to-text, LLM, text-to-speech and telephony) against the price each customer pays, worst margin first.",
     icon: "↗",
   },
   {
@@ -63,15 +67,15 @@ export default function Home() {
 
       <section className="home-hero" id="top">
         <div className="hero-copy">
-          <h1>Your voice agents are priced per minute. <em>Your costs aren&apos;t.</em></h1>
+          <h1>You bill per minute, token or request. <em>Your costs aren&apos;t flat.</em></h1>
           <p className="hero-description">
-            MarginPulse makes sure no minute is sold below cost and no invoice goes out wrong.
+            MarginPulse sits on your Stripe usage billing and makes sure no unit is sold below cost and no usage invoice goes out wrong.
           </p>
           <div className="hero-actions">
             <a className="home-button home-button-dark" href="/dashboard">Try the live demo <span aria-hidden="true">→</span></a>
             <a className="hero-secondary" href="#platform">See how it works <span aria-hidden="true">↓</span></a>
           </div>
-          <p className="hero-note"><span aria-hidden="true">✳</span> Built for vendors that bill US and UK contact centers per minute through Stripe.</p>
+          <p className="hero-note"><span aria-hidden="true">✳</span> Built for usage-based products billed through Stripe: voice AI, LLM APIs, messaging and compute.</p>
           <div className="hero-demo" aria-label="Live demo sign-in">
             <strong>Live demo · Stripe sandbox, fictional data</strong>
             <span>Admin: <code>finance@aurva.example</code></span>
@@ -101,7 +105,7 @@ export default function Home() {
             </div>
             <div className="preview-insight"><span className="insight-mark">↗</span><span><strong>Bluefin Health is below your floor</strong><small>Illustrative · review it on Margin Pulse</small></span><span className="insight-arrow">→</span></div>
           </div>
-          <div className="visual-caption"><span className="caption-dot" /> Every minute priced above cost</div>
+          <div className="visual-caption"><span className="caption-dot" /> Every unit priced above cost</div>
         </div>
       </section>
 
@@ -114,8 +118,8 @@ export default function Home() {
 
       <section className="home-platform" id="platform">
         <div className="section-intro">
-          <span className="home-eyebrow">TWO RULES, ENFORCED</span>
-          <h2>Price every minute above cost.<br /><em>Charge only what you can prove.</em></h2>
+          <span className="home-eyebrow">TWO CHECKS, ALWAYS ON</span>
+          <h2>Price every unit above cost.<br /><em>Charge only what you can prove.</em></h2>
           <p>MarginPulse sits on your Stripe usage billing and checks the two places margin leaks: deals and invoices.</p>
         </div>
         <div className="capability-grid">
@@ -167,8 +171,8 @@ export default function Home() {
           <a className="workflow-link" href="/dashboard/setup">Open setup <span aria-hidden="true">→</span></a>
         </div>
         <div className="workflow-steps">
-          <article><span>1</span><div><h3>Send call records</h3><p>One record per finished call, with its cost by component. Resending the same call is safe.</p></div></article>
-          <article><span>2</span><div><h3>Start in shadow mode</h3><p>See which discounts would be blocked and which invoices would be held, without stopping anything.</p></div></article>
+          <article><span>1</span><div><h3>Send usage records</h3><p>One record per finished call, request or job, with its cost by component. Resending the same record is safe.</p></div></article>
+          <article><span>2</span><div><h3>Start in shadow mode (the default)</h3><p>New workspaces only watch. See which discounts would be blocked and which invoices would be held, without stopping anything.</p></div></article>
           <article><span>3</span><div><h3>Switch to enforce</h3><p>Deals below your floor need an override, and invoices that don&apos;t match your ledger wait for a fix.</p></div></article>
         </div>
       </section>
@@ -197,7 +201,7 @@ export default function Home() {
 
       <footer className="home-footer">
         <a className="home-brand" href="#top"><span className="home-brand-mark" aria-hidden="true">M</span><span>MarginPulse</span></a>
-        <span>Margin Guard for per-minute voice AI billing.</span>
+        <span>Margin protection for usage-based billing on Stripe.</span>
         <nav className="footer-links" aria-label="Footer">
           <a href="#platform">Platform</a>
           <a href="#how-it-works">How it works</a>

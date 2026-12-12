@@ -61,9 +61,9 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
         <div className="login-brand">
           <Brand size={40} />
         </div>
-        <p className="login-tag">Every minute priced above cost. Every invoice verified before it charges.</p>
+        <p className="login-tag">Every unit priced above cost. Every usage invoice checked before it charges.</p>
         <p className="login-foot">
-          Margin Guard for voice-AI vendors that bill contact centers per minute through Stripe.
+          Margin protection for usage-based products billed through Stripe: voice AI, LLM APIs, messaging and more.
         </p>
       </section>
       <main className="login-main" id="main" tabIndex={-1}>

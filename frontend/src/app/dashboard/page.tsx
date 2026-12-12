@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
-import { usePeriod } from "../../lib/period";
+import { usePeriod, useRefreshOnChange } from "../../lib/period";
+import { SampleDataButton, useDemoAvailable } from "../../components/Walkthrough";
 import type { MarginList, MarginStatus } from "../../lib/types";
 import { unitFromSpec } from "../../lib/units";
 import { RETRY_MS, usePoll } from "../../lib/usePoll";
@@ -71,11 +72,9 @@ function useOnboardingRedirect(): void {
 export default function MarginPulsePage() {
   useOnboardingRedirect();
   const period = usePeriod();
+  const demoAvailable = useDemoAvailable();
   const { data, error, loading, updatedAt, refresh } = usePoll(() => getMarginCustomers(period), POLL_MS);
-  useEffect(() => {
-    refresh(); // the period menu changed: fetch that period now
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period]);
+  useRefreshOnChange(period, refresh); // the period menu changed: fetch that period now
   const announcement = useFloorAnnouncement(data);
   const withCalls = data ? hasCalls(data) : false;
   const view = unitFromSpec(data?.unit);
@@ -106,14 +105,17 @@ export default function MarginPulsePage() {
             icon={minutes ? "phone" : "zap"}
             title={minutes ? "No calls yet." : "No usage yet."}
             actions={
-              <Link className="btn btn-primary" href="/dashboard/setup">
-                Open setup
-                <Icon name="arrowR" />
-              </Link>
+              <>
+                {demoAvailable ? <SampleDataButton /> : null}
+                <Link className={demoAvailable ? "btn btn-secondary" : "btn btn-primary"} href="/dashboard/setup">
+                  Open setup
+                  <Icon name="arrowR" />
+                </Link>
+              </>
             }
           >
             {minutes
-              ? "Send your first call record and MarginPulse starts tracking margin within seconds. Demoing? Open the Demo console (top right) and simulate a month of calls."
+              ? "Send your first call record and MarginPulse starts tracking margin within seconds. Just looking around? Load sample data to fill this screen in one click."
               : "Send your first usage event and MarginPulse starts tracking margin within seconds."}
           </EmptyState>
         </section>

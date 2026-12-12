@@ -12,9 +12,9 @@ export type OnboardingState = { current: StepNo; done: StepDone; complete: boole
 
 export const STEPS: { n: StepNo; title: string }[] = [
   { n: 1, title: "Connect Stripe" },
-  { n: 2, title: "Unit and first plan" },
-  { n: 3, title: "First customer" },
-  { n: 4, title: "Send first usage" },
+  { n: 2, title: "Pick your unit and price" },
+  { n: 3, title: "Add a customer" },
+  { n: 4, title: "Send a first usage event" },
   { n: 5, title: "Go live" },
 ];
 
