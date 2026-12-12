@@ -58,8 +58,10 @@ type FormState = {
   fee: string;
   tiers: TierDraft[];
   method: Collection["method"];
+  weighted: boolean;
+  target: string;
 };
-type FormErrors = { name?: string; unit?: string; label?: string; fee?: string; tiers?: boolean };
+type FormErrors = { name?: string; unit?: string; label?: string; fee?: string; tiers?: boolean; target?: string };
 
 /** Cents → the fee field's text: 50000 → `500`, 4999 → `49.99`, 0 → `` (no fee). */
 function feeText(cents: number): string {
@@ -69,7 +71,7 @@ function feeText(cents: number): string {
 }
 
 function initialForm(plan: Plan | null): FormState {
-  if (!plan) return { name: "", unit: null, label: "", fee: "", tiers: [{ up_to: "", price: "" }], method: "charge_automatically" };
+  if (!plan) return { name: "", unit: null, label: "", fee: "", tiers: [{ up_to: "", price: "" }], method: "charge_automatically", weighted: false, target: "60" };
   return {
     name: plan.name,
     unit: null,
@@ -77,6 +79,8 @@ function initialForm(plan: Plan | null): FormState {
     fee: feeText(plan.platform_fee_cents),
     tiers: draftsFromTiers(plan.tiers),
     method: plan.collection.method,
+    weighted: plan.billing_basis === "cost_weighted",
+    target: String(plan.target_margin_pct ?? 60),
   };
 }
 
@@ -107,6 +111,12 @@ function planBody(form: FormState, pickUnit: boolean, netDays: number): { body: 
     else fee = micros / MICROS_PER_CENT;
   }
 
+  let target = 0;
+  if (form.weighted) {
+    target = Number(form.target);
+    if (!Number.isInteger(target) || target < 5 || target > 90) errors.target = "Enter a whole number from 5 to 90.";
+  }
+
   const { tiers } = readTierDrafts(form.tiers);
   if (!tiers) errors.tiers = true;
   if (Object.keys(errors).length || !tiers) return { body: null, errors };
@@ -117,6 +127,10 @@ function planBody(form: FormState, pickUnit: boolean, netDays: number): { body: 
     tiers: tiers.map((t) => ({ up_to_display: t.up_to, unit_amount_micros: t.unit_amount_micros })),
     collection: { method: form.method, days_until_due: form.method === "send_invoice" ? netDays : null },
   };
+  if (form.weighted) {
+    body.billing_basis = "cost_weighted";
+    body.target_margin_pct = target;
+  }
   if (pickUnit && form.unit) {
     body.unit = form.unit;
     if (form.unit === "custom") body.unit_label = label;
@@ -215,6 +229,12 @@ function PlanCard({
           <dt>Platform fee</dt>
           <dd className="num">{feeLine(plan)}</dd>
         </div>
+        {plan.billing_basis === "cost_weighted" ? (
+          <div>
+            <dt>Billing basis</dt>
+            <dd>Cost-weighted · {plan.target_margin_pct}% target margin</dd>
+          </div>
+        ) : null}
         <div>
           <dt>Customers pay by</dt>
           <dd className="pay">
@@ -412,6 +432,43 @@ export function PlanForm({ formId, plan, unit, busy, error, onSubmit, onEdited }
       ) : (
         <p className="help tier-wait">Choose a unit to set tier prices.</p>
       )}
+
+      <div className="field weighted">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={form.weighted}
+            disabled={busy}
+            onChange={(e) => update({ weighted: e.target.checked })}
+          />{" "}
+          Weight usage by cost
+        </label>
+        <p className="help">
+          Each event is billed as the units that earn your target margin on its real cost, so an expensive call
+          counts for more than a cheap one. Your price per unit stays the same.
+        </p>
+        {form.weighted ? (
+          <>
+            <label className="field-label" htmlFor={`${ids}-target`}>
+              Target gross margin (%)
+            </label>
+            <input
+              id={`${ids}-target`}
+              className="input num"
+              inputMode="numeric"
+              value={form.target}
+              disabled={busy}
+              onChange={(e) => update({ target: e.target.value })}
+              aria-invalid={errors.target ? true : undefined}
+            />
+            <p className="help">
+              Example: an event costing you $0.01 at a {Number(form.target) || 60}% target is billed as the units
+              worth ${(0.01 / (1 - (Number(form.target) || 60) / 100)).toFixed(4)} at your first-tier price.
+            </p>
+            <FieldError id={`${ids}-target-err`}>{errors.target}</FieldError>
+          </>
+        ) : null}
+      </div>
 
       <div className="field collection">
         <span className="field-label">Customers pay by</span>

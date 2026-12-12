@@ -19,7 +19,7 @@ import re
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -66,6 +66,14 @@ class PlanIn(BaseModel):
     collection: CollectionIn = Field(default_factory=CollectionIn)
     unit: Literal["minutes", "tokens", "requests", "custom"] | None = None
     unit_label: str | None = Field(None, min_length=1, max_length=30, pattern=r"^[a-z][a-z ]*$")
+    billing_basis: Literal["flat", "cost_weighted"] = "flat"
+    target_margin_pct: int | None = Field(None, ge=5, le=90)
+
+    @model_validator(mode="after")
+    def _weighted_needs_target(self):
+        if self.billing_basis == "cost_weighted" and self.target_margin_pct is None:
+            raise ValueError("target_margin_pct is required for cost-weighted billing")
+        return self
 
 
 def plan_key_for(name: str) -> str:
@@ -195,6 +203,8 @@ def _apply(db: Session, plan: PricingPlan, tenant: Tenant, *, unit: str, label: 
     plan.stripe_platform_price_id = synced["fee_price"]
     plan.stripe_metered_price_id = synced["metered_price"]
     plan.version = version
+    plan.billing_basis = body.billing_basis
+    plan.target_margin_bps = body.target_margin_pct * 100 if body.billing_basis == "cost_weighted" else None
     policy = db.get(MarginPolicy, tenant.id)
     if policy is None:  # registration creates one; keep the new-company defaults if it is somehow missing
         policy = MarginPolicy(tenant_id=tenant.id, enforcement_mode="shadow", floor_bps=2500, at_risk_band_bps=500,
@@ -281,6 +291,8 @@ def plan_item(plan: PricingPlan) -> dict:
         "plan_key": plan.plan_key, "name": plan.name, "version": plan.version,
         "platform_fee_cents": plan.platform_fee_cents, "tiers": _plan_tiers(plan.tiers_json),
         "collection": {"method": plan.collection_method, "days_until_due": plan.days_until_due},
+        "billing_basis": plan.billing_basis,
+        "target_margin_pct": plan.target_margin_bps // 100 if plan.target_margin_bps else None,
         "stripe": {"product_id": plan.stripe_product_id, "platform_price_id": plan.stripe_platform_price_id,
                    "metered_price_id": plan.stripe_metered_price_id},
     }

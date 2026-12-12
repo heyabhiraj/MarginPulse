@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from app.chain import append_link, call_payload, canonical_json
 from app.models import Call, EndCustomer, MarginPolicy
 from app.money import parse_usd_to_micros
-from app.units import billable_units
+from app.units import billable_units, tenant_unit
+from app.weighting import weightings
 
 MAX_EVENTS = 500
 FUTURE_TOLERANCE = timedelta(minutes=5)
@@ -98,6 +99,8 @@ def ingest_usage(db: Session, *, tenant_id: str, records: list[dict], now: datet
     max_quantity = MAX_MINUTES_SECONDS if unit == "minutes" else MAX_QUANTITY
 
     customers = {c.external_ref: c.id for c in db.scalars(select(EndCustomer).where(EndCustomer.tenant_id == tenant_id))}
+    weighted = weightings(db, tenant_id)
+    per = tenant_unit(db, tenant_id).per
     wanted = [r["event_id"] for r in records if isinstance(r, dict) and isinstance(r.get("event_id"), str)]
     known: dict[str, str] = {}
     if wanted:
@@ -149,6 +152,8 @@ def ingest_usage(db: Session, *, tenant_id: str, records: list[dict], now: datet
             continue
 
         units = billable_units(unit, rec.quantity)
+        if customer_id in weighted:
+            units = weighted[customer_id].units(sum(micros.values()), per)
         call = Call(
             tenant_id=tenant_id, end_customer_id=customer_id, call_id=rec.event_id, started_at=_utc(rec.occurred_at),
             duration_seconds=rec.quantity if unit == "minutes" else 0, billable_minutes=units,

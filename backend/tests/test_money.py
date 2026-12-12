@@ -121,3 +121,13 @@ def test_margin_bps():
 @pytest.mark.parametrize("cost,floor,expected", [(125_000, 2500, 166_667), (45_000, 2500, 60_000), (60_001, 2500, 80_002)])
 def test_min_price_micros(cost, floor, expected):
     assert min_price_micros(cost, floor) == expected
+
+
+def test_weighted_units_rounds_up_and_validates():
+    from app.money import weighted_units
+    assert weighted_units(31_200, 6000, 2000, per=1000) == 39_000
+    assert weighted_units(1, 5000, 1_000_000) == 1
+    assert weighted_units(0, 5000, 1_000_000) == 0
+    for bad in [(10, 0, 5), (10, 10_000, 5), (10, 5000, 0), (-1, 5000, 5)]:
+        with pytest.raises(ValueError):
+            weighted_units(*bad)

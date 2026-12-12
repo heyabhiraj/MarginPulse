@@ -93,6 +93,7 @@ def test_get_plans_reports_unit_and_micros(api, acme):
             "plan_key": "growth", "name": "Growth", "version": 1, "platform_fee_cents": 1000,
             "tiers": [{"up_to": 1000000, "unit_amount_micros": 2000}, {"up_to": None, "unit_amount_micros": 1500}],
             "collection": {"method": "charge_automatically", "days_until_due": None},
+            "billing_basis": "flat", "target_margin_pct": None,
             "stripe": created["stripe"],
         }
 
@@ -486,3 +487,15 @@ def test_setup_status_selfserve_plan_checks(api, acme):
     assert checks["plans"] == {"key": "plans", "ok": True, "detail": "1 plan synced"}
     assert api.post("/api/v1/plans", json=_plan("Scale")).status_code == 201
     assert _checks(api)["plans"]["detail"] == "2 plans synced"
+
+
+def test_cost_weighted_plan_round_trips_and_validates(api, acme, fake_stripe):
+    r = api.post("/api/v1/plans", json=_plan("Weighted", billing_basis="cost_weighted", target_margin_pct=60))
+    assert r.status_code == 201
+    item = next(p for p in api.get("/api/v1/plans").json()["plans"] if p["plan_key"] == "weighted")
+    assert (item["billing_basis"], item["target_margin_pct"]) == ("cost_weighted", 60)
+    assert api.post("/api/v1/plans", json=_plan("NoTarget", billing_basis="cost_weighted")).status_code == 422
+    assert api.post("/api/v1/plans", json=_plan("Tiny", billing_basis="cost_weighted", target_margin_pct=1)).status_code == 422
+    assert api.post("/api/v1/plans", json=_plan("Plain")).status_code == 201
+    flat = next(p for p in api.get("/api/v1/plans").json()["plans"] if p["plan_key"] == "plain")
+    assert (flat["billing_basis"], flat["target_margin_pct"]) == ("flat", None)

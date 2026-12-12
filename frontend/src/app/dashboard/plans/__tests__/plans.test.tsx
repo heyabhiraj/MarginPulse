@@ -209,6 +209,26 @@ describe("Plans", () => {
     expect(within(second).getByText(/Priced in tokens/)).toBeTruthy();
   });
 
+  it("cost-weighted: the checkbox reveals a target margin and the body carries it", async () => {
+    const created = { ...GROWTH, version: 1, platform_fee_cents: 0, tiers: [{ up_to: null, unit_amount_micros: 2_000 }] };
+    const api = mockApi({
+      [ME]: { body: owner(ACME) },
+      [PLANS]: { body: EMPTY },
+      [CONNECTION]: { body: CONNECTED },
+      [CREATE]: { status: 201, body: created },
+    });
+    renderPlans();
+    const dialog = await openDrawer("New plan");
+    type(within(dialog).getByLabelText("Plan name"), "Growth");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "Tokens" }));
+    type(within(dialog).getByLabelText("Price per 1K tokens"), "0.002");
+    fireEvent.click(within(dialog).getByLabelText("Weight usage by cost"));
+    type(within(dialog).getByLabelText("Target gross margin (%)"), "70");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create plan" }));
+    await flush();
+    expect(callsTo(api, CREATE)[0]).toMatchObject({ billing_basis: "cost_weighted", target_margin_pct: 70 });
+  });
+
   it("checks the form before sending anything: name, unit, every tier price", async () => {
     const api = mockApi({ [ME]: { body: owner(ACME) }, [PLANS]: { body: EMPTY }, [CONNECTION]: { body: CONNECTED } });
     renderPlans();

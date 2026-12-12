@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.chain import append_link, call_payload, canonical_json
 from app.models import Call, EndCustomer, MarginPolicy
 from app.money import billable_minutes, parse_usd_to_micros
+from app.weighting import weightings
 
 COMPONENTS = ("stt", "llm", "tts", "telephony")
 FUTURE_TOLERANCE = timedelta(minutes=5)
@@ -81,6 +82,7 @@ def _utc(value: datetime) -> datetime:
 
 def ingest_calls(db: Session, *, tenant_id: str, records: list[dict], now: datetime) -> list[CallResult]:
     customers = {c.external_ref: c.id for c in db.scalars(select(EndCustomer).where(EndCustomer.tenant_id == tenant_id))}
+    weighted = weightings(db, tenant_id)
     wanted = [r["call_id"] for r in records if isinstance(r, dict) and isinstance(r.get("call_id"), str)]
     known: dict[str, str] = {}
     if wanted:
@@ -129,6 +131,8 @@ def ingest_calls(db: Session, *, tenant_id: str, records: list[dict], now: datet
             continue
 
         minutes = billable_minutes(rec.duration_seconds)
+        if customer_id in weighted:
+            minutes = weighted[customer_id].units(sum(micros.values()))
         call = Call(
             tenant_id=tenant_id, end_customer_id=customer_id, call_id=rec.call_id, started_at=_utc(rec.started_at),
             duration_seconds=rec.duration_seconds, billable_minutes=minutes,

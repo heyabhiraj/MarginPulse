@@ -182,6 +182,9 @@ export type Plan = {
   platform_fee_cents: number;
   tiers: PlanTier[];
   collection: Collection;
+  /** "cost_weighted": billed units are scaled to each event's cost so the target margin holds. */
+  billing_basis?: "flat" | "cost_weighted";
+  target_margin_pct?: number | null;
   stripe: PlanStripeIds;
 };
 /**
@@ -198,6 +201,8 @@ export type PlanBody = {
   collection: Collection;
   unit?: Unit;
   unit_label?: string;
+  billing_basis?: "flat" | "cost_weighted";
+  target_margin_pct?: number;
 };
 
 // --- deals ------------------------------------------------------------------------------------------------

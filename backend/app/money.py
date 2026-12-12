@@ -158,3 +158,15 @@ def min_price_micros(cost_micros_per_min: int, floor_bps: int) -> int:
     if not 0 <= floor_bps < 10_000:
         raise ValueError("floor_bps must be in [0, 10000)")
     return -(-(cost_micros_per_min * 10_000) // (10_000 - floor_bps))
+
+
+def weighted_units(cost_total_micros: int, target_margin_bps: int, ref_price_micros: int, per: int = 1) -> int:
+    """Cost-weighted meter units for one event: the units that, at the reference price, earn `target_margin_bps`
+    over the event's real cost. Integer maths, rounded up; an event with no cost still bills one unit's worth of
+    nothing (0)."""
+    if not 0 < target_margin_bps < 10_000:
+        raise ValueError("target_margin_bps must be in (0, 10000)")
+    if ref_price_micros <= 0 or per <= 0 or cost_total_micros < 0:
+        raise ValueError("invalid weighting inputs")
+    required_revenue = -(-(cost_total_micros * 10_000) // (10_000 - target_margin_bps))
+    return -(-(required_revenue * per) // ref_price_micros)

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.calls import ingest_calls
 from app.chain import GENESIS, call_payload, canonical_json, verify_chain
-from app.models import Call, MarginPolicy, Tenant
+from app.models import Call, MarginPolicy, PricingPlan, Tenant
 
 EV = {"event_id": "ev_1", "customer": "acme_c1", "occurred_at": "2026-12-19T10:00:00Z", "quantity": 40000,
       "costs": {"llm": "0.0300", "embedding": "0.0012"}}
@@ -148,3 +148,18 @@ def test_usage_is_tenant_scoped(api, tenant, selfserve):
     res = post_usage(api, [EV], key="aurva-test-key")
     r = res.json()["results"][0]
     assert (r["status"], r["error"]) == ("rejected", "unknown customer 'acme_c1'")
+
+
+def test_cost_weighted_plan_bills_units_scaled_to_cost(api, growth, selfserve, db):
+    plan = db.get(PricingPlan, (selfserve.tenant_id, "growth"))
+    plan.billing_basis, plan.target_margin_bps = "cost_weighted", 6000
+    db.commit()
+    r = post_usage(api, [EV])
+    # cost 31,200 micros at 60% margin needs 78,000 micros revenue = 39,000 tokens at 2,000 micros / 1,000
+    assert r.json()["results"][0]["billable_units"] == 39000
+    row = db.scalar(select(Call).where(Call.call_id == "ev_1"))
+    assert (row.raw_quantity, row.billable_minutes, row.cost_total_micros) == (40000, 39000, 31200)
+
+
+def test_flat_plan_unchanged_by_weighting_code(api, selfserve, db):
+    assert post_usage(api, [EV]).json()["results"][0]["billable_units"] == 40000

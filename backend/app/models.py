@@ -230,6 +230,9 @@ class PricingPlan(Base):
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     # [{"version", "metered_price_id", "platform_price_id", "tiers", "platform_fee_cents"}] of earlier versions
     previous_prices: Mapped[list | None] = mapped_column(JSON)
+    # "flat": bill the real quantity. "cost_weighted": bill units scaled to each event's cost at target_margin_bps
+    billing_basis: Mapped[str] = mapped_column(String(20), default="flat", server_default="flat")
+    target_margin_bps: Mapped[int | None] = mapped_column(Integer)
 
 
 class MarginPolicy(Base):
