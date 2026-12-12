@@ -796,3 +796,8 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .models-note{margin-top:18px;font-size:14px;color:#52675f;max-width:760px}
 @media(max-width:1000px){.variance-grid,.models-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:640px){.home-variance{padding:60px 25px}.variance-grid,.models-grid{grid-template-columns:1fr}}
+
+.weighted-home{margin:28px 0 8px;padding:22px 24px;border:1px solid var(--line);border-radius:16px;background:var(--surface-sunken)}
+.weighted-home h3{margin:0 0 8px}
+.weighted-steps{display:flex;gap:18px;flex-wrap:wrap;margin:12px 0}
+.weighted-eg{font-size:14px;opacity:.8;margin:0}

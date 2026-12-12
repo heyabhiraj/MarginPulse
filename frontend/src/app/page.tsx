@@ -162,6 +162,16 @@ export default function Home() {
               </article>
             ))}
           </div>
+          <div className="weighted-home">
+            <h3>Or let MarginPulse weight every event by its cost</h3>
+            <p>Turn on <strong>cost-weighted billing</strong> for a plan and set a target gross margin. Each call is reported to Stripe&apos;s meter as the units that earn that margin on its real cost, so an expensive call counts for more than a cheap one. Your price list does not change.</p>
+            <div className="weighted-steps">
+              <span><strong>1.</strong> Record the real cost of each call</span>
+              <span><strong>2.</strong> Pick a target margin, say 60%</span>
+              <span><strong>3.</strong> Stripe bills the weighted units</span>
+            </div>
+            <p className="weighted-eg">Example: a call costing you $0.0312 at a 60% target, priced at $0.002 per 1K tokens, bills as 39,000 tokens, not 40,000.</p>
+          </div>
           <p className="models-note">Whichever you choose, report the real cost of each call to Stripe&apos;s meter, not one flat unit. MarginPulse keeps that cost per call and warns you when a customer drops below your floor. Figures are illustrative ranges, not quotes.</p>
         </div>
       </section>
