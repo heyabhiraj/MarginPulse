@@ -1,3 +1,5 @@
+import { COST_DRIVERS, COST_VARIANCE_NOTE, PRICING_MODELS } from "../lib/pricingModels";
+
 const faqs = [
   {
     question: "What does MarginPulse check?",
@@ -56,6 +58,7 @@ export default function Home() {
         </a>
         <nav className="home-nav-links" aria-label="Main navigation">
           <a href="#platform">Platform</a>
+          <a href="#cost-gap">The cost gap</a>
           <a href="#stripe">With Stripe</a>
           <a href="#how-it-works">How it works</a>
           <a href="#faq">FAQs</a>
@@ -130,6 +133,36 @@ export default function Home() {
               <p>{item.description}</p>
             </article>
           ))}
+        </div>
+      </section>
+
+      <section className="home-variance" id="cost-gap">
+        <div className="section-intro">
+          <span className="home-eyebrow">THE MARGIN TRAP</span>
+          <h2>One flat price.<br /><em>Costs that differ 2 to 3 times.</em></h2>
+          <p>{COST_VARIANCE_NOTE}</p>
+        </div>
+        <div className="variance-grid">
+          {COST_DRIVERS.map((d, i) => (
+            <article className="variance-card" key={d.title}>
+              <span className="variance-num">0{i + 1}</span>
+              <h3>{d.title}</h3>
+              <p>{d.body}</p>
+            </article>
+          ))}
+        </div>
+        <div className="models">
+          <h3>Four ways to price around it</h3>
+          <div className="models-grid">
+            {PRICING_MODELS.map((m) => (
+              <article className="model-card" key={m.name}>
+                <strong>{m.name}</strong>
+                <p>{m.how}</p>
+                <small>Best for: {m.fit}</small>
+              </article>
+            ))}
+          </div>
+          <p className="models-note">Whichever you choose, report the real cost of each call to Stripe&apos;s meter, not one flat unit. MarginPulse keeps that cost per call and warns you when a customer drops below your floor. Figures are illustrative ranges, not quotes.</p>
         </div>
       </section>
 

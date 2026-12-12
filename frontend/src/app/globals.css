@@ -779,3 +779,20 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .settings-tabs a{padding:10px 14px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--text-muted);font-weight:600;font-size:var(--fs-14);text-decoration:none}
 .settings-tabs a:hover{color:var(--brand-900)}
 .settings-tabs a[aria-current="page"]{color:var(--brand-900);border-bottom-color:var(--brand-900)}
+
+.home-variance{padding:90px 40px;max-width:1160px;margin:0 auto}
+.variance-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:40px}
+.variance-card{padding:22px;border:1px solid #dfe8e2;border-radius:18px;background:#fff}
+.variance-num{font-size:12px;font-weight:700;letter-spacing:.1em;color:#2f7a63}
+.variance-card h3{margin:8px 0;font-size:17px}
+.variance-card p{margin:0;font-size:14px;line-height:1.55;color:#52675f}
+.models{margin-top:48px}
+.models h3{font-size:22px;margin:0 0 16px}
+.models-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+.model-card{padding:20px;border-radius:16px;background:#0f3d32;color:#e6f2ec;display:grid;gap:8px;align-content:start}
+.model-card strong{color:#fff;font-size:16px}
+.model-card p{margin:0;font-size:14px;line-height:1.5}
+.model-card small{color:#bfe8a8;font-size:12.5px;line-height:1.45}
+.models-note{margin-top:18px;font-size:14px;color:#52675f;max-width:760px}
+@media(max-width:1000px){.variance-grid,.models-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:640px){.home-variance{padding:60px 25px}.variance-grid,.models-grid{grid-template-columns:1fr}}

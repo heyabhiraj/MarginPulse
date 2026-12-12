@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { Icon } from "../../components/Icon";
 import { getMarginCustomers } from "../../lib/api";
+import { CostSpreadCard } from "./_pulse/spread";
 import { usePeriod, useRefreshOnChange } from "../../lib/period";
 import { SampleDataButton, useDemoAvailable } from "../../components/Walkthrough";
 import type { MarginList, MarginStatus } from "../../lib/types";
@@ -128,6 +129,7 @@ export default function MarginPulsePage() {
         <FloorAlertStrip customers={data.customers} floorBps={data.policy.floor_bps} />
         <PulseTiles data={data} loading={false} />
         <CustomersTable customers={data.customers} floorBps={data.policy.floor_bps} view={view} />
+        <CostSpreadCard customers={data.customers} view={view} />
         <div className="pulse-lower">
           <CostMixPanel customers={data.customers} view={view} />
           <LatestCalls calls={data.latest_calls} view={view} />

@@ -118,3 +118,12 @@
   .gauge-fill,.gauge-dot{transition:none}
 }
 .alert-input{display:flex;align-items:center;gap:8px}.alert-input .input{flex:1}
+
+.spread-card .spread-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.spread-pair>div{display:grid;gap:2px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-sunken)}
+.spread-pair strong{font-size:var(--fs-16,16px)}
+.spread-pair .spread-bad{border-color:#e7b4ad;background:#fbefed}
+.spread-models{margin-top:10px}
+.spread-models summary{cursor:pointer;font-weight:600;color:var(--brand-700)}
+@media(max-width:640px){.spread-card .spread-pair{grid-template-columns:1fr}}
+.spread-models th{text-align:left}
