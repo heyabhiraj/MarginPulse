@@ -750,3 +750,14 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .hero-demo{display:grid;gap:4px;margin-top:18px;padding:14px 16px;max-width:460px;border:1px dashed #b7d3c6;border-radius:14px;background:#f1f7f3;font-size:13px;color:#33493f}
 .hero-demo strong{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#1f5a4a}
 .hero-demo code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#0f3d32}
+
+.home-stripe{padding:90px 40px;max-width:1160px;margin:0 auto}
+.stripe-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:40px}
+.stripe-card{padding:28px;border:1px solid #dfe8e2;border-radius:20px;background:#fff}
+.stripe-card-accent{background:#0f3d32;border-color:#0f3d32;color:#e6f2ec}
+.stripe-card-accent h3,.stripe-card-accent strong{color:#fff}
+.stripe-tag{font-size:11px;font-weight:700;letter-spacing:.1em;color:#2f7a63}
+.stripe-card-accent .stripe-tag{color:#bfe8a8}
+.stripe-card h3{margin:10px 0 14px;font-size:22px}
+.stripe-card ul{margin:0;padding-left:18px;display:grid;gap:10px;line-height:1.55;font-size:14.5px}
+@media(max-width:900px){.home-stripe{padding:60px 25px}.stripe-grid{grid-template-columns:1fr}}

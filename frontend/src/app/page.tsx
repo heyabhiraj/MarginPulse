@@ -52,6 +52,7 @@ export default function Home() {
         </a>
         <nav className="home-nav-links" aria-label="Main navigation">
           <a href="#platform">Platform</a>
+          <a href="#stripe">With Stripe</a>
           <a href="#how-it-works">How it works</a>
           <a href="#faq">FAQs</a>
           <a href="/dashboard">Sign in</a>
@@ -125,6 +126,36 @@ export default function Home() {
               <p>{item.description}</p>
             </article>
           ))}
+        </div>
+      </section>
+
+      <section className="home-stripe" id="stripe">
+        <div className="section-intro">
+          <span className="home-eyebrow">STRIPE + MARGINPULSE</span>
+          <h2>Stripe collects the money.<br /><em>MarginPulse checks it is above cost.</em></h2>
+          <p>Stripe knows what you charge. It doesn&apos;t know what each minute costs you. MarginPulse adds that side, without replacing your billing.</p>
+        </div>
+        <div className="stripe-grid">
+          <article className="stripe-card">
+            <span className="stripe-tag">STRIPE DOES</span>
+            <h3>Bills the usage</h3>
+            <ul>
+              <li><strong>Meters and tiered prices</strong> turn billable minutes into a usage charge, plus a flat platform fee.</li>
+              <li><strong>Subscriptions, schedules and coupons</strong> carry plans, plan changes and discounts.</li>
+              <li><strong>Invoices, Checkout and the customer portal</strong> collect payment and show history.</li>
+              <li><strong>Webhooks</strong> tell MarginPulse when an invoice is created or paid.</li>
+            </ul>
+          </article>
+          <article className="stripe-card stripe-card-accent">
+            <span className="stripe-tag">MARGINPULSE ADDS</span>
+            <h3>The margin side</h3>
+            <ul>
+              <li><strong>Real cost per call</strong> (speech-to-text, LLM, text-to-speech, telephony) in a tamper-evident ledger.</li>
+              <li><strong>Margin per customer</strong>: your Stripe price minus ledger cost, against a floor you set.</li>
+              <li><strong>A deal check before Stripe.</strong> A discount below cost plus the floor never reaches Stripe; an override needs a second finance admin.</li>
+              <li><strong>An invoice check against the ledger.</strong> Duplicate or missing minutes hold the invoice, with the difference shown, before it charges.</li>
+            </ul>
+          </article>
         </div>
       </section>
 
