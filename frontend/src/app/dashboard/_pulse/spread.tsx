@@ -70,6 +70,26 @@ export function CostSpreadCard({ customers, view = MINUTES_VIEW }: { customers: 
           ) : null}
           {dear.status === "below_floor" ? `That is why ${dear.name} is below your margin floor.` : "Both can look fine on a flat price until the costly one grows."}
         </p>
+        <div className="weighted-box">
+          <div>
+            <strong>Fix it with cost-weighted billing</strong>
+            <p className="small muted">
+              Instead of billing every {view.unit === "minutes" ? "minute" : per} the same, MarginPulse reports each event to Stripe as the
+              units that earn your target margin on its real cost. Your price list stays the same.
+            </p>
+          </div>
+          <div className="weighted-demo" aria-label="Cost-weighted example">
+            <span>
+              {cheap.name}: <strong>1.0×</strong> per {per}
+            </span>
+            <span>
+              {dear.name}: <strong>{ratio.toFixed(1)}×</strong> per {per}
+            </span>
+          </div>
+          <Link className="btn" href="/dashboard/plans">
+            Turn it on in Plans
+          </Link>
+        </div>
         <details className="spread-models">
           <summary>Four ways to price around it</summary>
           <div className="table-wrap">

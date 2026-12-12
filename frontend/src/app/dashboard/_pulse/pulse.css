@@ -127,3 +127,8 @@
 .spread-models summary{cursor:pointer;font-weight:600;color:var(--brand-700)}
 @media(max-width:640px){.spread-card .spread-pair{grid-template-columns:1fr}}
 .spread-models th{text-align:left}
+
+.weighted-box{display:grid;gap:10px;margin:12px 0;padding:14px;border:1px dashed var(--line);border-radius:12px;background:var(--surface-sunken)}
+.weighted-box p{margin:2px 0 0}
+.weighted-demo{display:flex;gap:16px;flex-wrap:wrap}
+.weighted-box .btn{justify-self:start}
