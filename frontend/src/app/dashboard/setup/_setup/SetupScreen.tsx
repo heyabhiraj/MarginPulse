@@ -21,6 +21,12 @@ import { isFinanceAdmin, useCurrentUser } from "../../../../lib/useCurrentUser";
 import { allOk, checksFor, formatDuration, modeCopy, modeToast, policyLine, usageCheckDetail } from "./model";
 import { CUSTOMER_NOTE, EVENT_NOTE, SNIPPETS, usageSnippets } from "./snippets";
 
+/** The snippets say `http://localhost:8000`; on a hosted dashboard they should point at this site (it proxies /api/v1). */
+function withThisOrigin<T extends { code: string }>(snippets: T[]): T[] {
+  if (typeof window === "undefined" || !window.location.origin) return snippets;
+  return snippets.map((snippet) => ({ ...snippet, code: snippet.code.replaceAll("http://localhost:8000", window.location.origin) }));
+}
+
 /** Live checks refresh often enough that "First call received" turns green while the engineer watches (UX F4). */
 const STATUS_POLL_MS = 3000;
 const PLANS_POLL_MS = 60_000;
@@ -357,15 +363,15 @@ export function SetupScreen() {
               </Link>
             ) : null}
             <CodeTabs
-              snippets={
+              snippets={withThisOrigin(
                 selfServe
                   ? usageSnippets({
                       view,
                       customerRef: customers.data?.customers[0]?.external_ref ?? "your_customer_ref",
                       plan: plans.data?.plans[0],
                     })
-                  : SNIPPETS
-              }
+                  : SNIPPETS,
+              )}
               label="Snippet language"
             />
             <p className="key-row">

@@ -62,10 +62,17 @@ def cost_basis(db: Session, *, tenant_id: str, end_customer_id: str, now: dateti
     return CostBasis(policy.default_cost_micros_per_min, minutes, "default")
 
 
+def previous_window(ec: EndCustomer) -> tuple[int, int]:
+    """The billing period right before the customer's current one: same length, ending where it starts."""
+    return ec.period_start - (ec.period_end - ec.period_start), ec.period_start
+
+
 def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, plan: PricingPlan,
-                      unit: UnitSpec | None = None) -> MarginSnapshot:
+                      unit: UnitSpec | None = None, window: tuple[int, int] | None = None) -> MarginSnapshot:
+    """`window` (unix start, end) views another period than the current one; calls are bounded to [start, end)."""
     per = unit.per if unit is not None else 1
-    start = datetime.fromtimestamp(ec.period_start, timezone.utc)
+    start = datetime.fromtimestamp(window[0] if window else ec.period_start, timezone.utc)
+    end_bound = (Call.started_at < datetime.fromtimestamp(window[1], timezone.utc),) if window else ()
     minutes, stt, llm, tts, tel, total = (int(v) for v in db.execute(
         select(
             func.coalesce(func.sum(Call.billable_minutes), 0),
@@ -75,9 +82,9 @@ def customer_snapshot(db: Session, *, ec: EndCustomer, policy: MarginPolicy, pla
             func.coalesce(func.sum(Call.cost_telephony_micros), 0),
             func.coalesce(func.sum(Call.cost_total_micros), 0),
         ).where(Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start,
-                Call.costs_json.is_(None))
+                Call.costs_json.is_(None), *end_bound)
     ).one())
-    in_period = (Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start)
+    in_period = (Call.tenant_id == ec.tenant_id, Call.end_customer_id == ec.id, Call.started_at >= start, *end_bound)
     q_all, t_all = db.execute(select(func.coalesce(func.sum(Call.billable_minutes), 0),
                                      func.coalesce(func.sum(Call.cost_total_micros), 0)).where(*in_period)).one()
     voice_rows = int(minutes)

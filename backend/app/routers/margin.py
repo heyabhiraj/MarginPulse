@@ -1,7 +1,7 @@
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,7 +12,7 @@ from app.deals import deal_item
 from app import alerts
 from app.config import settings
 from app.deps import Principal, current_principal
-from app.margin import MarginSnapshot, cost_basis, customer_snapshot
+from app.margin import MarginSnapshot, cost_basis, customer_snapshot, previous_window
 from app.units import UnitSpec, tenant_unit
 from app.models import Call, DealRequest, EndCustomer, MarginPolicy, PricingPlan
 
@@ -31,20 +31,23 @@ def _policy(db: Session, tenant_id: str) -> MarginPolicy:
     return policy
 
 
-def _snapshot(db: Session, ec: EndCustomer, policy: MarginPolicy, unit: UnitSpec) -> MarginSnapshot:
+def _snapshot(db: Session, ec: EndCustomer, policy: MarginPolicy, unit: UnitSpec,
+              window: tuple[int, int] | None = None) -> MarginSnapshot:
     plan = db.get(PricingPlan, (ec.tenant_id, ec.plan_key))
     if plan is None:
         raise HTTPException(status_code=404, detail=f"Pricing plan {ec.plan_key} not found")
-    return customer_snapshot(db, ec=ec, policy=policy, plan=plan, unit=unit)
+    return customer_snapshot(db, ec=ec, policy=policy, plan=plan, unit=unit, window=window)
 
 
 @router.get("/api/v1/margin/customers")
-def list_margin(principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def list_margin(period: str = Query("current", pattern="^(current|previous)$"),
+                principal: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     tid = principal.tenant_id
     policy = _policy(db, tid)
     ecs = db.scalars(select(EndCustomer).where(EndCustomer.tenant_id == tid)).all()
     unit = tenant_unit(db, tid)
-    snaps = [_snapshot(db, ec, policy, unit) for ec in ecs]
+    previous = period == "previous"
+    snaps = [_snapshot(db, ec, policy, unit, previous_window(ec) if previous else None) for ec in ecs]
     snaps.sort(key=lambda s: (s.margin_bps is None or s.status == "no_usage", s.margin_bps or 0, s.name))
     revenue = sum(s.revenue_cents for s in snaps)
     cost = sum(s.cost_micros for s in snaps)
@@ -62,8 +65,11 @@ def list_margin(principal: Principal = Depends(current_principal), db: Session =
             "below_floor_count": sum(1 for s in snaps if s.status == "below_floor"),
         },
         "policy": {"floor_bps": policy.floor_bps, "enforcement_mode": policy.enforcement_mode},
-        "period": {"start": min((e.period_start for e in ecs), default=None),
-                   "end": max((e.period_end for e in ecs), default=None)},
+        "period": ({"start": min((previous_window(e)[0] for e in ecs), default=None),
+                    "end": max((previous_window(e)[1] for e in ecs), default=None)}
+                   if previous else
+                   {"start": min((e.period_start for e in ecs), default=None),
+                    "end": max((e.period_end for e in ecs), default=None)}),
         "latest_calls": [
             {"call_id": c.call_id, "customer": names.get(c.end_customer_id), "started_at": _iso(c.started_at),
              "billable_minutes": c.billable_minutes, "cost_total_micros": c.cost_total_micros}

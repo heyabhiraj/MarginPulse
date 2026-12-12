@@ -71,7 +71,12 @@ export default function Home() {
             <a className="hero-secondary" href="#platform">See how it works <span aria-hidden="true">↓</span></a>
           </div>
           <p className="hero-note"><span aria-hidden="true">✳</span> Built for vendors that bill US and UK contact centers per minute through Stripe.</p>
-          <p className="hero-note"><span aria-hidden="true">✳</span> Live demo runs in a Stripe sandbox with fictional data. Sign in as <strong>finance@aurva.example</strong> (admin) or <strong>sales@aurva.example</strong> (deal desk), password <strong>demo@1234567</strong>.</p>
+          <div className="hero-demo" aria-label="Live demo sign-in">
+            <strong>Live demo · Stripe sandbox, fictional data</strong>
+            <span>Admin: <code>finance@aurva.example</code></span>
+            <span>Deal desk: <code>sales@aurva.example</code></span>
+            <span>Password: <code>demo@1234567</code></span>
+          </div>
         </div>
 
         <div className="hero-visual" aria-label="Illustrative Margin Pulse preview">

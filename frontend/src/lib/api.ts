@@ -144,7 +144,8 @@ export const disconnectStripe = () => del<{ connected: false }>("/stripe/connect
 
 // --- margin -----------------------------------------------------------------------------------------------
 
-export const getMarginCustomers = () => api<MarginList>("/margin/customers");
+export const getMarginCustomers = (period: "current" | "previous" = "current") =>
+  api<MarginList>(period === "previous" ? "/margin/customers?period=previous" : "/margin/customers");
 export const getMarginCustomer = (customerId: string) => api<MarginDetail>(`/margin/customers/${id(customerId)}`);
 /** Ruling R-48: the tenant's unit and pricing plans with their graduated tiers, platform fee and Stripe ids. */
 export const getPlans = () => api<PlanList>("/plans");

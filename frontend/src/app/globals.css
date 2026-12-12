@@ -737,3 +737,16 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .footer-links{display:flex;gap:16px;flex-wrap:wrap}
 .footer-links a{color:inherit;text-decoration:none}
 .footer-links a:hover{text-decoration:underline}
+
+.period-menu{position:relative}
+.period-btn{cursor:pointer;gap:6px}
+.period-btn:hover{border-color:var(--brand-700)}
+.period-list{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:220px;margin:0;padding:6px;list-style:none;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-md,12px);box-shadow:0 12px 28px rgba(18,75,67,.16)}
+.period-list button{width:100%;display:grid;gap:2px;text-align:left;padding:10px 12px;border:0;border-radius:var(--r-sm);background:none;cursor:pointer}
+.period-list button:hover{background:var(--surface-sunken)}
+.period-list [aria-selected="true"] button{background:var(--brand-100)}
+.period-list span{font-size:var(--fs-12);color:var(--text-muted)}
+
+.hero-demo{display:grid;gap:4px;margin-top:18px;padding:14px 16px;max-width:460px;border:1px dashed #b7d3c6;border-radius:14px;background:#f1f7f3;font-size:13px;color:#33493f}
+.hero-demo strong{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#1f5a4a}
+.hero-demo code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;color:#0f3d32}

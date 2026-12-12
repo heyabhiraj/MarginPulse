@@ -154,7 +154,6 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
             <p>
               <Link href="/register">New company? Create a workspace</Link>
             </p>
-            <p>Local demo accounts (finance admin and deal desk) are listed in the setup guide.</p>
           </div>
         </div>
       </main>

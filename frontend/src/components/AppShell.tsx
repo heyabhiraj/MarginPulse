@@ -21,7 +21,8 @@ import { Brand } from "./Logomark";
 import { ToastProvider, useToast } from "./Toast";
 import { onboards, loadOnboardingState } from "../app/dashboard/onboarding/_onboarding/steps";
 import { demoProgress, getMarginCustomers, listInvoices } from "../lib/api";
-import { ago, periodLabel } from "../lib/format";
+import { periodLabel } from "../lib/format";
+import { previousPeriod, setPeriod, usePeriod } from "../lib/period";
 import { usePresentingShortcut } from "../lib/present";
 import type { EnforcementMode, Me, Role } from "../lib/types";
 import { RETRY_MS, usePoll } from "../lib/usePoll";
@@ -100,21 +101,16 @@ export function useCrumb(label: string | null | undefined): void {
 // --- live indicator ---------------------------------------------------------------------------------------
 
 /**
- * "Live · updated 2s ago" / "Paused — retrying in 5s" (UX spec S1). Ticks every second but is deliberately not a
+ * "Connected" / "Paused — retrying in 5s" (UX spec S1). Deliberately not a
  * live region: only meaningful changes are announced, never every poll (UX spec §8).
  */
 export function LiveIndicator({ updatedAt, error, className }: { updatedAt?: number; error?: unknown; className?: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
   const paused = Boolean(error);
   const text = paused
     ? `Paused — retrying in ${RETRY_MS / 1000}s`
     : updatedAt
-      ? `Live · updated ${ago(now - updatedAt)}`
-      : "Live · connecting…";
+      ? "Connected"
+      : "Connecting…";
   return (
     <span className={`live${paused ? " paused" : ""}${className ? ` ${className}` : ""}`}>
       <span className="live-dot" aria-hidden="true" />
@@ -202,7 +198,22 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   const demoBtnRef = useRef<HTMLButtonElement>(null);
   const demoRef = useRef<HTMLElement>(null);
 
-  const margin = usePoll(getMarginCustomers, SHELL_POLL_MS);
+  const period = usePeriod();
+  const margin = usePoll(() => getMarginCustomers(period), SHELL_POLL_MS);
+  const refreshMargin = margin.refresh;
+  useEffect(() => {
+    refreshMargin();
+  }, [period, refreshMargin]);
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const periodRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!periodOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!periodRef.current?.contains(e.target as Node)) setPeriodOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [periodOpen]);
   const invoices = usePoll(listInvoices, SHELL_POLL_MS);
 
   // The Demo button exists only for finance admins (R-41; a missing role fails safe) and only when the dev-only
@@ -327,7 +338,7 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
   const belowFloor = margin.data?.totals.below_floor_count ?? 0;
   const held = invoices.data?.held_count ?? 0;
   const mode = margin.data?.policy.enforcement_mode;
-  const period = margin.data?.period;
+  const shownPeriod = margin.data?.period;
   const role = roleLabel(user.role);
   const shellValue = useMemo(() => ({ user, setCrumb }), [user]);
   const domain = user.email.includes("@") ? user.email.split("@")[1] : "";
@@ -473,11 +484,50 @@ export function AppShell({ user, onSignOut, onSessionExpired, demoConsole, child
                 </ol>
               </nav>
               <div className="top-right">
-                {period?.start != null && period?.end != null ? (
-                  <span className="chip chip-period">
-                    <Icon name="calendar" />
-                    <span>Period {periodLabel(period.start, period.end)}</span>
-                  </span>
+                {shownPeriod?.start != null && shownPeriod?.end != null ? (
+                  <div className="period-menu" ref={periodRef}>
+                    <button
+                      type="button"
+                      className="chip chip-period period-btn"
+                      aria-haspopup="listbox"
+                      aria-expanded={periodOpen}
+                      onClick={() => setPeriodOpen((open) => !open)}
+                    >
+                      <Icon name="calendar" />
+                      <span>
+                        {period === "previous" ? "Previous period" : "Period"} {periodLabel(shownPeriod.start, shownPeriod.end)}
+                      </span>
+                      <Icon name="chevD" />
+                    </button>
+                    {periodOpen ? (
+                      <ul className="period-list" role="listbox" aria-label="Billing period">
+                        {(["current", "previous"] as const).map((key) => {
+                          // The shown range belongs to the selected period; derive the other one from it.
+                          const [s0, e0] = shownPeriod.start != null && shownPeriod.end != null
+                            ? key === period
+                              ? [shownPeriod.start, shownPeriod.end]
+                              : key === "previous"
+                                ? previousPeriod(shownPeriod.start, shownPeriod.end)
+                                : [shownPeriod.end, shownPeriod.end + (shownPeriod.end - shownPeriod.start)]
+                            : [0, 0];
+                          return (
+                            <li key={key} role="option" aria-selected={key === period}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPeriod(key);
+                                  setPeriodOpen(false);
+                                }}
+                              >
+                                <strong>{key === "current" ? "Current period" : "Previous period"}</strong>
+                                <span>{periodLabel(s0, e0)}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : null}
+                  </div>
                 ) : null}
                 {mode ? (
                   <Link

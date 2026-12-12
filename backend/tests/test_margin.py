@@ -354,3 +354,15 @@ def test_voice_row_written_with_explicit_none_costs_counts_as_voice(db, tenant):
     snap = customer_snapshot(db, ec=ec, policy=db.get(MarginPolicy, "aurva"),
                              plan=db.get(PricingPlan, ("aurva", "standard")))
     assert snap.cost_mix_micros_per_min == {"stt": 25_000, "llm": 25_000, "tts": 20_000, "telephony": 30_000}
+
+
+def test_previous_period_window_is_the_period_before_the_current_one(api, tenant, db):
+    """`?period=previous` is the billing period right before the current one: same length, ending where it starts."""
+    seed_period(db, tenant); api.login("finance@aurva.example")
+    current = api.get("/api/v1/margin/customers").json()
+    previous = api.get("/api/v1/margin/customers?period=previous").json()
+    assert previous["period"]["end"] == current["period"]["start"]
+    assert (previous["period"]["end"] - previous["period"]["start"]
+            == current["period"]["end"] - current["period"]["start"])
+    assert previous["totals"]["minutes"] == 0  # the seeded calls are all in the current period
+    assert api.get("/api/v1/margin/customers?period=bogus").status_code == 422
