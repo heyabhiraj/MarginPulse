@@ -24,9 +24,9 @@ function signInError(error: unknown): string {
 function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
   const financeEmail = process.env.NEXT_PUBLIC_DEMO_EMAIL ?? "finance@aurva.example";
   const salesEmail = process.env.NEXT_PUBLIC_DEMO_SALES_EMAIL ?? "sales@aurva.example";
-  const demoPassword = process.env.NEXT_PUBLIC_DEMO_PASSWORD ?? ""; // optional; sandbox demos only
+  const demoPassword = process.env.NEXT_PUBLIC_DEMO_PASSWORD ?? "demo@1234567"; // sandbox demo password, shown on purpose
   const [email, setEmail] = useState(financeEmail);
-  const [password, setPassword] = useState("");
+  const [password, setPassword] = useState(demoPassword);
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,7 +83,9 @@ function SignIn({ onSignedIn }: { onSignedIn(user: Me): void }) {
                 Sales (deal desk)
               </button>
             </div>
-            <small>Pick a role to fill the form, then sign in. Finance approves overrides; sales requests them.</small>
+            <small>
+              Password for both: <code>{demoPassword}</code>. Pick a role to fill the form, then sign in. Finance approves overrides; sales requests them.
+            </small>
           </div>
           <form onSubmit={submit} noValidate>
             <div className="field">
