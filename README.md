@@ -75,7 +75,9 @@ Render free web services + Neon free Postgres. The worker runs inside the API pr
 4. **Stripe webhook:** Workbench → Webhooks → Add destination → `https://<api-host>/api/v1/billing/webhook` with the events `invoice.created, invoice.paid, invoice.payment_succeeded, invoice.payment_failed, checkout.session.completed, customer.subscription.created, customer.subscription.updated, customer.subscription.deleted`. Put its `whsec_...` signing secret in `STRIPE_WEBHOOK_SECRET` on the API service.
 5. **Keep it awake:** free services sleep after 15 minutes idle. Set the repository variables `API_URL` and `WEB_URL`; `.github/workflows/keep-alive.yml` pings both every 10 minutes (GitHub may delay runs, so open the site before presenting).
 
-The hosted demo uses `APP_ENV=development` and `DEMO_CONSOLE=true` so the demo console (simulate a month, advance the clock) works; it is a sandbox demo, not a production setup. The sign-in screen has Finance admin and Sales (deal desk) buttons; set `NEXT_PUBLIC_DEMO_PASSWORD` on the web service to have them fill the password too (sandbox only: it is public in the page's JavaScript).
+The hosted demo uses `APP_ENV=development` and `DEMO_CONSOLE=true` so the demo console (simulate a month, advance the clock) works; it is a sandbox demo, not a production setup. The sign-in screen has Finance admin (`finance@aurva.example`) and Sales / deal desk (`sales@aurva.example`) buttons that fill the form, and the sandbox demo password `demo@1234567` is shown and prefilled on the sign-in screen and the homepage. Use the same value for `DEMO_PASSWORD` and `DEMO_SALES_PASSWORD` on Render and when seeding. To show a different password, set `NEXT_PUBLIC_DEMO_PASSWORD` on the web service (read at build time). It is public by design: use it only for a sandbox demo.
+
+`DASHBOARD_ORIGIN` is also the return URL for Stripe Checkout links and the customer portal; the API adds a missing `https://` and drops a trailing slash, and `API_PROXY_URL` on the frontend does the same.
 
 ### Running locally on Windows
 
