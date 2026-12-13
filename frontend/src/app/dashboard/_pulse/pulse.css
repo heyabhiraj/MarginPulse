@@ -132,3 +132,7 @@
 .weighted-box p{margin:2px 0 0}
 .weighted-demo{display:flex;gap:16px;flex-wrap:wrap}
 .weighted-box .btn{justify-self:start}
+
+.explain-card{margin-bottom:16px}
+.explain-text{font-size:var(--fs-16,16px);line-height:1.55;margin:0 0 10px}
+.explain-sent pre{margin:8px 0 0;padding:10px 12px;border-radius:10px;background:var(--surface-sunken);font-size:12px;overflow-x:auto}

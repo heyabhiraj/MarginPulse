@@ -366,3 +366,77 @@ def test_previous_period_window_is_the_period_before_the_current_one(api, tenant
             == current["period"]["end"] - current["period"]["start"])
     assert previous["totals"]["minutes"] == 0  # the seeded calls are all in the current period
     assert api.get("/api/v1/margin/customers?period=bogus").status_code == 422
+
+
+def test_explain_needs_a_key_and_a_customer_with_usage(api, tenant, db, monkeypatch):
+    from app.config import settings
+    bluefin, lantern = tenant.customers["bluefin"], tenant.customers["lantern"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+    assert api.post(f"/api/v1/margin/customers/{bluefin.id}/explain").status_code == 503
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+    assert api.post(f"/api/v1/margin/customers/{lantern.id}/explain").status_code == 409
+    assert api.post("/api/v1/margin/customers/not-mine/explain").status_code == 404
+
+
+def test_explain_sends_only_aggregates_and_returns_the_text(api, tenant, db, monkeypatch):
+    from app import explain
+    from app.config import settings
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+    seen = {}
+
+    def fake(prompt):
+        seen["prompt"] = prompt
+        return "Bluefin is below the floor."
+
+    monkeypatch.setattr(explain, "generate", fake)
+    r = api.post(f"/api/v1/margin/customers/{bluefin.id}/explain")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["text"] == "Bluefin is below the floor."
+    assert body["sent"]["cost_per_unit"] == "$0.1250" and body["sent"]["lowest_price_that_keeps_the_floor"] == "$0.1667"
+    for private in ("Bluefin", bluefin.external_ref, bluefin.id, bluefin.stripe_customer_id):
+        assert private not in seen["prompt"]
+
+
+def test_explain_failure_is_a_502_not_a_crash(api, tenant, db, monkeypatch):
+    from app import explain
+    from app.config import settings
+    bluefin = tenant.customers["bluefin"]
+    add_calls(db, bluefin, minutes=1_000, cost_micros_per_min=125_000, calls=5)
+    api.login("finance@aurva.example")
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+
+    def boom(prompt):
+        raise explain.ExplainUnavailable("upstream_failed")
+
+    monkeypatch.setattr(explain, "generate", boom)
+    assert api.post(f"/api/v1/margin/customers/{bluefin.id}/explain").status_code == 502
+
+
+def test_generate_parses_gemini_and_hides_failures(monkeypatch):
+    import httpx
+    import pytest
+    from app import explain
+    from app.config import settings
+    monkeypatch.setattr(settings, "gemini_api_key", "k")
+
+    def ok(url, **kw):
+        assert kw["headers"]["x-goog-api-key"] == "k" and "key=" not in url
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": " Hi. "}]}}]},
+                              request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(explain.httpx, "post", ok)
+    assert explain.generate("p") == "Hi."
+    monkeypatch.setattr(explain.httpx, "post", lambda url, **kw: httpx.Response(
+        200, json={"candidates": []}, request=httpx.Request("POST", url)))
+    with pytest.raises(explain.ExplainUnavailable):
+        explain.generate("p")
+    monkeypatch.setattr(explain.httpx, "post", lambda url, **kw: httpx.Response(
+        429, json={}, request=httpx.Request("POST", url)))
+    with pytest.raises(explain.ExplainUnavailable):
+        explain.generate("p")

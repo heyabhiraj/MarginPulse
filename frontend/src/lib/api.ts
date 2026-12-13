@@ -147,6 +147,10 @@ export const disconnectStripe = () => del<{ connected: false }>("/stripe/connect
 export const getMarginCustomers = (period: "current" | "previous" = "current") =>
   api<MarginList>(period === "previous" ? "/margin/customers?period=previous" : "/margin/customers");
 export const getMarginCustomer = (customerId: string) => api<MarginDetail>(`/margin/customers/${id(customerId)}`);
+/** Plain-language reading of one customer's margin (Gemini; aggregate numbers only). 503 when the server has no key. */
+export type MarginExplanation = { text: string; model: string; sent: Record<string, unknown> };
+export const explainMargin = (customerId: string) =>
+  post<MarginExplanation>(`/margin/customers/${id(customerId)}/explain`);
 /** Ruling R-48: the tenant's unit and pricing plans with their graduated tiers, platform fee and Stripe ids. */
 export const getPlans = () => api<PlanList>("/plans");
 /** Plan builder (finance admins of self-serve companies): creates the meter, product and prices in their Stripe. */

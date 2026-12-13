@@ -9,7 +9,7 @@ from app import money
 from app.clock import get_now
 from app.database import get_db
 from app.deals import deal_item
-from app import alerts
+from app import alerts, explain
 from app.config import settings
 from app.deps import Principal, current_principal
 from app.margin import MarginSnapshot, cost_basis, customer_snapshot, previous_window
@@ -112,3 +112,28 @@ def margin_detail(customer_id: str, principal: Principal = Depends(current_princ
         "deals": [deal_item(db, d, {ec.id: ec.name}) for d in deals],
     }
 
+
+
+@router.post("/api/v1/margin/customers/{customer_id}/explain")
+def explain_margin(customer_id: str, principal: Principal = Depends(current_principal),
+                   db: Session = Depends(get_db), now: datetime = Depends(get_now)):
+    """A short plain-language reading of one customer's margin, written by Gemini from aggregate numbers only."""
+    ec = db.get(EndCustomer, customer_id)
+    if ec is None or ec.tenant_id != principal.tenant_id:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not settings.gemini_api_key:
+        raise HTTPException(status_code=503, detail="Explanations are not switched on for this server (GEMINI_API_KEY is not set).")
+    policy = _policy(db, ec.tenant_id)
+    unit = tenant_unit(db, ec.tenant_id)
+    snap = _snapshot(db, ec, policy, unit)
+    if snap.status == "no_usage":
+        raise HTTPException(status_code=409, detail="No usage yet, so there is nothing to explain.")
+    basis = cost_basis(db, tenant_id=ec.tenant_id, end_customer_id=ec.id, now=now, policy=policy, per=unit.per)
+    facts = explain.build_facts(
+        snap=snap, policy=policy, basis_micros_per_unit=basis.micros_per_min,
+        min_price_micros=money.min_price_micros(basis.micros_per_min, policy.floor_bps), unit_name=unit.unit)
+    try:
+        text = explain.generate(explain.build_prompt(facts))
+    except explain.ExplainUnavailable:
+        raise HTTPException(status_code=502, detail="Couldn't get an explanation right now. The numbers on this page are unaffected.")
+    return {"text": text, "model": settings.gemini_model, "sent": facts}

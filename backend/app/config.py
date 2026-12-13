@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     stripe_api_version: str | None = None
     voice_meter_event_name: str = "voice_minutes"
     demo_console: bool = False
+    # "Explain this margin" (Gemini). Off unless a key is set; only aggregate numbers are sent, never customer names.
+    gemini_api_key: str | None = Field(default=None, repr=False)
+    gemini_model: str = "gemini-2.5-flash"
     embedded_worker: bool = False  # run the worker loop inside the API process (one-host deployments)
     feature_quotes: bool = True  # env FEATURE_QUOTES; off → quote routes answer 404, no quote fields or links
     feature_usage_alerts: bool = True  # env FEATURE_USAGE_ALERTS; off → alert routes answer 404, no banners

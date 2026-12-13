@@ -18,6 +18,7 @@ import { pricePer, quantity, shortUnit, unitFromSpec, type UnitView } from "../.
 import { RETRY_MS, usePoll } from "../../../lib/usePoll";
 import { countryName, dealHref, duration, microsToCents, mixShares, mixTotal, planName, requestText } from "./model";
 import { UsageAlertButton } from "./alerts";
+import { ExplainCard } from "./explain";
 import { CountryTag } from "./overview";
 import { PortalButton } from "./PortalButton";
 
@@ -388,6 +389,7 @@ export function CustomerDetail({ id }: { id: string }) {
         </div>
       </div>
       <div className="cust">
+        {detail.status !== "no_usage" ? <ExplainCard customerId={detail.end_customer_id} /> : null}
         <div className="cust-grid">
           <WhyCard detail={detail} floorBps={policy.floor_bps} view={view} />
           <CostCard detail={detail} view={view} />
