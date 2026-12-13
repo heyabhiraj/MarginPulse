@@ -8,7 +8,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 import pytest
 
-from marginpulse import MarginPulse, MarginPulseError
+from marginpulse import (MarginPulse, MarginPulseError, llm_usage_from_anthropic, llm_usage_from_gemini,
+                         llm_usage_from_openai)
 
 
 def make_server(script):
@@ -221,3 +222,20 @@ def test_record_usage_retries_on_503():
     assert len(mp.record_usage([usage_ev(1)])) == 1
     srv.shutdown()
     assert sleeps == [0.5] and len(state["requests"]) == 2
+
+
+def test_llm_usage_helpers_normalise_each_provider():
+    from types import SimpleNamespace as NS
+    openai = NS(model="gpt-x", usage=NS(prompt_tokens=1000, completion_tokens=50,
+                                        prompt_tokens_details=NS(cached_tokens=400)))
+    assert llm_usage_from_openai(openai) == {"provider": "openai", "model": "gpt-x", "input_tokens": 600,
+                                            "output_tokens": 50, "cached_input_tokens": 400}
+    claude = {"model": "claude-x", "usage": {"input_tokens": 100, "cache_creation_input_tokens": 20,
+                                              "cache_read_input_tokens": 300, "output_tokens": 40}}
+    assert llm_usage_from_anthropic(claude) == {"provider": "anthropic", "model": "claude-x", "input_tokens": 120,
+                                               "output_tokens": 40, "cached_input_tokens": 300}
+    gem = {"usageMetadata": {"promptTokenCount": 900, "cachedContentTokenCount": 100, "candidatesTokenCount": 30,
+                             "thoughtsTokenCount": 20}}
+    assert llm_usage_from_gemini(gem, "gemini-x") == {"provider": "gemini", "model": "gemini-x", "input_tokens": 800,
+                                                      "output_tokens": 50, "cached_input_tokens": 100}
+    assert llm_usage_from_openai(NS(model="m", usage=None))["input_tokens"] == 0

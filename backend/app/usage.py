@@ -17,6 +17,7 @@ from app.chain import append_link, call_payload, canonical_json
 from app.models import Call, EndCustomer, MarginPolicy
 from app.money import parse_usd_to_micros
 from app.units import billable_units, tenant_unit
+from app.ratecard import resolve_llm_usage
 from app.weighting import weightings
 
 MAX_EVENTS = 500
@@ -114,6 +115,7 @@ def ingest_usage(db: Session, *, tenant_id: str, records: list[dict], now: datet
     for raw in records:
         raw_id = str(raw.get("event_id", "")) if isinstance(raw, dict) else ""
         try:
+            raw = resolve_llm_usage(db, tenant_id, raw)
             rec = UsageRecord.model_validate(raw)
             if rec.quantity > max_quantity:
                 raise ValueError(f"quantity must be at most {max_quantity:,}")

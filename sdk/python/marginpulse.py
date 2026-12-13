@@ -15,7 +15,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, List, Optional
 
-__all__ = ["MarginPulse", "MarginPulseError"]
+__all__ = ["MarginPulse", "MarginPulseError", "llm_usage_from_openai", "llm_usage_from_anthropic",
+           "llm_usage_from_gemini"]
 
 BATCH_SIZE = 500
 _BACKOFF = (0.5, 1, 2)
@@ -113,3 +114,52 @@ def _error_message(exc: urllib.error.HTTPError) -> str:
     except Exception:
         pass
     return exc.reason or "request failed"
+
+
+# --- token usage from a model response -------------------------------------------------------------------
+# Put the result in a record as ``"llm_usage": ...`` and leave out ``costs["llm"]``: MarginPulse prices it from your
+# rate card (Settings > Costs). ``input_tokens`` is the non-cached input; cached input is counted separately.
+
+def _field(obj, name, default=0):
+    """obj.name for an SDK response object, obj[name] for a dict; ``default`` when missing or None."""
+    value = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+    return default if value is None else value
+
+
+def llm_usage_from_openai(response, provider: str = "openai") -> dict:
+    """From a chat completion or responses result (``response.usage``)."""
+    usage = _field(response, "usage", None) or {}
+    prompt = _field(usage, "prompt_tokens", None)
+    if prompt is None:
+        prompt = _field(usage, "input_tokens")
+    out = _field(usage, "completion_tokens", None)
+    if out is None:
+        out = _field(usage, "output_tokens")
+    details = _field(usage, "prompt_tokens_details", None) or _field(usage, "input_tokens_details", None) or {}
+    cached = _field(details, "cached_tokens")
+    return {"provider": provider, "model": _field(response, "model", ""), "input_tokens": max(prompt - cached, 0),
+            "output_tokens": out, "cached_input_tokens": cached}
+
+
+def llm_usage_from_anthropic(response, provider: str = "anthropic") -> dict:
+    """From a Messages result. Cache writes are counted as ordinary input (their surcharge is not modelled)."""
+    usage = _field(response, "usage", None) or {}
+    return {"provider": provider, "model": _field(response, "model", ""),
+            "input_tokens": _field(usage, "input_tokens") + _field(usage, "cache_creation_input_tokens"),
+            "output_tokens": _field(usage, "output_tokens"),
+            "cached_input_tokens": _field(usage, "cache_read_input_tokens")}
+
+
+def llm_usage_from_gemini(response, model: str, provider: str = "gemini") -> dict:
+    """From a generateContent result (``usage_metadata``/``usageMetadata``); thinking tokens bill as output."""
+    meta = _field(response, "usage_metadata", None) or _field(response, "usageMetadata", None) or {}
+
+    def pick(snake, camel):
+        value = _field(meta, snake, None)
+        return _field(meta, camel) if value is None else value
+
+    prompt = pick("prompt_token_count", "promptTokenCount")
+    cached = pick("cached_content_token_count", "cachedContentTokenCount")
+    out = pick("candidates_token_count", "candidatesTokenCount") + pick("thoughts_token_count", "thoughtsTokenCount")
+    return {"provider": provider, "model": model, "input_tokens": max(prompt - cached, 0), "output_tokens": out,
+            "cached_input_tokens": cached}

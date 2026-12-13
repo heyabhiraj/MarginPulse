@@ -221,3 +221,38 @@ export const getReconcile = () => api<Reconcile>("/usage/reconcile");
 export const cancelAtSource = (endCustomerId: string, identifiers: string[]) =>
   post<CancelResult>("/usage/cancel-at-source", { end_customer_id: endCustomerId, identifiers });
 export const demoAdvanceClock = () => post<{ advanced_to: number }>("/demo/advance-clock");
+
+// --- costs: rate card and provider checks -----------------------------------------------------------------
+
+export type Rate = {
+  provider: string;
+  model: string;
+  input_per_million_usd: string | null;
+  output_per_million_usd: string | null;
+  cached_input_per_million_usd: string | null;
+};
+export type RateBody = {
+  provider: string;
+  model: string;
+  input_per_million_usd: string;
+  output_per_million_usd: string;
+  cached_input_per_million_usd?: string;
+};
+export type ProviderDrift = {
+  provider: string;
+  days: number;
+  reported_micros: number;
+  reported_calls: number;
+  provider_micros: number | null;
+  drift_micros: number | null;
+  drift_pct: number | null;
+  error: string | null;
+};
+export const getRates = () => api<{ rates: Rate[] }>("/rates");
+export const putRate = (body: RateBody) => put<Rate>("/rates", body);
+export const deleteRate = (provider: string, model: string) => del<{ deleted: boolean }>(`/rates/${id(provider)}/${id(model)}`);
+export const getProviders = () => api<{ providers: { provider: string; connected: boolean }[] }>("/providers");
+export const connectProvider = (provider: string, adminKey: string) =>
+  put<{ provider: string; connected: boolean }>(`/providers/${id(provider)}`, { admin_key: adminKey });
+export const disconnectProvider = (provider: string) => del<{ provider: string; connected: boolean }>(`/providers/${id(provider)}`);
+export const getProviderDrift = () => api<{ providers: ProviderDrift[] }>("/providers/drift?days=30");

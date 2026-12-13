@@ -325,3 +325,26 @@ class ChainHead(Base):
     chain: Mapped[str] = mapped_column(String(20), primary_key=True)
     last_hash: Mapped[str] = mapped_column(String(64))
     length: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RateCard(Base):
+    """What one model costs the company, per million tokens, so a call can send tokens instead of dollars."""
+    __tablename__ = "rate_cards"
+
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(30), primary_key=True)
+    model: Mapped[str] = mapped_column(String(80), primary_key=True)
+    input_micros_per_million: Mapped[int] = mapped_column(BigInteger)
+    output_micros_per_million: Mapped[int] = mapped_column(BigInteger)
+    cached_input_micros_per_million: Mapped[int | None] = mapped_column(BigInteger)  # None: same as input
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class ProviderConnection(Base):
+    """A read-only admin key for a model provider's cost report, encrypted; used only to check reported costs."""
+    __tablename__ = "provider_connections"
+
+    tenant_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(30), primary_key=True)
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

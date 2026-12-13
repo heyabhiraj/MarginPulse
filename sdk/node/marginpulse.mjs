@@ -89,3 +89,35 @@ async function errorMessage(res) {
   } catch {}
   return res.statusText || "request failed";
 }
+
+// --- token usage from a model response ---------------------------------------------------------------------
+// Put the result in a record as `llm_usage` and leave out `costs.llm`: MarginPulse prices it from your rate card
+// (Settings > Costs). `input_tokens` is the non-cached input; cached input is counted separately.
+
+const n = (value) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+/** From a chat completion or responses result (`response.usage`). */
+export function llmUsageFromOpenAI(response, provider = "openai") {
+  const u = response?.usage ?? {};
+  const prompt = n(u.prompt_tokens ?? u.input_tokens);
+  const cached = n((u.prompt_tokens_details ?? u.input_tokens_details)?.cached_tokens);
+  return { provider, model: response?.model ?? "", input_tokens: Math.max(prompt - cached, 0),
+    output_tokens: n(u.completion_tokens ?? u.output_tokens), cached_input_tokens: cached };
+}
+
+/** From a Messages result. Cache writes count as ordinary input (their surcharge is not modelled). */
+export function llmUsageFromAnthropic(response, provider = "anthropic") {
+  const u = response?.usage ?? {};
+  return { provider, model: response?.model ?? "", input_tokens: n(u.input_tokens) + n(u.cache_creation_input_tokens),
+    output_tokens: n(u.output_tokens), cached_input_tokens: n(u.cache_read_input_tokens) };
+}
+
+/** From a generateContent result (`usageMetadata`); thinking tokens bill as output. */
+export function llmUsageFromGemini(response, model, provider = "gemini") {
+  const m = response?.usageMetadata ?? response?.usage_metadata ?? {};
+  const prompt = n(m.promptTokenCount ?? m.prompt_token_count);
+  const cached = n(m.cachedContentTokenCount ?? m.cached_content_token_count);
+  return { provider, model, input_tokens: Math.max(prompt - cached, 0),
+    output_tokens: n(m.candidatesTokenCount ?? m.candidates_token_count) + n(m.thoughtsTokenCount ?? m.thoughts_token_count),
+    cached_input_tokens: cached };
+}

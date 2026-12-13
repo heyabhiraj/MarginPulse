@@ -811,3 +811,7 @@ html[data-present] .hero-value{letter-spacing:-1.6px}
 .connect-card code,.connect-note code{font-size:.9em;background:#eef3ef;padding:1px 5px;border-radius:5px}
 .connect-note{margin-top:24px;text-align:center;opacity:.85}
 @media(max-width:900px){.connect-grid{grid-template-columns:1fr}.home-connect{padding:60px 25px}}
+
+.rate-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;align-items:end;margin-top:16px}
+.rate-form label{display:grid;gap:4px;font-size:var(--fs-14);font-weight:600}
+.provider-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}

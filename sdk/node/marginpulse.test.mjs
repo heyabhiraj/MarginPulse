@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MarginPulse, MarginPulseError } from "./marginpulse.mjs";
+import { MarginPulse, MarginPulseError, llmUsageFromAnthropic, llmUsageFromGemini, llmUsageFromOpenAI } from "./marginpulse.mjs";
 
 const rec = (i) => ({ call_id: `c${i}`, customer: "x", started_at: "2026-01-01T00:00:00Z", duration_seconds: 60,
   costs: { stt: "0.01", llm: "0.01", tts: "0.01", telephony: "0.01" } });
@@ -87,4 +87,16 @@ test("recordUsage chunks and posts to /api/v1/usage", async () => {
   assert.deepEqual(f.requests.map((r) => r.body.events.length), [500, 500, 500, 1]);
   assert.ok(f.requests.every((r) => r.url === "http://x/api/v1/usage"));
   assert.deepEqual(await mp.recordUsage([]), []);
+});
+
+test("llm usage helpers normalise each provider", () => {
+  assert.deepEqual(
+    llmUsageFromOpenAI({ model: "gpt-x", usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_tokens_details: { cached_tokens: 400 } } }),
+    { provider: "openai", model: "gpt-x", input_tokens: 600, output_tokens: 50, cached_input_tokens: 400 });
+  assert.deepEqual(
+    llmUsageFromAnthropic({ model: "claude-x", usage: { input_tokens: 100, cache_creation_input_tokens: 20, cache_read_input_tokens: 300, output_tokens: 40 } }),
+    { provider: "anthropic", model: "claude-x", input_tokens: 120, output_tokens: 40, cached_input_tokens: 300 });
+  assert.deepEqual(
+    llmUsageFromGemini({ usageMetadata: { promptTokenCount: 900, cachedContentTokenCount: 100, candidatesTokenCount: 30, thoughtsTokenCount: 20 } }, "gemini-x"),
+    { provider: "gemini", model: "gemini-x", input_tokens: 800, output_tokens: 50, cached_input_tokens: 100 });
 });

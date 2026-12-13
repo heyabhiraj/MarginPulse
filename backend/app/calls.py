@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.chain import append_link, call_payload, canonical_json
 from app.models import Call, EndCustomer, MarginPolicy
 from app.money import billable_minutes, parse_usd_to_micros
+from app.ratecard import resolve_llm_usage
 from app.weighting import weightings
 
 COMPONENTS = ("stt", "llm", "tts", "telephony")
@@ -96,6 +97,7 @@ def ingest_calls(db: Session, *, tenant_id: str, records: list[dict], now: datet
     for raw in records:
         raw_id = str(raw.get("call_id", "")) if isinstance(raw, dict) else ""
         try:
+            raw = resolve_llm_usage(db, tenant_id, raw)
             rec = CallRecord.model_validate(raw)
             micros = {}
             for component in COMPONENTS:

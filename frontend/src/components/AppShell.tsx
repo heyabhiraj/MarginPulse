@@ -53,6 +53,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
 /** Reachable from the Settings tabs (not the sidebar): they keep their own breadcrumb and highlight Settings. */
 const SETTINGS_TAB_ITEMS: NavItem[] = [
   { id: "plans", label: "Plans", href: "/dashboard/plans", icon: "layers" },
+  { id: "costs", label: "Costs", href: "/dashboard/costs", icon: "table" },
   { id: "import", label: "CSV check", href: "/dashboard/import", icon: "table" },
 ];
 /** Shown at the top of Workspace while a self-serve company hasn't finished onboarding steps 1–4. */

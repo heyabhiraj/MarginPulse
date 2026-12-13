@@ -76,6 +76,30 @@ const results = await mp.recordUsage([{
 
 Each result is `{event_id, status, billable_units, error}`. Events are idempotent by `event_id` (same data: `duplicate`; different data: `rejected`), and use the same batching, retries and key handling as `record_calls`.
 
+## Send tokens instead of dollars (rate card)
+
+If you don't want to work out the dollars yourself, add your model prices once under **Settings > Costs** (per million tokens), then send the token counts from the model's response as `llm_usage` and leave out `costs.llm`. MarginPulse prices it, and keeps the counts on the call.
+
+```python
+from marginpulse import MarginPulse, llm_usage_from_openai   # also _anthropic, _gemini(response, model)
+
+resp = openai_client.chat.completions.create(...)
+mp.record_calls([{
+    "call_id": "call_123", "customer": "cc_bluefin", "started_at": "2026-01-01T10:00:00Z", "duration_seconds": 187,
+    "costs": {"stt": "0.031", "tts": "0.140", "telephony": "0.047"},   # no "llm": it is priced from llm_usage
+    "llm_usage": llm_usage_from_openai(resp),
+}])
+```
+
+```js
+import { MarginPulse, llmUsageFromOpenAI } from "./marginpulse.mjs"; // also llmUsageFromAnthropic, llmUsageFromGemini
+// ... costs: { stt, tts, telephony }, llm_usage: llmUsageFromOpenAI(resp)
+```
+
+`llm_usage` is `{provider, model, input_tokens, output_tokens, cached_input_tokens}`, where `input_tokens` is the non-cached input. A model with no rate is rejected with a message that names it. If you do send `costs.llm`, it wins over the rate card. It works the same on `/usage` events (the cost goes in `costs.llm`).
+
+**Checking against the provider.** Under Settings > Costs a finance admin can connect a read-only **admin key** for OpenAI or Anthropic. MarginPulse then compares what your calls reported (those sent with `llm_usage`) with what the provider says it billed over the last 30 days, and shows the gap. These reports are whole-organization totals, not per call or per end customer, so they check totals only. Gemini has no equivalent cost-report API, so it isn't connected.
+
 ## Behaviour
 
 - **Idempotent by `call_id`.** Re-sending a call returns `duplicate` and changes nothing, so retries (yours or the SDK's) never double-bill.

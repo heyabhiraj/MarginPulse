@@ -32,6 +32,7 @@ from app.gateways import get_platform_gateway
 from app.models import APIRateLimitBucket, APIKey, Analysis, BillingEvent, DashboardUser, StripeCustomer, TenantBilling, UsageEvent
 from app.routers import accounts as accounts_router
 from app.routers import calls as calls_router
+from app.routers import costs as costs_router
 from app.routers import customers as customers_router
 from app.routers import audit as audit_router
 from app.routers import deals as deals_router
@@ -207,6 +208,7 @@ def decode_result(event: UsageEvent) -> dict:
 
 app.include_router(accounts_router.router)
 app.include_router(calls_router.router)
+app.include_router(costs_router.router)
 app.include_router(customers_router.router)
 app.include_router(usage_router.router)
 app.include_router(margin_router.router)
